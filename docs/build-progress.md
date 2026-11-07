@@ -15,7 +15,7 @@ Next task: E0-S1-T1
 
 ## 2026-11-07 · Planning session · Plan drafted · Plan change
 
-- Commit: (pending — first commit)
+- Commit: 5bc4063
 - Files changed: docs/factory-brief.md, CLAUDE.md, .claude/settings.json, scripts/session_start.py, docs/build-plan.md, docs/build-progress.md
 - Checks: n/a — planning session only, no code written
 - Decisions: none yet
