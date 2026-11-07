@@ -15,7 +15,7 @@ Next task: E0-S1-T1
 
 ## 2026-11-07 · Brief update §7.13 Directories · Plan change
 
-- Commit: (pending)
+- Commit: f6ea2c6
 - Files changed: docs/factory-brief.md, docs/build-plan.md
 - Checks: n/a — plan-only session
 - Decisions: none
