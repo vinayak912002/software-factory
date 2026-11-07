@@ -43,13 +43,13 @@ This plan covers all six epics for building the software factory. Each task is s
 - **Files:** `pyproject.toml`, `uv.lock`, `src/factory/__init__.py`, `src/factory/py.typed`, `.gitignore`, `.env.example`, `factory.yaml.example`, `README.md`
 - **Done when:** `uv run python -c "import factory; print('ok')"` prints `ok`; `uv run ruff check src/` and `uv run mypy src/` both pass with zero errors.
 - **Depends on:** _(none — first task)_
-- **Brief sections:** 4, 5, 6
+- **Brief sections:** 4, 5, 6, 7.13
 - **Subtasks:**
   - [ ] Create `pyproject.toml` with Python 3.12, `uv`, `ruff`, `mypy` (strict), `pytest`, and the section-4 runtime dependencies at pinned versions
   - [ ] Create the `src/factory/` tree with empty `__init__.py` files matching the layout in §5
-  - [ ] Create `.gitignore` covering Python, uv, mypy, pytest, Docker, and editor artifacts
+  - [ ] Create `.gitignore` covering Python, uv, mypy, pytest, Docker, editor artifacts, `runs/`, and `.factory-workspace/` (§7.13 — these are runtime-only and must never be committed)
   - [ ] Create `.env.example` listing every env var from §6
-  - [ ] Create `factory.yaml.example` with the full template from §6
+  - [ ] Create `factory.yaml.example` with the full template from §6, including `app_default_branch` and `workspace_root`
   - [ ] Run `uv lock` and commit `uv.lock`
   - [ ] Verify ruff and strict mypy pass on the empty package
 
@@ -60,15 +60,16 @@ This plan covers all six epics for building the software factory. Each task is s
 #### E0-S2-T1. Load factory.yaml and environment variables
 - **Goal:** `config.py` validates `factory.yaml` and env vars at startup and raises clear errors for missing values.
 - **Files:** `src/factory/config.py`, `tests/unit/test_config.py`
-- **Done when:** `uv run pytest tests/unit/test_config.py` passes; a config missing `ANTHROPIC_API_KEY` raises a `ConfigError`; a config with `reminder_hours: null` succeeds (null is allowed until E2).
+- **Done when:** `uv run pytest tests/unit/test_config.py` passes; a config missing `ANTHROPIC_API_KEY` raises a `ConfigError`; a config with `reminder_hours: null` succeeds (null is allowed until E2); `config.workspace_root` resolves correctly.
 - **Depends on:** E0-S1-T1
-- **Brief sections:** 6
+- **Brief sections:** 6, 7.13
 - **Subtasks:**
-  - [ ] Define `FactoryConfig` Pydantic model matching `factory.yaml` schema
+  - [ ] Define `FactoryConfig` Pydantic model matching `factory.yaml` schema, including `app_repo`, `app_default_branch`, and `workspace_root` (§7.13)
+  - [ ] `workspace_root` defaults to `/srv/factory`; in tests override to a temp dir; expose helper `config.runs_dir(run_id)`, `config.worktrees_dir(run_id)`, `config.bundles_dir(run_id, story_id)`, `config.holdout_dir()`, `config.verifier_dir(run_id)` returning `Path` objects under `workspace_root`
   - [ ] Load from a file path (default `factory.yaml`, override via `FACTORY_CONFIG` env var)
   - [ ] Validate all required env vars; collect all errors before raising
   - [ ] Expose `get_config()` as a cached singleton
-  - [ ] Write unit tests: valid config, missing required env var, bad yaml, null reminder_hours
+  - [ ] Write unit tests: valid config, missing required env var, bad yaml, null reminder_hours, workspace path helpers return correct subpaths
 
 ---
 
@@ -288,61 +289,67 @@ This plan covers all six epics for building the software factory. Each task is s
 - **Goal:** `src/factory/spec/bundles.py` assembles a task context bundle file containing only what that task needs, as specified in §7.5.
 - **Files:** `src/factory/spec/bundles.py`, `tests/unit/test_bundles.py`
 - **Done when:** `uv run pytest tests/unit/test_bundles.py` passes; a bundle for a task with `linked_ids=["AC-001", "BR-01"]` contains those texts verbatim but excludes all other AC and BR texts; the bundle path is returned.
-- **Depends on:** E0-S6-T2, E1-S2-T1
-- **Brief sections:** 7.5
+- **Depends on:** E0-S6-T2, E1-S2-T1, E0-S2-T1
+- **Brief sections:** 7.5, 7.13
 - **Subtasks:**
   - [ ] Define `BundleSpec`: task goal, subtasks, done criteria, linked_ids, files, dependency_task_ids
   - [ ] Assemble bundle: task block, quoted spec text, API/data/backend sections, file list, prior handoff records
-  - [ ] Write bundle to `runs/<run-id>/bundles/<task-id>.md`
-  - [ ] Unit tests: linked IDs present, unlinked IDs absent, holdout path never referenced, bundle path returned
+  - [ ] Write bundle to `config.bundles_dir(run_id, story_id) / f"{task_id}.json"` (i.e. `<workspace_root>/runs/<run-id>/bundles/<story-id>/<task-id>.json`) per §7.13
+  - [ ] Bundle never references paths outside `<workspace_root>` or the pack snapshot; never references `holdout/`
+  - [ ] Unit tests: linked IDs present, unlinked IDs absent, holdout path never referenced, bundle path under workspace_root
 
 ---
 
 ### E1-S5. Builder container with hooks
 
 #### E1-S5-T1. Builder Dockerfile
-- **Goal:** A builder container image with Python 3.12, Node.js 24, `uv`, Claude Code CLI, and a non-root user.
+- **Goal:** A builder container image with Python 3.12, Node.js 24, `uv`, Claude Code CLI, and a non-root user, expecting three mount points per §7.13.
 - **Files:** `containers/builder/Dockerfile`, `containers/builder/.dockerignore`
 - **Done when:** `docker build -t factory-builder containers/builder/` succeeds; `docker run --rm factory-builder python --version` prints `Python 3.12.x`; `docker run --rm factory-builder node --version` prints `v24.x`; container runs as non-root.
 - **Depends on:** E0-S4-T1
-- **Brief sections:** 4, 5, 9
+- **Brief sections:** 4, 5, 9, 7.13
 - **Subtasks:**
   - [ ] Base on `python:3.12-slim`; add Node.js 24 LTS from NodeSource
   - [ ] Install `uv`; install Claude Code CLI as the non-root user
-  - [ ] Copy `hooks/` directory; set `WORKDIR /workspace`
+  - [ ] Copy `hooks/` directory; set `WORKDIR /workspace` (the app worktree mount point per §7.13)
+  - [ ] Declare three mount points: `/workspace` (story worktree, read-write), `/pack` (pack snapshot, read-only), `/bundle` (task bundle, read-only)
   - [ ] Add a non-root user `builder`; run all subsequent commands as that user
+  - [ ] Document in a comment that `/workspace` is the app repo root, so pack paths like `src/domain/` resolve to `/workspace/src/domain/`
   - [ ] Verify python, node, and claude versions; verify USER is not root
 
 #### E1-S5-T2. Claude Code hooks inside builder container
-- **Goal:** Five Claude Code hooks block forbidden actions and log each blocked event.
+- **Goal:** Five Claude Code hooks block forbidden actions and log each blocked event; path checks use `/workspace` as the container root per §7.13.
 - **Files:** `hooks/guard_edit.py`, `hooks/guard_package.py`, `hooks/guard_network.py`, `hooks/guard_secrets.py`, `hooks/settings_template.json`, `tests/unit/test_hooks.py`
 - **Done when:** `uv run pytest tests/unit/test_hooks.py` passes; each hook blocks its target and writes an event row; allowed actions pass through.
 - **Depends on:** E1-S5-T1, E0-S3-T2
-- **Brief sections:** 7.7
+- **Brief sections:** 7.7, 7.13
 - **Subtasks:**
-  - [ ] `guard_edit.py`: block `Write`/`Edit` on `tests/` (when locked) and outside allowed files; log event
+  - [ ] `guard_edit.py`: block `Write`/`Edit` on `tests/` (when locked) and outside allowed files; resolve all paths against `/workspace` and normalize symlinks before checking — `../` and symlinks cannot escape the worktree (§7.13)
   - [ ] `guard_package.py`: block `Bash` commands matching `npm install <new>`, `uv add <new>`, `pip install`; log event
   - [ ] `guard_network.py`: block `WebFetch` and `WebSearch` to non-registry domains; log event
-  - [ ] `guard_secrets.py`: block reads of `.env`, `*secret*`, `holdout/`; log event
+  - [ ] `guard_secrets.py`: block reads of `.env`, `*secret*`, `/pack`-relative paths that resolve to `holdout/`; log event
   - [ ] `settings_template.json`: hook config using all four guards as `PreToolUse` hooks
-  - [ ] Unit tests: each guard blocks correctly, allowed action passes, event written
+  - [ ] Unit tests: each guard blocks correctly, symlink escape attempt blocked, allowed action passes, event written
 
 ---
 
 ### E1-S6. One task end-to-end
 
 #### E1-S6-T1. Orchestrator nodes for a single task
-- **Goal:** The graph nodes for running one builder task: create worktree, build bundle, run agent, collect result, write handoff record, commit.
+- **Goal:** The graph nodes for running one builder task: clone app repo, snapshot pack, create worktree, build bundle, run agent, collect result, write handoff record, commit.
 - **Files:** `src/factory/graph/nodes.py` (run_task node), `src/factory/graph/worktree.py`, `tests/unit/test_run_task_node.py`
 - **Done when:** `uv run pytest tests/unit/test_run_task_node.py` passes using `FakeAgentRunner`; the node is repeat-safe (second call with same task_id is a no-op); a failed result sets story status to `needs_fix`.
-- **Depends on:** E1-S4-T1, E1-S2-T1
-- **Brief sections:** 7.1, 7.4, 7.6
+- **Depends on:** E1-S4-T1, E1-S2-T1, E0-S2-T1
+- **Brief sections:** 7.1, 7.4, 7.6, 7.13
 - **Subtasks:**
-  - [ ] Implement `create_worktree(story_id)` using `git worktree add`
-  - [ ] Implement `run_task` node: check idempotency, build bundle, run agent, write record, commit
+  - [ ] Implement `ensure_app_clone(config)`: clone `app_repo` to `<workspace_root>/app/` if not present; only the orchestrator writes here (§7.13)
+  - [ ] Implement `snapshot_pack(pack_path, config)`: copy `build-input/` to `<workspace_root>/pack/<pack-sha>/` read-only; skip if already exists (§7.13)
+  - [ ] Implement `create_worktree(run_id, story_id, config)`: `git worktree add <workspace_root>/worktrees/<run-id>/<story-id>/ story/<story-id>-<slug>` from the app clone (§7.13)
+  - [ ] Implement `run_task` node: check idempotency, build bundle, run agent (passing mount paths), write record, commit
+  - [ ] Pass correct mount paths to agent: worktree→`/workspace`, pack snapshot→`/pack`, bundle→`/bundle`
   - [ ] Handle `SessionResult.status == "failed"`: increment attempt count, check retry limit
   - [ ] Repeat-safe: if commit for task_id already exists, return current state unchanged
-  - [ ] Unit tests with FakeAgentRunner: success, failure, repeat-safe, retry limit
+  - [ ] Unit tests with FakeAgentRunner: success, failure, repeat-safe, retry limit, correct mount paths in agent invocation
 
 #### E1-S6-T2. Smoke pack and end-to-end run
 - **Goal:** A tiny smoke pack in the same format as LeaveFlow; running the factory on it with FakeAgentRunner completes stage 0–5.
@@ -481,17 +488,17 @@ This plan covers all six epics for building the software factory. Each task is s
 ### E2-S4. GitHub issues
 
 #### E2-S4-T1. GitHub issues in dry-run mode
-- **Goal:** In `dry_run: true` mode, escalation issues are written to `runs/<run-id>/github/issues/` as JSON files.
+- **Goal:** In `dry_run: true` mode, escalation issues are written to `<workspace_root>/runs/<run-id>/github/issues/` as JSON files.
 - **Files:** `src/factory/escalation/github_issues.py`, `tests/unit/test_github_dry_run.py`
-- **Done when:** `uv run pytest tests/unit/test_github_dry_run.py` passes; calling `create_escalation_issue(...)` in dry-run mode writes a correctly formatted JSON file and returns its path; the issue is idempotent (calling twice for the same escalation_id writes one file).
-- **Depends on:** E2-S3-T1
-- **Brief sections:** 7.10
+- **Done when:** `uv run pytest tests/unit/test_github_dry_run.py` passes; calling `create_escalation_issue(...)` in dry-run mode writes a correctly formatted JSON file under `config.runs_dir(run_id) / "github" / "issues"` and returns its path; the issue is idempotent (calling twice for the same escalation_id writes one file).
+- **Depends on:** E2-S3-T1, E0-S2-T1
+- **Brief sections:** 7.10, 7.13
 - **Subtasks:**
   - [ ] Define `IssueSpec`: stop_code, run_id, story_id, task_id, what_was_tried, raw_error, source_docs, question, options, blocked_work
-  - [ ] Implement `create_escalation_issue(spec, config)`: dry-run writes JSON; live mode is a stub raising `NotImplementedError`
-  - [ ] Implement `create_release_issue(spec, config)` for go/no-go gate
+  - [ ] Implement `create_escalation_issue(spec, config)`: dry-run writes JSON to `<workspace_root>/runs/<run-id>/github/issues/`; live mode is a stub raising `NotImplementedError`
+  - [ ] Implement `create_release_issue(spec, config)` for go/no-go gate (writes to `<workspace_root>/runs/<run-id>/github/releases/` in dry-run)
   - [ ] Idempotency: check for existing file by escalation_id before writing
-  - [ ] Unit tests: dry-run creates file, correct fields, idempotent
+  - [ ] Unit tests: dry-run creates file at correct workspace path, correct fields, idempotent
 
 #### E2-S4-T2. Live GitHub issue creation and notification
 - **Goal:** Live mode creates real GitHub issues using PyGithub; a webhook notification is sent on creation.
@@ -511,12 +518,12 @@ This plan covers all six epics for building the software factory. Each task is s
 - **Files:** `src/factory/escalation/poll.py`, `tests/unit/test_answer_polling.py`
 - **Done when:** `uv run pytest tests/unit/test_answer_polling.py` passes; a comment from a non-owner is ignored; a comment not starting with `Answer:` is ignored; a valid answer returns the answer text.
 - **Depends on:** E2-S4-T2
-- **Brief sections:** 7.10
+- **Brief sections:** 7.10, 7.13
 - **Subtasks:**
   - [ ] Implement `poll_for_answer(issue_id, config)`: check comments every `poll_seconds`; require `Answer:` prefix and issue closed
   - [ ] Validate commenter is `escalation.owner` (or `release_approver` for release issues); others are logged and ignored
-  - [ ] In dry-run mode: watch the JSON file for an `answer` field
-  - [ ] Unit tests: non-owner ignored, wrong prefix ignored, valid answer returned, dry-run file watch
+  - [ ] In dry-run mode: watch the JSON file at `<workspace_root>/runs/<run-id>/github/issues/<escalation_id>.json` for an `answer` field
+  - [ ] Unit tests: non-owner ignored, wrong prefix ignored, valid answer returned, dry-run file watch at correct workspace path
 
 ---
 
@@ -687,18 +694,19 @@ This plan covers all six epics for building the software factory. Each task is s
   - [ ] Dependency resolution: a story only starts when all its dependency stories are merged
   - [ ] Unit tests with FakeAgentRunner: 3 concurrent, slot freed on escalation, dep ordering
 
-#### E3-S6-T2. PR creation and merging
-- **Goal:** Each story creates one pull request; it is merged after the definition of done is met.
+#### E3-S6-T2. PR creation, merging, and worktree cleanup
+- **Goal:** Each story creates one pull request against `app_default_branch`; it is merged after the definition of done is met; the story's worktree is removed after merge.
 - **Files:** `src/factory/release/pr.py`, `tests/unit/test_pr_creation.py`
-- **Done when:** `uv run pytest tests/unit/test_pr_creation.py` passes; dry-run writes PR JSON to `runs/<run-id>/github/prs/`; merge requires all DoD checks to pass; merge is idempotent.
+- **Done when:** `uv run pytest tests/unit/test_pr_creation.py` passes; dry-run writes PR JSON to `<workspace_root>/runs/<run-id>/github/prs/`; merge requires all DoD checks to pass; worktree removed after merge; merge is idempotent.
 - **Depends on:** E3-S5-T1, E2-S4-T1
-- **Brief sections:** 7.10
+- **Brief sections:** 7.10, 7.13
 - **Subtasks:**
-  - [ ] Implement `create_story_pr(story, config)`: dry-run writes JSON, live uses PyGithub
+  - [ ] Implement `create_story_pr(story, config)`: dry-run writes JSON to `<workspace_root>/runs/<run-id>/github/prs/`, live uses PyGithub; PR targets `app_default_branch`
   - [ ] PR body includes story ID, AC IDs, and task summary
   - [ ] Implement `merge_pr(story, config)`: checks traceability, review approval, all tests pass
-  - [ ] Idempotency: check for existing open/merged PR before creating
-  - [ ] Unit tests: dry-run PR created, merge blocked without DoD, merge idempotent
+  - [ ] Implement `cleanup_worktree(run_id, story_id, config)`: `git worktree remove <workspace_root>/worktrees/<run-id>/<story-id>/` after successful merge (§7.13)
+  - [ ] Idempotency: check for existing open/merged PR before creating; `cleanup_worktree` is a no-op if worktree already removed
+  - [ ] Unit tests: dry-run PR created at correct workspace path, merge blocked without DoD, worktree removed after merge, idempotent
 
 ---
 
@@ -709,15 +717,15 @@ This plan covers all six epics for building the software factory. Each task is s
 #### E4-S1-T1. Staging deploy script runner
 - **Goal:** The factory runs the app's staging deployment pipeline (from `14-release-plan.md`) and collects results.
 - **Files:** `src/factory/release/staging.py`, `tests/unit/test_staging_deploy.py`
-- **Done when:** `uv run pytest tests/unit/test_staging_deploy.py` passes with mocked subprocess; the staging step is idempotent (checks image digest matches before re-deploying); the results are recorded in `evidence/`.
-- **Depends on:** E3-S6-T2
-- **Brief sections:** 3, 14-release-plan
+- **Done when:** `uv run pytest tests/unit/test_staging_deploy.py` passes with mocked subprocess; the staging step is idempotent (checks image digest matches before re-deploying); the results are recorded in the workspace.
+- **Depends on:** E3-S6-T2, E0-S2-T1
+- **Brief sections:** 3, 7.13, 14-release-plan
 - **Subtasks:**
   - [ ] Parse staging deploy steps from `14-release-plan.md` (migration, smoke tests, browser tests, etc.)
   - [ ] Implement `deploy_to_staging(image_digest, config)`: run each step, record results
   - [ ] Idempotency: if current deployed digest matches, skip redeploy
-  - [ ] Store results in `runs/<run-id>/evidence/staging/`
-  - [ ] Unit tests: each step recorded, idempotent, failure halts subsequent steps
+  - [ ] Store results in `<workspace_root>/runs/<run-id>/reports/staging/` (§7.13); also copied into `evidence/` by E4-S3-T1
+  - [ ] Unit tests: each step recorded at correct workspace path, idempotent, failure halts subsequent steps
 
 #### E4-S1-T2. Staging health checks (FT-07, FT-13)
 - **Goal:** Infrastructure checks with bounded retries produce `STUCK-PERMISSION` on failure (not false pass).
@@ -736,16 +744,16 @@ This plan covers all six epics for building the software factory. Each task is s
 ### E4-S2. Isolated verifier and holdout test writer
 
 #### E4-S2-T1. Verifier container and holdout test writer
-- **Goal:** A verifier container mounts `holdout/` only; an isolated holdout-test-writer session turns hidden scenarios into executable tests.
+- **Goal:** A verifier container mounts `holdout/<pack-sha>/` and `verifier/<run-id>/` per §7.13 and calls staging over the network; it never mounts a worktree.
 - **Files:** `containers/verifier/Dockerfile`, `src/factory/agents/prompts/holdout_test_writer.md`, `src/factory/release/verifier.py`
-- **Done when:** `docker build -t factory-verifier containers/verifier/` succeeds; the holdout test writer session in the verifier container can read `holdout/` and `08-api-contract.md` only (all other reads are blocked by hook).
-- **Depends on:** E1-S5-T1, E1-S5-T2
-- **Brief sections:** 7.9, 9
+- **Done when:** `docker build -t factory-verifier containers/verifier/` succeeds; the holdout test writer session in the verifier container can read `/holdout` (from `<workspace_root>/holdout/<pack-sha>/`) and `/api-contract` only (all other reads are blocked by hook); no worktree is mounted.
+- **Depends on:** E1-S5-T1, E1-S5-T2, E0-S2-T1
+- **Brief sections:** 7.9, 9, 7.13
 - **Subtasks:**
-  - [ ] Build verifier Dockerfile: same base as builder, mount `holdout/` only at `/holdout`, no app repo mount
-  - [ ] Write `holdout_test_writer.md` prompt: read holdout and API contract only, write executable tests to `/verifier-tests/`, never expose scenario text
-  - [ ] Implement `run_holdout_writer(holdout_path, api_contract_path, output_path)` running session in verifier container
-  - [ ] Verify hook blocks reads outside `/holdout` and `/api-contract`; verify no scenario text in test file content
+  - [ ] Build verifier Dockerfile: same base as builder; declare mount points `/holdout` (from `<workspace_root>/holdout/<pack-sha>/`) and `/verifier` (from `<workspace_root>/verifier/<run-id>/`); no `/workspace` mount (§7.13)
+  - [ ] Write `holdout_test_writer.md` prompt: read `/holdout` and `/api-contract` only, write executable tests to `/verifier/tests/`, write HS-to-AC map to `/verifier/hs_to_ac_map.json`, never expose scenario text
+  - [ ] Implement `run_holdout_writer(run_id, pack_sha, config)` using workspace paths from config
+  - [ ] Verify hook blocks reads outside `/holdout` and `/api-contract`; verify no scenario text in test file content; verify no worktree mount in container run command
 
 #### E4-S2-T2. Hidden scenario runner and story reopening
 - **Goal:** The verifier runs the generated tests; failing scenarios trigger story reopening without exposing scenario text.
@@ -776,14 +784,14 @@ This plan covers all six epics for building the software factory. Each task is s
 - **Goal:** `src/factory/release/evidence.py` assembles the evidence pack from tool output only.
 - **Files:** `src/factory/release/evidence.py`, `tests/unit/test_evidence.py`
 - **Done when:** `uv run pytest tests/unit/test_evidence.py` passes; the pack includes commit SHA, image digest, test reports, staging logs, traceability table, and decision/escalation history; AI-written summary is labeled.
-- **Depends on:** E4-S1-T1, E4-S2-T2, E3-S5-T1
-- **Brief sections:** 7.12, 13-definition-of-done
+- **Depends on:** E4-S1-T1, E4-S2-T2, E3-S5-T1, E0-S2-T1
+- **Brief sections:** 7.12, 7.13, 13-definition-of-done
 - **Subtasks:**
-  - [ ] Implement `collect_evidence(run_id, db_session)`: gather all required artifacts from `runs/<run-id>/`
+  - [ ] Implement `collect_evidence(run_id, db_session)`: gather all required artifacts from `<workspace_root>/runs/<run-id>/` (reports/, records/, github/) using workspace path helpers from config
   - [ ] Build traceability table: each requirement → AC → code commit → test result
   - [ ] Prepend AI-written summary labeled "AI-written summary (not evidence):"
-  - [ ] Write final pack to `runs/<run-id>/evidence/pack.json` and `evidence.md`
-  - [ ] Unit tests: all required fields present, label present, missing artifact raises `EvidenceError`
+  - [ ] Write final pack to `<workspace_root>/runs/<run-id>/reports/evidence/pack.json` and `evidence.md`; also write to the app repo's `evidence/` directory (§7.13 — the app repo holds evidence)
+  - [ ] Unit tests: all required fields present, label present, correct workspace path, missing artifact raises `EvidenceError`
 
 ---
 
@@ -792,15 +800,15 @@ This plan covers all six epics for building the software factory. Each task is s
 #### E4-S4-T1. Release issue and go/no-go handling
 - **Goal:** The factory creates a `factory-release` issue, waits for `go` or `no-go: <reason>` from the release approver, and handles both.
 - **Files:** `src/factory/release/gate.py`, `tests/unit/test_release_gate.py`, `tests/fault_injection/test_ft01.py`
-- **Done when:** `uv run pytest tests/unit/test_release_gate.py` passes; dry-run writes release issue JSON; FT-01 (no changes to pack) on LeaveFlow reaches this gate with no escalations.
+- **Done when:** `uv run pytest tests/unit/test_release_gate.py` passes; dry-run writes release issue JSON to `<workspace_root>/runs/<run-id>/github/releases/`; FT-01 (no changes to pack) on LeaveFlow reaches this gate with no escalations.
 - **Depends on:** E4-S3-T1, E2-S4-T2, E2-S4-T3
-- **Brief sections:** 7.10
+- **Brief sections:** 7.10, 7.13
 - **Subtasks:**
-  - [ ] Implement `create_release_gate(run_id, evidence_path, config)`: create release issue with evidence summary
+  - [ ] Implement `create_release_gate(run_id, evidence_path, config)`: create release issue with evidence summary; dry-run writes to `<workspace_root>/runs/<run-id>/github/releases/`
   - [ ] Accept only `go` or `no-go: <reason>` from `release_approver`; ignore all other comments
   - [ ] On `go`: proceed to production deploy node
   - [ ] On `no-go`: write reason to `decisions`; reopen named stories or end the run
-  - [ ] FT-01 integration test: clean LeaveFlow pack, run to staging, assert release gate issue created
+  - [ ] FT-01 integration test: clean LeaveFlow pack, run to staging, assert release gate issue created at correct workspace path
 
 ---
 
@@ -838,14 +846,14 @@ This plan covers all six epics for building the software factory. Each task is s
 #### E4-S6-T1. Retro agent and run close
 - **Goal:** A retro session reads the full run history, writes lessons, and proposes pack changes as pull requests.
 - **Files:** `src/factory/agents/prompts/retro.md`, `src/factory/graph/nodes.py` (retro_node), `tests/unit/test_retro_node.py`
-- **Done when:** `uv run pytest tests/unit/test_retro_node.py` passes with FakeAgentRunner; the run is marked complete; lessons are written to `runs/<run-id>/retro.md`; pack change proposals are dry-run PRs.
-- **Depends on:** E4-S5-T1
-- **Brief sections:** 7.6
+- **Done when:** `uv run pytest tests/unit/test_retro_node.py` passes with FakeAgentRunner; the run is marked complete; lessons are written to `<workspace_root>/runs/<run-id>/retro.md`; pack change proposals are dry-run PRs at correct workspace path.
+- **Depends on:** E4-S5-T1, E0-S2-T1
+- **Brief sections:** 7.6, 7.13
 - **Subtasks:**
   - [ ] Write `retro.md` prompt: read-only run history, write lessons, propose pack change PRs (not code changes)
-  - [ ] Implement `retro_node`: run session, parse lessons, write retro file, mark run complete in DB
-  - [ ] Pack change proposal: dry-run PR JSON in `runs/<run-id>/github/pack-changes/`
-  - [ ] Unit tests: run marked complete, retro file written, PR created for proposed change
+  - [ ] Implement `retro_node`: run session, parse lessons, write retro file to `<workspace_root>/runs/<run-id>/retro.md`, mark run complete in DB
+  - [ ] Pack change proposal: dry-run PR JSON in `<workspace_root>/runs/<run-id>/github/pack-changes/`
+  - [ ] Unit tests: run marked complete, retro file written at correct workspace path, PR created at correct workspace path
 
 ---
 

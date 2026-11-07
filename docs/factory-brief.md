@@ -133,7 +133,9 @@ factory/
 
 ```yaml
 pack_path: examples/leaveflow-input-pack
-app_repo: <owner>/<repo>
+app_repo: <owner>/<repo>          # the generated app's own repository
+app_default_branch: main
+workspace_root: /srv/factory       # see section 7.13
 limits:
   attempts_per_check: 3
   stories_in_progress: 3
@@ -304,7 +306,7 @@ After a stop:
 
 The production go or no-go works the same way: an issue labeled `factory-release`, answered only by the release approver with `go` or `no-go: <reason>`.
 
-In `dry_run` mode, write issues and pull requests to `runs/<run-id>/github/` instead of calling GitHub.
+In `dry_run` mode, write issues and pull requests to `<workspace_root>/runs/<run-id>/github/` instead of calling GitHub.
 
 ### 7.11 Observability
 
@@ -317,6 +319,39 @@ In `dry_run` mode, write issues and pull requests to `runs/<run-id>/github/` ins
 ### 7.12 Evidence pack
 
 Build `evidence/` from tool output only: commit SHA, image digest, test and scan reports, staging and rollback logs, a traceability table linking each requirement to its AC, code, test, and result, plus decision and escalation history. An AI-written summary on top must be labeled as such.
+
+### 7.13 Directories
+
+The factory and the app it builds live in **separate repositories**. The factory's own code is the repository you are building now. The generated app goes in `app_repo`, and its code paths follow the code structure in the pack's technical design, relative to that repository's root.
+
+On the VM, everything the factory creates at run time lives under `workspace_root`:
+
+```text
+/srv/factory/                              workspace_root
+  app/                                     main clone of app_repo; only the orchestrator writes here
+  worktrees/<run-id>/<story-id>/           one git worktree per story, on branch story/<story-id>-<slug>
+  pack/<pack-sha>/                         read-only snapshot of the pack's build-input/
+  runs/<run-id>/
+    readiness/                             readiness report
+    index/                                 spec index
+    bundles/<story-id>/<task-id>.json      context bundles
+    records/                               rendered handoff records
+    logs/                                  command and check output
+    github/                                issues and pull requests in dry_run mode
+    reports/                               scan, test, and performance reports
+  holdout/<pack-sha>/                      hidden scenarios; readable only by the verifier user
+  verifier/<run-id>/                       holdout tests, HS-to-AC map, and results
+```
+
+Rules:
+
+- **Builder containers** mount only three things: their story's worktree at `/workspace`, the pack snapshot at `/pack` read-only, and the current task's bundle at `/bundle` read-only. `/workspace` is the app repository's root, so `src/domain/` in the pack means `/workspace/src/domain/`.
+- **The verifier container** mounts `holdout/` and `verifier/` and calls staging over the network. It never mounts a worktree.
+- **The app repository** holds the app code, `tests/`, `plan/`, `docs/decisions/`, and `evidence/`. It never holds hidden scenarios, run logs, or bundles.
+- **The factory repository** never holds generated app code or run output. Add `runs/` and any local workspace to `.gitignore`.
+- **Paths in hooks** are checked against `/workspace` after resolving symlinks, so `../` and links cannot reach outside the worktree.
+- **Cleanup:** remove a story's worktree after its pull request merges. Keep `runs/<run-id>/` until the run's evidence pack is archived.
+- **Local development:** `workspace_root` may point to a folder such as `./.factory-workspace/` for smoke-pack runs, ignored by git.
 
 ---
 
