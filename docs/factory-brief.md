@@ -173,7 +173,7 @@ limits:
   run_hours: 24                    # factory working time; waiting for the owner does not count (decision 0013)
   budget_usd: 150
   budget_stop_ratio: 0.9
-  task_budget_usd: 1.00            # per task, all sessions together (section 7.16, decision 0013)
+  task_budget_usd: 2.00            # per task, all sessions together (section 7.16, decision 0013)
   stall_minutes: 30
 models:                            # section 7.16
   tiers:

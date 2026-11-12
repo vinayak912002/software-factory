@@ -64,7 +64,7 @@ This plan covers all six epics for building the software factory. Each task is s
 #### E0-S2-T1. Load factory.yaml and environment variables
 - **Goal:** `config.py` validates `factory.yaml` and env vars at startup and raises clear errors for missing values.
 - **Files:** `src/factory/config.py`, `tests/unit/test_config.py`
-- **Done when:** `uv run pytest tests/unit/test_config.py` passes; a config missing `LLM_PROXY_URL` or `LLM_PROXY_ADMIN_KEY` raises a `ConfigError`; the factory's config never requires or reads `ANTHROPIC_API_KEY` (only the proxy holds it); the §6 template loads, including `reminder_hours: 0.5` (a positive number, fractions allowed; decision 0013), `task_budget_usd: 1.00`, and each tier's `max_turns`; `config.workspace_root` resolves correctly; `config.model_for("critic")` returns the strong tier; a role mapped to an unknown tier raises `ConfigError`.
+- **Done when:** `uv run pytest tests/unit/test_config.py` passes; a config missing `LLM_PROXY_URL` or `LLM_PROXY_ADMIN_KEY` raises a `ConfigError`; the factory's config never requires or reads `ANTHROPIC_API_KEY` (only the proxy holds it); the §6 template loads, including `reminder_hours: 0.5` (a positive number, fractions allowed; decision 0013), `task_budget_usd: 2.00`, and each tier's `max_turns`; `config.workspace_root` resolves correctly; `config.model_for("critic")` returns the strong tier; a role mapped to an unknown tier raises `ConfigError`.
 - **Depends on:** E0-S1-T1
 - **Brief sections:** 6, 7.13, 7.14, 7.16
 - **Subtasks:**
@@ -535,7 +535,7 @@ This plan covers all six epics for building the software factory. Each task is s
 - **Depends on:** E2-S1-T2, E0-S2-T1
 - **Brief sections:** 6, 7.10, 7.16
 - **Subtasks:**
-  - [ ] `task_budget_usd` ($1.00) and `max_turns` (20/40/60) are set by decision 0013. Before this task ends, compare them with the smoke runs' measured per-task cost and turns, and tell the owner if they should change
+  - [ ] `task_budget_usd` ($2.00) and `max_turns` (20/40/60) are set by decision 0013. Before this task ends, compare them with the smoke runs' measured per-task cost and turns, and tell the owner if they should change
   - [ ] Implement `RunClock`: counts run working time against `run_hours`, pausing while the run waits for the owner (escalation, plan approval, go/no-go); `StoryTimer` pauses the same way (decision 0013)
   - [ ] Implement `StoryTimer`: records start time per story, checks elapsed vs `story_minutes`; also records each task's elapsed time and writes one warning event when it passes `task_target_minutes`, never a stop (decision 0012)
   - [ ] Implement `BudgetTracker`: sums cost from `costs` table, blocks new stories at 90% threshold; tracks cost per task against `task_budget_usd`; records role, tier, and model with each cost row
@@ -1090,7 +1090,7 @@ The following items are unclear or not fully specified in `docs/factory-brief.md
 | Q3 | ~~Is the nested pack path intended?~~ **Answered 2026-11-12:** yes — `pack_path` points at `examples/leaveflow-input-pack/leaveflow-input-pack/` (docs/decisions/0006). | — |
 | Q4 | ~~`task_target_minutes: 45` — is this a hard limit that triggers `STUCK-LIMIT`, or just a planning guideline?~~ **Answered 2026-11-12:** a guideline only; an over-target task gets a warning event and is never stopped (docs/decisions/0012). | — |
 | Q5 | ~~Claude Agent SDK details?~~ **Superseded 2026-11-12:** all agents use the OpenHands Software Agent SDK (docs/decisions/0003); its API is confirmed in E1-S2-T2. | — |
-| Q6 | ~~What are `task_budget_usd` and each tier's `max_turns`?~~ **Answered 2026-11-12:** $1.00 per task; strong 20, moderate 40, cheap 60 turns; checked against measured costs in E2-S2-T1 (docs/decisions/0013). | — |
+| Q6 | ~~What are `task_budget_usd` and each tier's `max_turns`?~~ **Answered 2026-11-12:** $2.00 per task (raised from $1.00 the same day); strong 20, moderate 40, cheap 60 turns; checked against measured costs in E2-S2-T1 (docs/decisions/0013). | — |
 | Q7 | How does the factory connect to a live Jira site (HTTP transport, credentials, real custom field names)? **Partly answered 2026-11-12:** the input is already one-to-one with Jira Cloud REST v3, and hierarchy and custom fields are set (docs/decisions/0010); only the transport and credentials remain. Out of MVP scope. | Before any live Jira work |
 | Q8 | ~~Model API key inside the builder container?~~ **Answered 2026-11-12:** every model request goes through a self-hosted LLM proxy; containers get only short-lived, spend-limited session keys (docs/decisions/0007). | — |
 | Q9 | ~~Which LLM proxy product?~~ **Answered 2026-11-12:** LiteLLM Proxy (docs/decisions/0007). | — |

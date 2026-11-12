@@ -13,6 +13,16 @@ Next task: E0-S1-T1
 
 ---
 
+## 2026-11-12 · Task budget raised to $2 · Plan change
+
+- Commit: the commit titled "Plan change: raise task_budget_usd to 2.00 (decision 0013)"
+- Files changed: docs/decisions/0013-run-clock-reminders-task-budget.md, docs/decisions/0004-model-tiers.md, docs/factory-brief.md (§6), docs/build-plan.md (E0-S2-T1, E2-S2-T1, Q6), docs/build-progress.md
+- Decision: the owner raised `task_budget_usd` from $1.00 to $2.00 (decision 0013 amended). Turn limits are unchanged (20/40/60). If all 48 LeaveFlow tasks spent the full $2, that is $96, plus about $20 of story overhead, under the $135 point where new work stops.
+- Checks: n/a. Plan-only change, no code written.
+- Notes for the next task (E0-S1-T1): **read the entry "Handoff check before E0-S1-T1" further down for this task's notes** (ignore its Q4 line, which is answered). Copy `factory.yaml.example` from the §6 template as it now stands, with `task_budget_usd: 2.00`. In step 2 of §13.3, `HEAD` should be this entry's commit.
+
+---
+
 ## 2026-11-12 · Q1, Q2, Q6 answered: run clock, reminders, task budget, turn limits · Plan change
 
 - Commit: the commit titled "Plan change: answer Q1, Q2, Q6 (decision 0013)"
