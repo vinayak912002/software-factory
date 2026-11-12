@@ -13,6 +13,22 @@ Next task: E0-S1-T1
 
 ---
 
+## 2026-11-12 · Q1, Q2, Q6 answered: run clock, reminders, task budget, turn limits · Plan change
+
+- Commit: the commit titled "Plan change: answer Q1, Q2, Q6 (decision 0013)"
+- Files changed: docs/decisions/0013-run-clock-reminders-task-budget.md (new), docs/decisions/0004-model-tiers.md (values now set), docs/factory-brief.md (§6 template and paragraph), docs/build-plan.md (E0-S2-T1, E2-S2-T1, E2-S4-T3, open questions), docs/build-progress.md
+- Decision: docs/decisions/0013-run-clock-reminders-task-budget.md. The owner chose:
+  - Q1: time spent waiting for the owner counts toward neither `run_hours` nor `story_minutes`.
+  - Q2: `reminder_hours: 0.5`, a reminder every 30 minutes.
+  - Q6: `task_budget_usd: 1.00`, with `max_turns` strong 20, moderate 40, cheap 60 (Claude's recommendation, accepted).
+- Risk: the unmeasured worst case per task was $2–3, so with $1 a task that needs retries may stop with `STUCK-LIMIT`. E2-S2-T1 checks the values against measured smoke-run costs.
+- Found while applying Q1: no plan task enforced `run_hours`. E2-S2-T1 now adds a `RunClock`.
+- Checks: n/a. Plan-only change, no code written.
+- Open questions still open: Q7 only (live Jira, out of MVP scope).
+- Notes for the next task (E0-S1-T1): **read the entry "Handoff check before E0-S1-T1" further down for this task's notes**, and ignore its line about Q4, which is answered. `factory.yaml.example` copies the §6 template as it now stands. `task_budget_usd`, `max_turns`, and `reminder_hours` now have values there, not `null`. In step 2 of §13.3, `HEAD` should be this entry's commit.
+
+---
+
 ## 2026-11-12 · Q4 answered: `task_target_minutes` is a guideline · Plan change
 
 - Commit: the commit titled "Plan change: task_target_minutes is a guideline (Q4, decision 0012)"

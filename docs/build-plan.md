@@ -64,7 +64,7 @@ This plan covers all six epics for building the software factory. Each task is s
 #### E0-S2-T1. Load factory.yaml and environment variables
 - **Goal:** `config.py` validates `factory.yaml` and env vars at startup and raises clear errors for missing values.
 - **Files:** `src/factory/config.py`, `tests/unit/test_config.py`
-- **Done when:** `uv run pytest tests/unit/test_config.py` passes; a config missing `LLM_PROXY_URL` or `LLM_PROXY_ADMIN_KEY` raises a `ConfigError`; the factory's config never requires or reads `ANTHROPIC_API_KEY` (only the proxy holds it); a config with `reminder_hours: null`, `task_budget_usd: null`, and `max_turns: null` succeeds (null is allowed until E2); `config.workspace_root` resolves correctly; `config.model_for("critic")` returns the strong tier; a role mapped to an unknown tier raises `ConfigError`.
+- **Done when:** `uv run pytest tests/unit/test_config.py` passes; a config missing `LLM_PROXY_URL` or `LLM_PROXY_ADMIN_KEY` raises a `ConfigError`; the factory's config never requires or reads `ANTHROPIC_API_KEY` (only the proxy holds it); the §6 template loads, including `reminder_hours: 0.5` (a positive number, fractions allowed; decision 0013), `task_budget_usd: 1.00`, and each tier's `max_turns`; `config.workspace_root` resolves correctly; `config.model_for("critic")` returns the strong tier; a role mapped to an unknown tier raises `ConfigError`.
 - **Depends on:** E0-S1-T1
 - **Brief sections:** 6, 7.13, 7.14, 7.16
 - **Subtasks:**
@@ -75,7 +75,7 @@ This plan covers all six epics for building the software factory. Each task is s
   - [ ] Load from a file path (default `factory.yaml`, override via `FACTORY_CONFIG` env var)
   - [ ] Validate all required env vars; collect all errors before raising
   - [ ] Expose `get_config()` as a cached singleton
-  - [ ] Write unit tests: valid config, missing required env var, bad yaml, null reminder_hours, workspace path helpers return correct subpaths
+  - [ ] Write unit tests: valid config, missing required env var, bad yaml, fractional reminder_hours, zero or negative reminder_hours rejected, workspace path helpers return correct subpaths
 
 ---
 
@@ -531,15 +531,16 @@ This plan covers all six epics for building the software factory. Each task is s
 #### E2-S2-T1. Story timer and budget tracker
 - **Goal:** Per-story elapsed time and total run cost are tracked; limits from `factory.yaml` are enforced.
 - **Files:** `src/factory/checks/limits.py`, `tests/unit/test_limits.py`
-- **Done when:** `uv run pytest tests/unit/test_limits.py` passes; a story exceeding `story_minutes` triggers `STUCK-LIMIT`; total cost exceeding `budget_usd * budget_stop_ratio` stops new work; a task reaching `task_budget_usd` triggers `STUCK-LIMIT` for that task only; a session reaching its tier's `max_turns` ends as `stopped`; a task running past `task_target_minutes` is not stopped and gets exactly one warning event (decision 0012).
+- **Done when:** `uv run pytest tests/unit/test_limits.py` passes; a story exceeding `story_minutes` triggers `STUCK-LIMIT`; total cost exceeding `budget_usd * budget_stop_ratio` stops new work; a task reaching `task_budget_usd` triggers `STUCK-LIMIT` for that task only; a session reaching its tier's `max_turns` ends as `stopped`; a task running past `task_target_minutes` is not stopped and gets exactly one warning event (decision 0012); run time past `run_hours` stops new work with `STUCK-LIMIT`, and time spent waiting for the owner counts toward neither `run_hours` nor `story_minutes` (decision 0013).
 - **Depends on:** E2-S1-T2, E0-S2-T1
 - **Brief sections:** 6, 7.10, 7.16
 - **Subtasks:**
-  - [ ] Before this task ends, get the owner's values for `task_budget_usd` and each tier's `max_turns` (open question Q6), proposing them from measured smoke-run costs; record in a decision record
+  - [ ] `task_budget_usd` ($1.00) and `max_turns` (20/40/60) are set by decision 0013. Before this task ends, compare them with the smoke runs' measured per-task cost and turns, and tell the owner if they should change
+  - [ ] Implement `RunClock`: counts run working time against `run_hours`, pausing while the run waits for the owner (escalation, plan approval, go/no-go); `StoryTimer` pauses the same way (decision 0013)
   - [ ] Implement `StoryTimer`: records start time per story, checks elapsed vs `story_minutes`; also records each task's elapsed time and writes one warning event when it passes `task_target_minutes`, never a stop (decision 0012)
   - [ ] Implement `BudgetTracker`: sums cost from `costs` table, blocks new stories at 90% threshold; tracks cost per task against `task_budget_usd`; records role, tier, and model with each cost row
   - [ ] Wire both into the `run_task` node as pre-checks
-  - [ ] Unit tests: timer fires at exactly the limit, budget fires at 90%, no false positives
+  - [ ] Unit tests: timer fires at exactly the limit, budget fires at 90%, waiting time is not counted, no false positives
 
 #### E2-S2-T2. Stall watchdog
 - **Goal:** A watchdog thread detects no events for `stall_minutes` and triggers `STUCK-LIMIT` after one restart attempt.
@@ -603,7 +604,7 @@ This plan covers all six epics for building the software factory. Each task is s
 #### E2-S4-T3. Answer polling
 - **Goal:** The factory polls for an answer comment beginning `Answer:` from the configured owner, followed by the issue being closed.
 - **Files:** `src/factory/escalation/poll.py`, `tests/unit/test_answer_polling.py`
-- **Done when:** `uv run pytest tests/unit/test_answer_polling.py` passes; a comment from a non-owner is ignored; a comment not starting with `Answer:` is ignored; a valid answer returns the answer text.
+- **Done when:** `uv run pytest tests/unit/test_answer_polling.py` passes; a comment from a non-owner is ignored; a comment not starting with `Answer:` is ignored; a valid answer returns the answer text; an issue with no valid answer gets a reminder every `reminder_hours` (decision 0013).
 - **Depends on:** E2-S4-T2
 - **Brief sections:** 7.10, 7.13
 - **Subtasks:**
@@ -611,7 +612,8 @@ This plan covers all six epics for building the software factory. Each task is s
   - [ ] Validate commenter is `escalation.owner` (or `release_approver` for release issues); others are logged and ignored
   - [ ] Plan approval issues: accept only `pass`, `revise: <feedback>`, or `block: <reason>` from `escalation.owner`; wire into the `await_plan_approval` node from E1-S6-T2 and write a `plan_reviews` row with reviewer `owner`
   - [ ] In dry-run mode: watch the JSON file at `<workspace_root>/runs/<run-id>/github/issues/<escalation_id>.json` (or `plan-approvals/`) for an `answer` field
-  - [ ] Unit tests: non-owner ignored, wrong prefix ignored, valid answer returned, plan approval pass/revise/block routed, dry-run file watch at correct workspace path
+  - [ ] Reminders: while an escalation or plan-approval issue has no valid answer, post a reminder comment every `reminder_hours` (dry-run: append a reminder entry to the issue's JSON file)
+  - [ ] Unit tests: reminders sent at each `reminder_hours` and stop once answered, non-owner ignored, wrong prefix ignored, valid answer returned, plan approval pass/revise/block routed, dry-run file watch at correct workspace path
 
 ---
 
@@ -1083,12 +1085,12 @@ The following items are unclear or not fully specified in `docs/factory-brief.md
 
 | # | Question | Needed before |
 |---|---|---|
-| Q1 | Does time spent waiting for a human (escalation polling, go/no-go) count toward `run_hours`? | E2 (limits) |
-| Q2 | What should `reminder_hours` default to for escalation reminders? | E2 (escalation) |
+| Q1 | ~~Does time spent waiting for a human (escalation polling, go/no-go) count toward `run_hours`?~~ **Answered 2026-11-12:** no; the run clock pauses while waiting for the owner (docs/decisions/0013). | — |
+| Q2 | ~~What should `reminder_hours` default to for escalation reminders?~~ **Answered 2026-11-12:** 0.5, a reminder every 30 minutes (docs/decisions/0013). | — |
 | Q3 | ~~Is the nested pack path intended?~~ **Answered 2026-11-12:** yes — `pack_path` points at `examples/leaveflow-input-pack/leaveflow-input-pack/` (docs/decisions/0006). | — |
 | Q4 | ~~`task_target_minutes: 45` — is this a hard limit that triggers `STUCK-LIMIT`, or just a planning guideline?~~ **Answered 2026-11-12:** a guideline only; an over-target task gets a warning event and is never stopped (docs/decisions/0012). | — |
 | Q5 | ~~Claude Agent SDK details?~~ **Superseded 2026-11-12:** all agents use the OpenHands Software Agent SDK (docs/decisions/0003); its API is confirmed in E1-S2-T2. | — |
-| Q6 | What are `task_budget_usd` and each tier's `max_turns`? Propose from measured smoke-run costs. | End of E2 (E2-S2-T1) |
+| Q6 | ~~What are `task_budget_usd` and each tier's `max_turns`?~~ **Answered 2026-11-12:** $1.00 per task; strong 20, moderate 40, cheap 60 turns; checked against measured costs in E2-S2-T1 (docs/decisions/0013). | — |
 | Q7 | How does the factory connect to a live Jira site (HTTP transport, credentials, real custom field names)? **Partly answered 2026-11-12:** the input is already one-to-one with Jira Cloud REST v3, and hierarchy and custom fields are set (docs/decisions/0010); only the transport and credentials remain. Out of MVP scope. | Before any live Jira work |
 | Q8 | ~~Model API key inside the builder container?~~ **Answered 2026-11-12:** every model request goes through a self-hosted LLM proxy; containers get only short-lived, spend-limited session keys (docs/decisions/0007). | — |
 | Q9 | ~~Which LLM proxy product?~~ **Answered 2026-11-12:** LiteLLM Proxy (docs/decisions/0007). | — |

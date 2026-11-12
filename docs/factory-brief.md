@@ -170,16 +170,16 @@ limits:
   stories_in_progress: 3
   story_minutes: 120
   task_target_minutes: 45          # sizing guideline, never a stop; an over-target task gets a warning event (decision 0012)
-  run_hours: 24
+  run_hours: 24                    # factory working time; waiting for the owner does not count (decision 0013)
   budget_usd: 150
   budget_stop_ratio: 0.9
-  task_budget_usd: null            # must be set before a real run (section 7.16)
+  task_budget_usd: 1.00            # per task, all sessions together (section 7.16, decision 0013)
   stall_minutes: 30
 models:                            # section 7.16
   tiers:
-    strong:   { model: claude-opus-5-5,   effort: high,   max_turns: null, price_per_mtok: { input: 4.00, output: 20.00 } }
-    moderate: { model: claude-sonnet-5-5, effort: medium, max_turns: null, price_per_mtok: { input: 2.00, output: 10.00 } }
-    cheap:    { model: claude-haiku-5-5,  effort: medium, max_turns: null, price_per_mtok: { input: 0.10, output: 0.50 } }
+    strong:   { model: claude-opus-5-5,   effort: high,   max_turns: 20, price_per_mtok: { input: 4.00, output: 20.00 } }
+    moderate: { model: claude-sonnet-5-5, effort: medium, max_turns: 40, price_per_mtok: { input: 2.00, output: 10.00 } }
+    cheap:    { model: claude-haiku-5-5,  effort: medium, max_turns: 60, price_per_mtok: { input: 0.10, output: 0.50 } }
   roles:
     critic: strong
     test_reviewer: strong
@@ -204,14 +204,14 @@ escalation:
   owner: <github-username>
   release_approver: <github-username>
   poll_seconds: 120
-  reminder_hours: null        # must be set before a real run
+  reminder_hours: 0.5         # remind every 30 minutes on an unanswered issue (decision 0013)
 github:
   dry_run: true               # write issues and PRs to local files instead of GitHub
 ```
 
 Environment variables: `ANTHROPIC_API_KEY` or cloud model credentials (given only to the LLM proxy), `LLM_PROXY_URL`, `LLM_PROXY_ADMIN_KEY` (orchestrator only, to issue and revoke session keys), `GITHUB_TOKEN`, `DATABASE_URL`, `LANGFUSE_HOST`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `SENTRY_DSN`, and `NOTIFY_WEBHOOK_URL`.
 
-The pack does not say whether time spent waiting for a person counts toward `run_hours`, and it does not set `reminder_hours`. Ask me for both before epic E2 ends. Also ask me for `task_budget_usd` and each tier's `max_turns` before epic E2 ends; propose values from the smoke-pack runs' measured costs. The prices above are Anthropic's first-party rates as of 2026-10-06; check them before a real run.
+Time spent waiting for the owner does not count toward `run_hours` or `story_minutes`. `reminder_hours`, `task_budget_usd`, and each tier's `max_turns` are set by decision 0013; compare them with the smoke-pack runs' measured costs and turns in E2, and tell me if they should change. The prices above are Anthropic's first-party rates as of 2026-10-06; check them before a real run.
 
 Service addresses depend on where the orchestrator runs: in `host` mode, `LLM_PROXY_URL` is `http://localhost:4000` and `DATABASE_URL` points at `localhost:5432`; in `container` mode they use the Compose service names (`http://llm-proxy:4000`, `postgres:5432`). Builder and verifier containers always use `llm_proxy.url_for_containers`.
 

@@ -22,7 +22,7 @@ Goal set by the owner: keep cost reasonable across runs. Strong models for roles
 
 ## Cost guards (all checked in code)
 
-- `max_turns` per tier, `task_budget_usd` per task (→ `STUCK-LIMIT`), and the run budget with its 90% stop. Values for `task_budget_usd` and `max_turns` are open question Q6, to be proposed from measured smoke-run costs before E2 ends.
+- `max_turns` per tier, `task_budget_usd` per task (→ `STUCK-LIMIT`), and the run budget with its 90% stop. Values for `task_budget_usd` and `max_turns` were open question Q6; decision 0013 sets them ($1.00 per task; 20, 40, and 60 turns).
 - Cost reported per role, per tier, and per task in `factory status`.
 
 ## Source
