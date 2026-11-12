@@ -13,6 +13,30 @@ Next task: E0-S1-T1
 
 ---
 
+## 2026-11-12 · Handoff check before E0-S1-T1 · Plan change
+
+- Commit: the commit titled "Planning: handoff check before E0-S1-T1". It changes only this log, so it should be `HEAD` at the start of the next session. Before it, `HEAD` was 974e7bb and the working tree was clean.
+- Why: the owner asked that the next session can start E0-S1-T1 with everything in order. This entry gathers the E0-S1-T1 notes that were spread over earlier entries, because the session-start hook shows only the latest entry.
+- Checks:
+  - `git status`: clean. The status table's task counts match the plan headings (E0 13, E1 15, E2 11, E3 13, E4 10, E5 5).
+  - `python scripts/session_start.py` prints the status table, the "Next task" line, and the latest entry.
+  - `check_recording.py` on `examples/leaveflow-jira/`: `READY`, exit 0 (49/49 ACs, 41/41 BRs).
+  - The E0-S1-T1 plan entry agrees with brief §4, §5, §6 and decisions 0008 and 0011.
+  - Toolchain on this machine: uv 0.9.7, Docker 29.6.2, git 2.47.1. uv had no Python 3.12 of its own (only LibreOffice's and Anaconda's), so `uv python install 3.12` installed cpython 3.12.12. uv prefers its own installs, so `uv` commands for Python 3.12 use it.
+- `cost-breakdown.pdf` is no longer in the repository root. If it reappears, it is the owner's file: leave it untracked and do not treat it as a mismatch.
+- Notes for the next task (E0-S1-T1):
+  - Step 2 of §13.3: `HEAD` should be this entry's commit. Earlier pairs of "content commit, then progress-log commit" are normal.
+  - `.gitignore` already has `examples/` and `__pycache__/`. Extend it and do not replace it; add `runs/` and `.factory-workspace/` (§7.13).
+  - Pin `openhands-sdk` at the exact latest 1.x release on PyPI (1.62.0 when noted on 2026-11-12; needs Python ≥ 3.12). Confirm the version and record it here. Do not add `claude-agent-sdk`.
+  - Copy `factory.yaml.example` from the §6 template as it stands. It already has `pack_path`, `app_default_branch`, `workspace_root: ./.factory-workspace`, `runtime.orchestrator: host`, `jira`, `limits.task_budget_usd: null`, `models`, `plan_checks.allowed_root_files: []`, `critique`, `llm_proxy`, `escalation`, and `github`.
+  - `.env.example`: every env var from §6 with `host`-mode defaults (`LLM_PROXY_URL=http://localhost:4000`, `DATABASE_URL` on `localhost:5432`), a comment giving the `container`-mode values, and a note that `ANTHROPIC_API_KEY` belongs to the LLM proxy only. Never put real values in it.
+  - Source tree: empty `__init__.py` packages under `src/factory/` for `graph`, `agents`, `jira`, `rpi`, `spec`, `checks`, `escalation`, `records`, `db`, `observability`, and `release` (§5). `tests/`, `hooks/`, `containers/`, and `docker-compose.yml` belong to later tasks.
+  - `tools/jira_mock/` is outside `src/`. Leave it alone; ruff and mypy in "done when" run on `src/` only.
+  - Never read the pack's `holdout/`.
+- Open question to raise soon: Q4 (`task_target_minutes`: hard limit or guideline) is needed before E0-S2-T1, the task after this one.
+
+---
+
 ## 2026-11-12 · Jira mock tools saved · Plan change
 
 - Commit: 5f7704f
