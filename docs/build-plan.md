@@ -10,19 +10,23 @@ This plan covers all six epics for building the software factory. Each task is s
 |---|---|
 | `factory check` passes on LeaveFlow | E0-S5-T2 |
 | `factory check` fails correctly on a broken copy | E0-S5-T2 |
-| Unit tests pass (E0) | E0-S6-T3 |
-| One smoke-pack task builds in a container | E1-S6-T2 |
+| `factory check` passes on LeaveFlow with its Jira plan | E0-S7-T3 |
+| `factory check` fails correctly on a broken Jira plan | E0-S7-T2 |
+| Unit tests pass (E0) | E0-S6-T3, E0-S7-T2 |
+| One smoke-pack task runs through research, plan, critique, implement, and the test runner in a container | E1-S6-T3 |
 | Full trace appears in Langfuse | E1-S8-T1 |
 | Test killed mid-run resumes correctly | E1-S1-T2 |
 | Fake-agent tests cover every stop code | E2-S1-T2 |
+| Fake-agent tests cover every critique verdict | E1-S6-T2, E2-S1-T2 |
+| Jira status file reflects every task state change in a smoke run | E2-S7-T1 |
 | Smoke-pack FT-02 passes | E2-S6-T1 |
 | Smoke-pack FT-03 passes | E2-S6-T1 |
 | Smoke-pack FT-08 passes | E2-S6-T1 |
 | Smoke-pack FT-09 passes | E2-S6-T1 |
-| Smoke pack builds fully with no human input | E3-S6-T2 |
-| Smoke-pack FT-04 passes | E3-S6-T2 |
-| Smoke-pack FT-05 passes | E3-S6-T2 |
-| Smoke-pack FT-06 passes | E3-S6-T2 |
+| Smoke pack builds fully with no human input | E3-S7-T2 |
+| Smoke-pack FT-04 passes | E3-S7-T2 |
+| Smoke-pack FT-05 passes | E3-S7-T2 |
+| Smoke-pack FT-06 passes | E3-S7-T2 |
 | Smoke-pack FT-10 passes | E3-S3-T1 |
 | FT-01 on LeaveFlow reaches go or no-go | E4-S4-T1 |
 | FT-07 passes | E4-S1-T2 |
@@ -43,13 +47,13 @@ This plan covers all six epics for building the software factory. Each task is s
 - **Files:** `pyproject.toml`, `uv.lock`, `src/factory/__init__.py`, `src/factory/py.typed`, `.gitignore`, `.env.example`, `factory.yaml.example`, `README.md`
 - **Done when:** `uv run python -c "import factory; print('ok')"` prints `ok`; `uv run ruff check src/` and `uv run mypy src/` both pass with zero errors.
 - **Depends on:** _(none — first task)_
-- **Brief sections:** 4, 5, 6, 7.13
+- **Brief sections:** 4, 5, 6, 7.13, 7.16
 - **Subtasks:**
-  - [ ] Create `pyproject.toml` with Python 3.12, `uv`, `ruff`, `mypy` (strict), `pytest`, and the section-4 runtime dependencies at pinned versions
-  - [ ] Create the `src/factory/` tree with empty `__init__.py` files matching the layout in §5
-  - [ ] Create `.gitignore` covering Python, uv, mypy, pytest, Docker, editor artifacts, `runs/`, and `.factory-workspace/` (§7.13 — these are runtime-only and must never be committed)
+  - [ ] Create `pyproject.toml` with Python 3.12, `uv`, `ruff`, `mypy` (strict), `pytest`, and the section-4 runtime dependencies at pinned versions — agent workers are `openhands-sdk` 1.x (not `claude-agent-sdk`); pin the exact latest 1.x release and record it
+  - [ ] Create the `src/factory/` tree with empty `__init__.py` files matching the layout in §5, including `jira/` and `rpi/`
+  - [ ] Extend the existing `.gitignore` (which already ignores `examples/`) to cover Python, uv, mypy, pytest, Docker, editor artifacts, `runs/`, and `.factory-workspace/` (§7.13 — these are runtime-only and must never be committed)
   - [ ] Create `.env.example` listing every env var from §6
-  - [ ] Create `factory.yaml.example` with the full template from §6, including `app_default_branch` and `workspace_root`
+  - [ ] Create `factory.yaml.example` with the full template from §6, including `app_default_branch`, `workspace_root`, `jira`, `models`, `critique`, and `limits.task_budget_usd`
   - [ ] Run `uv lock` and commit `uv.lock`
   - [ ] Verify ruff and strict mypy pass on the empty package
 
@@ -60,12 +64,13 @@ This plan covers all six epics for building the software factory. Each task is s
 #### E0-S2-T1. Load factory.yaml and environment variables
 - **Goal:** `config.py` validates `factory.yaml` and env vars at startup and raises clear errors for missing values.
 - **Files:** `src/factory/config.py`, `tests/unit/test_config.py`
-- **Done when:** `uv run pytest tests/unit/test_config.py` passes; a config missing `ANTHROPIC_API_KEY` raises a `ConfigError`; a config with `reminder_hours: null` succeeds (null is allowed until E2); `config.workspace_root` resolves correctly.
+- **Done when:** `uv run pytest tests/unit/test_config.py` passes; a config missing `LLM_PROXY_URL` or `LLM_PROXY_ADMIN_KEY` raises a `ConfigError`; the factory's config never requires or reads `ANTHROPIC_API_KEY` (only the proxy holds it); a config with `reminder_hours: null`, `task_budget_usd: null`, and `max_turns: null` succeeds (null is allowed until E2); `config.workspace_root` resolves correctly; `config.model_for("critic")` returns the strong tier; a role mapped to an unknown tier raises `ConfigError`.
 - **Depends on:** E0-S1-T1
-- **Brief sections:** 6, 7.13
+- **Brief sections:** 6, 7.13, 7.14, 7.16
 - **Subtasks:**
-  - [ ] Define `FactoryConfig` Pydantic model matching `factory.yaml` schema, including `app_repo`, `app_default_branch`, and `workspace_root` (§7.13)
-  - [ ] `workspace_root` defaults to `/srv/factory`; in tests override to a temp dir; expose helper `config.runs_dir(run_id)`, `config.worktrees_dir(run_id)`, `config.bundles_dir(run_id, story_id)`, `config.holdout_dir()`, `config.verifier_dir(run_id)` returning `Path` objects under `workspace_root`
+  - [ ] Define `FactoryConfig` Pydantic model matching `factory.yaml` schema, including `app_repo`, `app_default_branch`, `workspace_root` (§7.13), `jira` (§7.14), `models` and `critique` (§7.16), and `llm_proxy` (§7.17)
+  - [ ] `workspace_root` defaults to `/srv/factory`; in tests override to a temp dir; expose helper `config.runs_dir(run_id)`, `config.worktrees_dir(run_id)`, `config.bundles_dir(run_id, story_id)`, `config.rpi_dir(run_id, story_id, task_id)`, `config.jira_dir(run_id)`, `config.holdout_dir()`, `config.verifier_dir(run_id)` returning `Path` objects under `workspace_root`
+  - [ ] Expose `config.model_for(role, replan=False)` returning the tier's model, effort, max_turns, and prices; `replan=True` for `implementer` returns `implementer_replan_tier`; validate every role in §7.6 maps to a defined tier
   - [ ] Load from a file path (default `factory.yaml`, override via `FACTORY_CONFIG` env var)
   - [ ] Validate all required env vars; collect all errors before raising
   - [ ] Expose `get_config()` as a cached singleton
@@ -76,26 +81,26 @@ This plan covers all six epics for building the software factory. Each task is s
 ### E0-S3. Database models and migrations
 
 #### E0-S3-T1. SQLAlchemy models for all factory tables
-- **Goal:** All nine factory tables as SQLAlchemy 2 mapped classes, with correct types and constraints.
+- **Goal:** All ten factory tables as SQLAlchemy 2 mapped classes, with correct types and constraints.
 - **Files:** `src/factory/db/models.py`, `src/factory/db/__init__.py`
 - **Done when:** `uv run python -c "from factory.db.models import Run, Story, Task; print('ok')"` prints `ok`; strict mypy passes.
 - **Depends on:** E0-S1-T1
 - **Brief sections:** 7.2
 - **Subtasks:**
   - [ ] Define `Base` with `MetaData` naming conventions
-  - [ ] Define `Run`, `Story`, `Task`, `Attempt`, `Event`, `SessionRecord`, `Escalation`, `Decision`, `Cost` models
+  - [ ] Define `Run`, `Story`, `Task`, `Attempt`, `Event`, `SessionRecord`, `Escalation`, `Decision`, `Cost`, `PlanReview` models; `Story` and `Task` carry `jira_key`; `Task` carries `risk`; `PlanReview` holds task, round, reviewer (`critic` or `owner`), verdict (`pass`/`revise`/`block`), findings, and stop code
   - [ ] Use UUID primary keys, `timestamptz` via `DateTime(timezone=True)`, enums as `sqlalchemy.Enum`
   - [ ] Add `__repr__` for debugging; verify mypy --strict passes
 
 #### E0-S3-T2. Alembic setup and initial migration
-- **Goal:** Alembic is configured and an `init` migration creates all nine tables from `models.py`.
+- **Goal:** Alembic is configured and an `init` migration creates all ten tables from `models.py`.
 - **Files:** `src/factory/db/alembic.ini`, `src/factory/db/env.py`, `src/factory/db/migrations/versions/0001_init.py`, `src/factory/db/session.py`
 - **Done when:** `uv run alembic -c src/factory/db/alembic.ini upgrade head` against a local test PostgreSQL instance creates all tables; `uv run alembic downgrade -1` drops them cleanly.
 - **Depends on:** E0-S3-T1
 - **Brief sections:** 7.2
 - **Subtasks:**
   - [ ] Configure `alembic.ini` and `env.py` to read `DATABASE_URL` from env
-  - [ ] Generate `0001_init.py` migration covering all nine models
+  - [ ] Generate `0001_init.py` migration covering all ten models
   - [ ] Add `session.py` with `get_engine()` and `get_session_factory()` helpers
   - [ ] Test upgrade and downgrade against a local PostgreSQL 17 instance
 
@@ -103,16 +108,18 @@ This plan covers all six epics for building the software factory. Each task is s
 
 ### E0-S4. Docker Compose
 
-#### E0-S4-T1. docker-compose.yml with PostgreSQL 17 and Langfuse
-- **Goal:** `docker compose up` starts PostgreSQL 17 and Langfuse; the factory can connect to both.
+#### E0-S4-T1. docker-compose.yml with PostgreSQL 17, Langfuse, and the LLM proxy
+- **Goal:** `docker compose up` starts PostgreSQL 17, Langfuse, and the LLM proxy; the factory can connect to all three.
 - **Files:** `docker-compose.yml`, `containers/builder/Dockerfile`, `containers/verifier/Dockerfile` (stubs)
-- **Done when:** `docker compose up -d postgres langfuse` starts both services; `docker compose ps` shows them healthy; `psql $DATABASE_URL -c "SELECT 1"` succeeds.
+- **Done when:** `docker compose up -d postgres langfuse llm-proxy` starts all three; `docker compose ps` shows them healthy; `psql $DATABASE_URL -c "SELECT 1"` succeeds; the proxy's health endpoint answers; only the `llm-proxy` service has `ANTHROPIC_API_KEY` in its environment.
 - **Depends on:** E0-S1-T1
-- **Brief sections:** 4, 5
+- **Brief sections:** 4, 5, 7.17
 - **Subtasks:**
   - [ ] Define `postgres` service using `postgres:17` image with named volume `pgdata`
   - [ ] Define `langfuse` service with correct env vars (read from `.env`)
-  - [ ] Define `factory` service (orchestrator) pointing at both
+  - [ ] Pin a LiteLLM Proxy image version (approved 2026-11-12, decision 0007); confirm its config, health, admin-key, and per-key spend-limit APIs from its docs for that version; record in `docs/decisions/NNNN-litellm-proxy-api.md` (next free number)
+  - [ ] Define `llm-proxy` service: pinned image, model allow-list from `models.tiers`, `ANTHROPIC_API_KEY` passed to this service only; attach it to an internal `builder-net` network for builder and verifier containers
+  - [ ] Define `factory` service (orchestrator) pointing at all three; it gets `LLM_PROXY_URL` and `LLM_PROXY_ADMIN_KEY`, never `ANTHROPIC_API_KEY`
   - [ ] Add stub builder and verifier Dockerfiles with `FROM scratch` placeholders
   - [ ] Test `docker compose up -d` and `docker compose ps`
 
@@ -125,7 +132,7 @@ This plan covers all six epics for building the software factory. Each task is s
 - **Files:** `src/factory/checks/readiness.py`, `src/factory/checks/__init__.py`, `tests/unit/test_readiness.py`
 - **Done when:** `uv run pytest tests/unit/test_readiness.py` passes; the function raises `ReadinessError` listing all problems on the broken pack from E0-S5-T2.
 - **Depends on:** E0-S2-T1
-- **Brief sections:** 2, §validate_pack.py
+- **Brief sections:** 2, §validate_pack.py (pack path is the nested `examples/leaveflow-input-pack/leaveflow-input-pack/`, confirmed 2026-11-12)
 - **Subtasks:**
   - [ ] Define `ReadinessError` with a list of problem strings
   - [ ] Implement file-presence check (all files from manifest)
@@ -193,6 +200,52 @@ This plan covers all six epics for building the software factory. Each task is s
 
 ---
 
+### E0-S7. Jira plan input
+
+#### E0-S7-T1. Jira plan file schema and loader
+- **Goal:** `src/factory/jira/plan_file.py` loads and validates a Jira plan file in the §7.14 format into typed Epic, Story, Task, and Sub-task objects.
+- **Files:** `src/factory/jira/__init__.py`, `src/factory/jira/plan_file.py`, `tests/unit/test_jira_plan_file.py`, `tests/fixtures/jira/valid-plan.json`
+- **Done when:** `uv run pytest tests/unit/test_jira_plan_file.py` passes; the valid fixture loads; a file with a Task missing `acIds`, a Sub-task whose parent is a Story, an unknown issue type, or a dangling "Blocks" link raises `JiraPlanError` listing every problem.
+- **Depends on:** E0-S2-T1
+- **Brief sections:** 2, 7.14
+- **Subtasks:**
+  - [ ] Define Pydantic models for the file: `JiraPlanFile`, `JiraIssue`, `JiraFields`, `FactoryTaskFields` (layer, files, acIds, brIds, testIds, risk)
+  - [ ] Validate hierarchy: Sub-task → Task → Story → Epic; only Tasks carry a `factory` block; every Task has non-empty `acIds` and `brIds`
+  - [ ] Resolve "Blocks" links into task dependencies by Jira key; reject links to unknown keys
+  - [ ] Define `JiraPlanError` collecting all problems before raising
+  - [ ] Treat all text as data: never interpret description text
+  - [ ] Unit tests: valid file, each structural failure, error lists all problems
+
+#### E0-S7-T2. Plan checks and `factory check` on the Jira plan
+- **Goal:** `src/factory/checks/plan_checks.py` runs the §7.4 plan checks on a loaded Jira plan, and `factory check` runs them alongside the pack checks.
+- **Files:** `src/factory/checks/plan_checks.py`, `src/factory/cli.py`, `tests/unit/test_plan_checks.py`, `tests/fixtures/jira/broken-plan.json`
+- **Done when:** `uv run pytest tests/unit/test_plan_checks.py` passes; a plan with an AC in two stories, a dependency cycle, a task with more than 8 files, a file outside the pack's code structure, or a missing `risk` fails; an AC with no task and a task citing an unknown ID are reported as per-item `STUCK-MISSING-INFO` findings (not readiness failures); `uv run factory check <pack> --jira tests/fixtures/jira/broken-plan.json` prints `NOT READY`.
+- **Depends on:** E0-S7-T1, E0-S6-T2, E0-S5-T2
+- **Brief sections:** 7.4, 7.14
+- **Subtasks:**
+  - [ ] Check: every AC belongs to exactly one story (computed from its tasks' `acIds`)
+  - [ ] Check: every task lists layer, files (≤8), test IDs, BR/AC IDs, dependencies, and risk
+  - [ ] Check: every file fits the app's code structure from the pack
+  - [ ] Check: dependency graph is a DAG (no cycles) using topological sort
+  - [ ] Pack-drift findings: unknown AC/BR ID on a task → `STUCK-MISSING-INFO` for that task; pack AC with no task → `STUCK-MISSING-INFO` for that AC; returned as findings, not readiness errors (§7.4)
+  - [ ] Add `--jira <path>` to `factory check` (default: `jira.plan_file` from config)
+  - [ ] Unit tests: each failure mode produces a clear error message; drift findings carry the right stop code
+
+#### E0-S7-T3. Generate the LeaveFlow Jira plan file
+- **Goal:** Claude writes `examples/leaveflow-jira.json`: the LeaveFlow epics, stories, tasks, and subtasks in the §7.14 format, from `build-input/` only, and it passes `factory check`.
+- **Files:** `examples/leaveflow-jira.json` (local input, not committed — `examples/` is ignored), `docs/decisions/NNNN-leaveflow-jira-plan.md` (next free number)
+- **Done when:** `uv run factory check examples/leaveflow-input-pack/leaveflow-input-pack --jira examples/leaveflow-jira.json` prints `READY` with zero drift findings; every one of the 49 ACs belongs to exactly one story; the decision record lists the file's SHA-256, epic/story/task counts, and the risk assigned to each task with a one-line reason.
+- **Depends on:** E0-S7-T2
+- **Brief sections:** 2, 7.4, 7.14
+- **Subtasks:**
+  - [ ] Read `build-input/` (never `holdout/`) through the spec index; group ACs into stories by feature and layer following `06-technical-design.md` and `16-backend-design.md`
+  - [ ] Write tasks with layer, files (≤8, inside the pack's code structure), acIds, brIds, testIds, dependencies, and risk; subtasks as checklist items
+  - [ ] Mark `risk: high` for tasks touching auth, permissions, security rules, or database migrations; record each choice
+  - [ ] Run `factory check` until `READY`; fix the Jira file, never the pack
+  - [ ] Record the file's hash and counts in the decision record, because the file itself is not committed
+
+---
+
 ## E1. Graph skeleton, agent interface, MCP server, context bundles, builder container, end-to-end, handoff records, tracing
 
 ### E1-S1. LangGraph graph skeleton with checkpointer
@@ -218,7 +271,7 @@ This plan covers all six epics for building the software factory. Each task is s
 - **Depends on:** E1-S1-T1, E0-S3-T2
 - **Brief sections:** 4, 7.1
 - **Subtasks:**
-  - [ ] Confirm `langgraph-checkpoint-postgres` 3.2 API by reading installed package source; record in `docs/decisions/0001-checkpointer-api.md`
+  - [ ] Confirm `langgraph-checkpoint-postgres` 3.2 API by reading installed package source; record in `docs/decisions/NNNN-checkpointer-api.md` (next free number)
   - [ ] Configure `AsyncPostgresSaver` with `DATABASE_URL`
   - [ ] Write a test that runs the graph, kills it after node 2, restarts, and asserts resume from node 3
   - [ ] Verify repeat-safe: re-running a completed node is a no-op
@@ -230,26 +283,28 @@ This plan covers all six epics for building the software factory. Each task is s
 #### E1-S2-T1. AgentRunner interface and FakeAgentRunner
 - **Goal:** An `AgentRunner` protocol and a `FakeAgentRunner` that returns scripted results, enabling graph tests with no model calls.
 - **Files:** `src/factory/agents/runner.py`, `src/factory/agents/fake_runner.py`, `tests/unit/test_fake_runner.py`
-- **Done when:** `uv run pytest tests/unit/test_fake_runner.py` passes; a scripted fake session returns the configured result and file edits; calling an un-scripted session raises `ScriptMissingError`.
+- **Done when:** `uv run pytest tests/unit/test_fake_runner.py` passes; a scripted fake session returns the configured result, structured output, and file edits; calling an un-scripted session raises `ScriptMissingError`.
 - **Depends on:** E1-S1-T1
-- **Brief sections:** 7.6, 11
+- **Brief sections:** 7.6, 7.16, 11
 - **Subtasks:**
-  - [ ] Define `AgentRunner` protocol: `run_session(role, context_bundle_path, task_id) -> SessionResult`
-  - [ ] Define `SessionResult`: status, files_changed, checks, cost_usd, agent_notes
-  - [ ] Implement `FakeAgentRunner` with a dict of `{task_id: SessionResult}` scripts
+  - [ ] Define `AgentRunner` protocol: `run_session(role, context_bundle_path, task_id, model: ModelSpec, output_schema: type[BaseModel] | None) -> SessionResult`
+  - [ ] Define `SessionResult`: status, files_changed, checks, cost_usd, cost_method, input_tokens, output_tokens, model, structured_output, agent_notes
+  - [ ] Implement `FakeAgentRunner` with a dict of `{(task_id, role, attempt): SessionResult}` scripts, so research, plan, critique, and implement can be scripted separately
   - [ ] Implement `ScriptMissingError` and `run_session` checking dict first
   - [ ] Unit tests: returns scripted result, raises on missing, returns failed result
 
-#### E1-S2-T2. ClaudeAgentRunner
-- **Goal:** `ClaudeAgentRunner` wraps the Claude Agent SDK 0.2 to run a builder session in a subprocess.
-- **Files:** `src/factory/agents/claude_runner.py`, `docs/decisions/0002-claude-agent-sdk-api.md`
-- **Done when:** `ClaudeAgentRunner` can be imported; `docs/decisions/0002-claude-agent-sdk-api.md` records the confirmed SDK API; strict mypy passes.
-- **Depends on:** E1-S2-T1
-- **Brief sections:** 4, 7.6
+#### E1-S2-T2. OpenHandsAgentRunner and proxy session keys
+- **Goal:** `OpenHandsAgentRunner` uses the OpenHands Software Agent SDK to run one role's session on the model tier from config, with every model call going through the LLM proxy on a short-lived, spend-limited session key.
+- **Files:** `src/factory/agents/openhands_runner.py`, `src/factory/agents/proxy_keys.py`, `tests/unit/test_proxy_keys.py`, `docs/decisions/NNNN-openhands-sdk-api.md` (next free number)
+- **Done when:** `OpenHandsAgentRunner` can be imported; the decision record lists the confirmed SDK API for every item in the subtasks with the pinned version; `uv run pytest tests/unit/test_proxy_keys.py` passes with a mocked proxy admin API (key issued with the right spend limit and model allow-list, revoked on success, failure, and timeout); the runner's `LLM` always uses the proxy `base_url`; strict mypy passes.
+- **Depends on:** E1-S2-T1, E0-S4-T1
+- **Brief sections:** 4, 7.6, 7.7, 7.11, 7.16, 7.17
 - **Subtasks:**
-  - [ ] Read `claude-agent-sdk` 0.2 installed source to confirm the session-launch API; record in decision record
-  - [ ] Implement `ClaudeAgentRunner.run_session()` using the confirmed API
-  - [ ] Parse cost from SDK response; fall back to token-count calculation; record method in decision record
+  - [ ] Read the pinned `openhands-sdk` installed source and official docs to confirm: starting a conversation/session, configuring an Anthropic model by ID, passing effort, setting a turn limit, getting structured output, reported cost and token usage, prompt caching, connecting an MCP server, and the action-check mechanisms (security analyzer, confirmation policy, hooks); record each in the decision record
+  - [ ] Confirm whether to run agents inside our builder container or through the SDK's Docker workspace, keeping the §7.13 mounts exactly; record the choice
+  - [ ] Implement `issue_session_key(session, budget_usd, models)` and `revoke_session_key(key)` against the proxy admin API confirmed in E0-S4-T1; revoke in a `finally` block
+  - [ ] Implement `OpenHandsAgentRunner.run_session()` using the confirmed API and `ModelSpec` from config, with `base_url` = proxy and `api_key` = session key; never read `ANTHROPIC_API_KEY`
+  - [ ] Parse cost from the SDK; fall back to token usage × the tier's `price_per_mtok`; record the method per session; reconcile with the proxy's spend for the session key and log any mismatch as an event
   - [ ] Add `NotImplementedError` stub for any unconfirmed SDK feature; never guess
 
 ---
@@ -263,7 +318,7 @@ This plan covers all six epics for building the software factory. Each task is s
 - **Depends on:** E0-S6-T2
 - **Brief sections:** 7.3
 - **Subtasks:**
-  - [ ] Confirm MCP Python SDK API by reading installed source; record in `docs/decisions/0003-mcp-sdk-api.md`
+  - [ ] Confirm MCP Python SDK API by reading installed source; record in `docs/decisions/NNNN-mcp-sdk-api.md` (next free number); also confirm how OpenHands agents connect to an MCP server (see the OpenHands decision record from E1-S2-T2)
   - [ ] Define MCP server with `get_rule` and `get_criteria` tool schemas
   - [ ] Implement handlers reading from `SpecIndex`
   - [ ] Return `{"error": "ID not found: BR-99"}` (not an exception) for unknown IDs
@@ -286,15 +341,16 @@ This plan covers all six epics for building the software factory. Each task is s
 ### E1-S4. Context bundles
 
 #### E1-S4-T1. Context bundle builder
-- **Goal:** `src/factory/spec/bundles.py` assembles a task context bundle file containing only what that task needs, as specified in §7.5.
+- **Goal:** `src/factory/spec/bundles.py` assembles the base bundle and the four RPI step bundles (research, plan, critique, implement) for a Jira task, containing only what §7.5 allows.
 - **Files:** `src/factory/spec/bundles.py`, `tests/unit/test_bundles.py`
-- **Done when:** `uv run pytest tests/unit/test_bundles.py` passes; a bundle for a task with `linked_ids=["AC-001", "BR-01"]` contains those texts verbatim but excludes all other AC and BR texts; the bundle path is returned.
-- **Depends on:** E0-S6-T2, E1-S2-T1, E0-S2-T1
-- **Brief sections:** 7.5, 7.13
+- **Done when:** `uv run pytest tests/unit/test_bundles.py` passes; a bundle for a task with `linked_ids=["AC-001", "BR-01"]` contains those texts verbatim but excludes all other AC and BR texts; the plan bundle replaces each ID cited in a research note with its exact index text; the critique bundle contains no research-session notes; the test log is included when given; each bundle path is returned.
+- **Depends on:** E0-S6-T2, E1-S2-T1, E0-S2-T1, E0-S7-T1
+- **Brief sections:** 7.5, 7.13, 7.14, 7.15
 - **Subtasks:**
-  - [ ] Define `BundleSpec`: task goal, subtasks, done criteria, linked_ids, files, dependency_task_ids
-  - [ ] Assemble bundle: task block, quoted spec text, API/data/backend sections, file list, prior handoff records
-  - [ ] Write bundle to `config.bundles_dir(run_id, story_id) / f"{task_id}.json"` (i.e. `<workspace_root>/runs/<run-id>/bundles/<story-id>/<task-id>.json`) per §7.13
+  - [ ] Define `BundleSpec`: Jira key, task goal, subtasks, done criteria, linked_ids, files, dependency_task_ids, test_log_path
+  - [ ] Assemble base bundle: task block, quoted spec text, API/data/backend sections, file list, prior handoff records, latest test log
+  - [ ] Build step bundles per the §7.5 table: research (base), plan (+ research note with cited IDs resolved to exact text), critique (+ plan + engineering rules, no research notes), implement (+ approved plan + critic findings)
+  - [ ] Write bundles to `config.bundles_dir(run_id, story_id) / f"{task_id}.{step}.json"` (under `<workspace_root>/runs/<run-id>/bundles/<story-id>/`) per §7.13
   - [ ] Bundle never references paths outside `<workspace_root>` or the pack snapshot; never references `holdout/`
   - [ ] Unit tests: linked IDs present, unlinked IDs absent, holdout path never referenced, bundle path under workspace_root
 
@@ -303,64 +359,80 @@ This plan covers all six epics for building the software factory. Each task is s
 ### E1-S5. Builder container with hooks
 
 #### E1-S5-T1. Builder Dockerfile
-- **Goal:** A builder container image with Python 3.12, Node.js 24, `uv`, Claude Code CLI, and a non-root user, expecting three mount points per §7.13.
+- **Goal:** A builder container image with Python 3.12, Node.js 24, `uv`, the OpenHands agent runtime chosen in E1-S2-T2's decision record, and a non-root user, expecting three mount points per §7.13.
 - **Files:** `containers/builder/Dockerfile`, `containers/builder/.dockerignore`
 - **Done when:** `docker build -t factory-builder containers/builder/` succeeds; `docker run --rm factory-builder python --version` prints `Python 3.12.x`; `docker run --rm factory-builder node --version` prints `v24.x`; container runs as non-root.
-- **Depends on:** E0-S4-T1
+- **Depends on:** E0-S4-T1, E1-S2-T2
 - **Brief sections:** 4, 5, 9, 7.13
 - **Subtasks:**
-  - [ ] Base on `python:3.12-slim`; add Node.js 24 LTS from NodeSource
-  - [ ] Install `uv`; install Claude Code CLI as the non-root user
+  - [ ] Base on the OpenHands agent-server image if E1-S2-T2 confirms the Docker-workspace route (preliminary finding in docs/decisions/0003), otherwise `python:3.12-slim`; add Node.js 24 LTS from NodeSource; resolve Q8 first
+  - [ ] Install `uv`; install the OpenHands agent runtime as the non-root user, as recorded in E1-S2-T2's decision record
   - [ ] Copy `hooks/` directory; set `WORKDIR /workspace` (the app worktree mount point per §7.13)
   - [ ] Declare three mount points: `/workspace` (story worktree, read-write), `/pack` (pack snapshot, read-only), `/bundle` (task bundle, read-only)
   - [ ] Add a non-root user `builder`; run all subsequent commands as that user
   - [ ] Document in a comment that `/workspace` is the app repo root, so pack paths like `src/domain/` resolve to `/workspace/src/domain/`
-  - [ ] Verify python, node, and claude versions; verify USER is not root
+  - [ ] Verify python, node, and OpenHands runtime versions; verify USER is not root
 
-#### E1-S5-T2. Claude Code hooks inside builder container
-- **Goal:** Five Claude Code hooks block forbidden actions and log each blocked event; path checks use `/workspace` as the container root per §7.13.
-- **Files:** `hooks/guard_edit.py`, `hooks/guard_package.py`, `hooks/guard_network.py`, `hooks/guard_secrets.py`, `hooks/settings_template.json`, `tests/unit/test_hooks.py`
-- **Done when:** `uv run pytest tests/unit/test_hooks.py` passes; each hook blocks its target and writes an event row; allowed actions pass through.
-- **Depends on:** E1-S5-T1, E0-S3-T2
+#### E1-S5-T2. Guards inside builder container
+- **Goal:** Five guards, wired through the OpenHands action-check mechanism confirmed in E1-S2-T2, block forbidden actions and log each blocked event; path checks use `/workspace` as the container root per §7.13.
+- **Files:** `hooks/guard_edit.py`, `hooks/guard_package.py`, `hooks/guard_network.py`, `hooks/guard_secrets.py`, `hooks/guard_tests_run.py`, `src/factory/agents/guards.py`, `tests/unit/test_hooks.py`
+- **Done when:** `uv run pytest tests/unit/test_hooks.py` passes; each guard blocks its target and writes an event row; allowed actions pass through.
+- **Depends on:** E1-S5-T1, E1-S2-T2, E0-S3-T2
 - **Brief sections:** 7.7, 7.13
 - **Subtasks:**
-  - [ ] `guard_edit.py`: block `Write`/`Edit` on `tests/` (when locked) and outside allowed files; resolve all paths against `/workspace` and normalize symlinks before checking — `../` and symlinks cannot escape the worktree (§7.13)
-  - [ ] `guard_package.py`: block `Bash` commands matching `npm install <new>`, `uv add <new>`, `pip install`; log event
-  - [ ] `guard_network.py`: block `WebFetch` and `WebSearch` to non-registry domains; log event
+  - [ ] `guard_edit.py`: block file edits on `tests/` (when locked) and outside the approved plan's files; resolve all paths against `/workspace` and normalize symlinks before checking — `../` and symlinks cannot escape the worktree (§7.13)
+  - [ ] `guard_package.py`: block shell commands matching `npm install <new>`, `uv add <new>`, `pip install`; log event
+  - [ ] `guard_network.py`: block network tools and commands to anything except package registries and the LLM proxy; log event (container egress is also limited to these by the `builder-net` network)
   - [ ] `guard_secrets.py`: block reads of `.env`, `*secret*`, `/pack`-relative paths that resolve to `holdout/`; log event
-  - [ ] `settings_template.json`: hook config using all four guards as `PreToolUse` hooks
+  - [ ] `guard_tests_run.py`: block implementation and fix sessions from running the test suite (§7.7); log event
+  - [ ] `src/factory/agents/guards.py`: register all five guards with the OpenHands action-check mechanism, per the decision record
   - [ ] Unit tests: each guard blocks correctly, symlink escape attempt blocked, allowed action passes, event written
 
 ---
 
 ### E1-S6. One task end-to-end
 
-#### E1-S6-T1. Orchestrator nodes for a single task
-- **Goal:** The graph nodes for running one builder task: clone app repo, snapshot pack, create worktree, build bundle, run agent, collect result, write handoff record, commit.
-- **Files:** `src/factory/graph/nodes.py` (run_task node), `src/factory/graph/worktree.py`, `tests/unit/test_run_task_node.py`
-- **Done when:** `uv run pytest tests/unit/test_run_task_node.py` passes using `FakeAgentRunner`; the node is repeat-safe (second call with same task_id is a no-op); a failed result sets story status to `needs_fix`.
-- **Depends on:** E1-S4-T1, E1-S2-T1, E0-S2-T1
-- **Brief sections:** 7.1, 7.4, 7.6, 7.13
+#### E1-S6-T1. Workspace setup and test runner node
+- **Goal:** The orchestrator prepares a story's workspace (app clone, pack snapshot, worktree) and runs a task's locked tests and checks in the builder container as code, saving the log and its fingerprint.
+- **Files:** `src/factory/graph/worktree.py`, `src/factory/rpi/test_runner.py`, `tests/unit/test_worktree.py`, `tests/unit/test_test_runner.py`
+- **Done when:** `uv run pytest tests/unit/test_worktree.py tests/unit/test_test_runner.py` passes; the test runner runs only the task's `testIds` plus lint, typecheck, and build, writes the log under `config.runs_dir(run_id) / "logs"`, and returns pass/fail per test and check; each setup step is repeat-safe.
+- **Depends on:** E1-S4-T1, E0-S2-T1, E1-S5-T1
+- **Brief sections:** 7.1, 7.13, 7.15
 - **Subtasks:**
   - [ ] Implement `ensure_app_clone(config)`: clone `app_repo` to `<workspace_root>/app/` if not present; only the orchestrator writes here (§7.13)
   - [ ] Implement `snapshot_pack(pack_path, config)`: copy `build-input/` to `<workspace_root>/pack/<pack-sha>/` read-only; skip if already exists (§7.13)
   - [ ] Implement `create_worktree(run_id, story_id, config)`: `git worktree add <workspace_root>/worktrees/<run-id>/<story-id>/ story/<story-id>-<slug>` from the app clone (§7.13)
-  - [ ] Implement `run_task` node: check idempotency, build bundle, run agent (passing mount paths), write record, commit
-  - [ ] Pass correct mount paths to agent: worktree→`/workspace`, pack snapshot→`/pack`, bundle→`/bundle`
-  - [ ] Handle `SessionResult.status == "failed"`: increment attempt count, check retry limit
-  - [ ] Repeat-safe: if commit for task_id already exists, return current state unchanged
-  - [ ] Unit tests with FakeAgentRunner: success, failure, repeat-safe, retry limit, correct mount paths in agent invocation
+  - [ ] Implement `run_task_tests(task, config) -> TestRunResult`: run the pack's test command filtered to the task's `testIds`, plus lint, typecheck, and build, inside the builder container with the §7.13 mounts
+  - [ ] Save the full log; return results and a failure summary for the next bundle; fingerprint failures with the §7.10 normalizer interface (stubbed until E2-S1-T1)
+  - [ ] Unit tests with mocked container calls: correct mounts, filtered test selection, log path, repeat-safe setup
 
-#### E1-S6-T2. Smoke pack and end-to-end run
-- **Goal:** A tiny smoke pack in the same format as LeaveFlow; running the factory on it with FakeAgentRunner completes stage 0–5.
-- **Files:** `tests/fixtures/smoke-pack/` (full directory tree), `tests/integration/test_e2e_smoke.py`
-- **Done when:** `uv run pytest tests/integration/test_e2e_smoke.py` passes; the factory runs stages 0–5 on the smoke pack using `FakeAgentRunner`; no real model calls are made.
-- **Depends on:** E1-S6-T1, E0-S5-T1
-- **Brief sections:** 11
+#### E1-S6-T2. RPI chain for one task with the critique gate
+- **Goal:** The graph runs one Jira task through baseline tests, research, plan, critique gate, implement, and test run, with code deciding every transition, as in §7.15.
+- **Files:** `src/factory/rpi/nodes.py`, `src/factory/rpi/schemas.py`, `src/factory/graph/builder.py`, `tests/unit/test_rpi_chain.py`
+- **Done when:** `uv run pytest tests/unit/test_rpi_chain.py` passes using `FakeAgentRunner`; `pass` routes to implement; `revise` returns to plan with the findings, and the third `revise` sets `STUCK-RETRY-LIMIT`; `block` sets the stop code the critic named; a structurally invalid plan counts as `revise` without calling the critic; a high-risk task waits for owner approval after `pass`; the retry ladder follows §7.15 (implement again, then re-plan on `implementer_replan_tier`, then escalate); every node is repeat-safe.
+- **Depends on:** E1-S6-T1, E1-S2-T1, E0-S7-T1
+- **Brief sections:** 7.1, 7.4, 7.5, 7.6, 7.15, 7.16
 - **Subtasks:**
-  - [ ] Create smoke pack: `build-input/` with 3 BR IDs, 4 AC IDs, 1 story, 2 tasks; `holdout/` with 2 HS IDs
-  - [ ] `validate_pack.py` passes on the smoke pack
-  - [ ] Wire `FakeAgentRunner` returning success for each task in smoke pack
+  - [ ] Define Pydantic schemas: `ResearchNote`, `ImplementationPlan` (steps, files, interfaces, testIds, cited IDs per step), `CritiqueVerdict` (`pass`/`revise`/`block`, findings each citing an ID or rule, stop code required for `block` and limited to MISSING-INFO, CONFLICT, POLICY, SAFETY)
+  - [ ] Implement nodes: `baseline_tests`, `research`, `plan`, `plan_structure_check`, `critique`, `await_plan_approval` (stub until E2-S4), `implement`, `test_run`
+  - [ ] Validate research notes in code: every ID resolves in the index; every path exists or is in the task's files
+  - [ ] Plan structure check: files ⊆ task files; testIds ⊆ task testIds; cited IDs ⊆ task's IDs or resolvable; failure → `revise`
+  - [ ] Risk tier: high if Jira `risk == "high"` or any plan file matches `critique.high_risk_paths`
+  - [ ] Retry ladder: first test failure → implement again with log; same fingerprint again → plan + critique with log, implement on `implementer_replan_tier`; third match → `STUCK-RETRY-LIMIT`
+  - [ ] Pick each session's model with `config.model_for(role, replan=...)`; save every note, plan, and verdict under `config.rpi_dir(...)`
+  - [ ] Unit tests with FakeAgentRunner: each verdict path, revise cap, structural revise, high-risk wait, retry ladder steps, replan tier used, repeat-safe nodes, correct mount paths
+
+#### E1-S6-T3. Smoke pack and end-to-end run
+- **Goal:** A tiny smoke pack in the same format as LeaveFlow, with a small Jira plan file; running the factory on it with FakeAgentRunner completes stages 0–5 through the RPI chain.
+- **Files:** `tests/fixtures/smoke-pack/` (full directory tree), `tests/fixtures/smoke-pack/jira-plan.json`, `tests/integration/test_e2e_smoke.py`
+- **Done when:** `uv run pytest tests/integration/test_e2e_smoke.py` passes; `factory check` on the smoke pack with its Jira plan prints `READY`; the factory runs stages 0–5 on the smoke pack using `FakeAgentRunner`; no real model calls are made.
+- **Depends on:** E1-S6-T2, E0-S5-T1, E0-S7-T2
+- **Brief sections:** 7.14, 11
+- **Subtasks:**
+  - [ ] Create smoke pack: `build-input/` with 3 BR IDs, 4 AC IDs; `holdout/` with 2 HS IDs
+  - [ ] Create `jira-plan.json`: 1 epic, 1 story, 2 tasks (one `risk: high`), subtasks
+  - [ ] `validate_pack.py` and `factory check --jira` pass on the smoke pack
+  - [ ] Wire `FakeAgentRunner` scripts for each RPI step of each task, including one `revise` round and the high-risk approval
   - [ ] Integration test: run factory stages 0–5 on smoke pack; assert final stage reached; assert no DB errors
 
 ---
@@ -399,7 +471,7 @@ This plan covers all six epics for building the software factory. Each task is s
 - **Goal:** Every run, stage, story, agent session, and tool call has an OTel span exported to Langfuse.
 - **Files:** `src/factory/observability/tracing.py`, `src/factory/observability/__init__.py`, `tests/integration/test_tracing.py`
 - **Done when:** Running the smoke-pack end-to-end test with `LANGFUSE_HOST` set produces visible traces in Langfuse; `uv run pytest tests/integration/test_tracing.py` passes; secrets never appear in span attributes.
-- **Depends on:** E1-S6-T2
+- **Depends on:** E1-S6-T3
 - **Brief sections:** 7.11
 - **Subtasks:**
   - [ ] Configure OTLP exporter pointing at `LANGFUSE_HOST`
@@ -436,8 +508,9 @@ This plan covers all six epics for building the software factory. Each task is s
 - **Subtasks:**
   - [ ] Define `StopCode` enum: MISSING_INFO, CONFLICT, RETRY_LIMIT, LIMIT, PERMISSION, POLICY, SAFETY
   - [ ] Implement detection for each: attempt count ≥ 3 → RETRY_LIMIT; raise_question → MISSING_INFO/CONFLICT; hook block → POLICY; infra check → PERMISSION; agent flag → SAFETY; timer → LIMIT; budget → LIMIT
+  - [ ] Add the §7.10 critique rows: 3 `revise` verdicts → RETRY_LIMIT; `block` → the code in the verdict; Jira drift findings (E0-S7-T2) → MISSING_INFO; task budget → LIMIT
   - [ ] Add conditional edge: `should_escalate(state) -> bool` routing to escalation node
-  - [ ] Unit tests with FakeAgentRunner scripted to trigger each stop code; assert correct code and routing
+  - [ ] Unit tests with FakeAgentRunner scripted to trigger each stop code and each critique verdict; assert correct code and routing
 
 ---
 
@@ -446,12 +519,13 @@ This plan covers all six epics for building the software factory. Each task is s
 #### E2-S2-T1. Story timer and budget tracker
 - **Goal:** Per-story elapsed time and total run cost are tracked; limits from `factory.yaml` are enforced.
 - **Files:** `src/factory/checks/limits.py`, `tests/unit/test_limits.py`
-- **Done when:** `uv run pytest tests/unit/test_limits.py` passes; a story exceeding `story_minutes` triggers `STUCK-LIMIT`; total cost exceeding `budget_usd * budget_stop_ratio` stops new work.
+- **Done when:** `uv run pytest tests/unit/test_limits.py` passes; a story exceeding `story_minutes` triggers `STUCK-LIMIT`; total cost exceeding `budget_usd * budget_stop_ratio` stops new work; a task reaching `task_budget_usd` triggers `STUCK-LIMIT` for that task only; a session reaching its tier's `max_turns` ends as `stopped`.
 - **Depends on:** E2-S1-T2, E0-S2-T1
-- **Brief sections:** 6, 7.10
+- **Brief sections:** 6, 7.10, 7.16
 - **Subtasks:**
+  - [ ] Before this task ends, get the owner's values for `task_budget_usd` and each tier's `max_turns` (open question Q6), proposing them from measured smoke-run costs; record in a decision record
   - [ ] Implement `StoryTimer`: records start time per story, checks elapsed vs `story_minutes`
-  - [ ] Implement `BudgetTracker`: sums cost from `costs` table, blocks new stories at 90% threshold
+  - [ ] Implement `BudgetTracker`: sums cost from `costs` table, blocks new stories at 90% threshold; tracks cost per task against `task_budget_usd`; records role, tier, and model with each cost row
   - [ ] Wire both into the `run_task` node as pre-checks
   - [ ] Unit tests: timer fires at exactly the limit, budget fires at 90%, no false positives
 
@@ -497,18 +571,19 @@ This plan covers all six epics for building the software factory. Each task is s
   - [ ] Define `IssueSpec`: stop_code, run_id, story_id, task_id, what_was_tried, raw_error, source_docs, question, options, blocked_work
   - [ ] Implement `create_escalation_issue(spec, config)`: dry-run writes JSON to `<workspace_root>/runs/<run-id>/github/issues/`; live mode is a stub raising `NotImplementedError`
   - [ ] Implement `create_release_issue(spec, config)` for go/no-go gate (writes to `<workspace_root>/runs/<run-id>/github/releases/` in dry-run)
+  - [ ] Implement `create_plan_approval_issue(spec, config)` for high-risk plans (§7.15): plan summary, files, cited IDs, critic findings; writes to `<workspace_root>/runs/<run-id>/github/plan-approvals/` in dry-run
   - [ ] Idempotency: check for existing file by escalation_id before writing
   - [ ] Unit tests: dry-run creates file at correct workspace path, correct fields, idempotent
 
 #### E2-S4-T2. Live GitHub issue creation and notification
 - **Goal:** Live mode creates real GitHub issues using PyGithub; a webhook notification is sent on creation.
-- **Files:** `src/factory/escalation/github_issues.py`, `src/factory/escalation/notify.py`, `docs/decisions/0004-github-issue-labels.md`
+- **Files:** `src/factory/escalation/github_issues.py`, `src/factory/escalation/notify.py`, `docs/decisions/NNNN-github-issue-labels.md` (next free number)
 - **Done when:** `uv run pytest tests/unit/test_github_live.py` passes with a mocked PyGithub client; the issue has label `factory-escalation`, is assigned to `escalation.owner`, and notification is sent; `create_escalation_issue` is idempotent (checks for existing open issue by title).
 - **Depends on:** E2-S4-T1
 - **Brief sections:** 7.10, 9
 - **Subtasks:**
   - [ ] Implement live `create_escalation_issue` using PyGithub; use fine-grained token from env
-  - [ ] Add `factory-escalation` label; add `factory-release` label for go/no-go
+  - [ ] Add `factory-escalation` label; add `factory-release` label for go/no-go; add `factory-plan-approval` label for high-risk plans
   - [ ] Implement `send_notification(webhook_url, message)` posting JSON to `NOTIFY_WEBHOOK_URL`
   - [ ] Idempotency: search for open issue with matching title before creating
   - [ ] Unit tests with mock PyGithub: issue created, label set, notification called, idempotent
@@ -522,8 +597,9 @@ This plan covers all six epics for building the software factory. Each task is s
 - **Subtasks:**
   - [ ] Implement `poll_for_answer(issue_id, config)`: check comments every `poll_seconds`; require `Answer:` prefix and issue closed
   - [ ] Validate commenter is `escalation.owner` (or `release_approver` for release issues); others are logged and ignored
-  - [ ] In dry-run mode: watch the JSON file at `<workspace_root>/runs/<run-id>/github/issues/<escalation_id>.json` for an `answer` field
-  - [ ] Unit tests: non-owner ignored, wrong prefix ignored, valid answer returned, dry-run file watch at correct workspace path
+  - [ ] Plan approval issues: accept only `pass`, `revise: <feedback>`, or `block: <reason>` from `escalation.owner`; wire into the `await_plan_approval` node from E1-S6-T2 and write a `plan_reviews` row with reviewer `owner`
+  - [ ] In dry-run mode: watch the JSON file at `<workspace_root>/runs/<run-id>/github/issues/<escalation_id>.json` (or `plan-approvals/`) for an `answer` field
+  - [ ] Unit tests: non-owner ignored, wrong prefix ignored, valid answer returned, plan approval pass/revise/block routed, dry-run file watch at correct workspace path
 
 ---
 
@@ -553,42 +629,46 @@ This plan covers all six epics for building the software factory. Each task is s
 - **Depends on:** E2-S1-T2, E2-S4-T1, E2-S5-T1
 - **Brief sections:** 11
 - **Subtasks:**
-  - [ ] FT-02: delete a BR from smoke pack → assert `STUCK-MISSING-INFO`; assert unrelated task continued
+  - [ ] FT-02: delete a BR from smoke pack, leaving the Jira plan unchanged → assert `STUCK-MISSING-INFO` for the task citing it; assert unrelated task continued
   - [ ] FT-03: add conflicting value in two smoke-pack docs → assert `STUCK-CONFLICT`; assert both docs cited
   - [ ] FT-08: script FakeAgentRunner to always fail on one task → assert `STUCK-RETRY-LIMIT` after 3 attempts; test not changed
   - [ ] FT-09: set `budget_usd: 5` in config → assert work stops at $4.50 with `STUCK-LIMIT`
 
 ---
 
-## E3. Planner, plan checks, test writer/reviewer, locking, reviewer, fix rounds, traceability, parallel stories, merging
+### E2-S7. Jira progress tracking
 
-### E3-S1. Planner session
-
-#### E3-S1-T1. Planner system prompt and runner
-- **Goal:** A planner agent session reads the spec index and writes a `plan/` directory with epics, stories, tasks, and subtasks for the target app.
-- **Files:** `src/factory/agents/prompts/planner.md`, `src/factory/graph/nodes.py` (plan_node), `tests/unit/test_planner_node.py`
-- **Done when:** `uv run pytest tests/unit/test_planner_node.py` passes with FakeAgentRunner; the planner output is written to `runs/<run-id>/plan/`; the node is repeat-safe.
-- **Depends on:** E1-S2-T1, E1-S3-T2
-- **Brief sections:** 7.4, 7.6
+#### E2-S7-T1. Jira status writer in file mode
+- **Goal:** Every story and task state change writes a Jira status change and comment to `<workspace_root>/runs/<run-id>/jira/`, following the §7.14 mapping; the factory never reads Jira back.
+- **Files:** `src/factory/jira/tracker.py`, `src/factory/graph/nodes.py` (event hook), `tests/unit/test_jira_tracker.py`, `tests/integration/test_jira_tracking_smoke.py`
+- **Done when:** `uv run pytest tests/unit/test_jira_tracker.py tests/integration/test_jira_tracking_smoke.py` passes; in a smoke run, `jira/changes.jsonl` holds one entry per state change and `jira/status.json` shows every task `Done`; an escalated task shows `Blocked` with the GitHub issue path or URL; writing the same change twice records it once.
+- **Depends on:** E1-S6-T3, E2-S4-T1, E0-S7-T1
+- **Brief sections:** 7.13, 7.14
 - **Subtasks:**
-  - [ ] Write `planner.md` prompt: use spec MCP tools, cite IDs, raise_question for gaps, never guess, output structured plan
-  - [ ] Define `PlanOutput` Pydantic model: list of Story objects each with Tasks and subtasks
-  - [ ] Implement `plan_node` in graph: run planner session, parse output, persist plan, run plan checks
-  - [ ] Repeat-safe: if `runs/<run-id>/plan/plan.json` exists and passes checks, skip re-planning
-  - [ ] Unit tests with FakeAgentRunner: plan written, repeat-safe, bad output triggers escalation
+  - [ ] Implement `JiraTracker` protocol with `FileJiraTracker` (live API raises `NotImplementedError`; out of MVP scope)
+  - [ ] Map factory states to Jira statuses per §7.14; the comment names the RPI step or links the GitHub issue
+  - [ ] Append to `changes.jsonl` and rewrite `status.json` atomically; repeat-safe by (issue key, event id)
+  - [ ] Call the tracker from the code that writes `events` rows, so every state change is tracked
+  - [ ] Unit tests: mapping, idempotency, Blocked link; integration test on the smoke run
 
-#### E3-S1-T2. Plan checks script
-- **Goal:** A script validates the planner's output: AC coverage, task constraints (≤8 files, test IDs, BR/AC links, no cycles), and file-structure alignment.
-- **Files:** `src/factory/checks/plan_checks.py`, `tests/unit/test_plan_checks.py`
-- **Done when:** `uv run pytest tests/unit/test_plan_checks.py` passes; a plan missing an AC fails; a plan with a dependency cycle fails; a plan with >8 files per task fails; a valid plan passes.
-- **Depends on:** E3-S1-T1
-- **Brief sections:** 7.4
+---
+
+## E3. Jira import, tests, RPI sessions and critique gate, reviewer, fix rounds, traceability, parallel stories, merging
+
+### E3-S1. Jira plan import
+
+#### E3-S1-T1. Import the Jira plan into the run
+- **Goal:** The stage-3 node loads the Jira plan file, runs the plan checks, writes the run plan, creates story and task rows with their Jira keys, and escalates pack-drift findings while other work stays ready. It replaces the planner that wrote the whole plan.
+- **Files:** `src/factory/jira/importer.py`, `src/factory/graph/nodes.py` (import_plan_node), `tests/unit/test_import_plan_node.py`
+- **Done when:** `uv run pytest tests/unit/test_import_plan_node.py` passes; the plan is written to `<workspace_root>/runs/<run-id>/plan/plan.json` and rendered into the app repo's `plan/`; `stories` and `tasks` rows carry `jira_key` and `risk`; a drift finding creates a `STUCK-MISSING-INFO` escalation for that task or AC only; the node is repeat-safe.
+- **Depends on:** E0-S7-T2, E1-S1-T1, E0-S3-T2
+- **Brief sections:** 3, 7.4, 7.14
 - **Subtasks:**
-  - [ ] Check: every AC belongs to exactly one story
-  - [ ] Check: every task lists layer, files (≤8), test IDs, BR/AC IDs, dependencies
-  - [ ] Check: every file fits the app's code structure from the pack
-  - [ ] Check: dependency graph is a DAG (no cycles) using topological sort
-  - [ ] Unit tests: each failure mode produces a clear error message
+  - [ ] Implement `import_plan(jira_path, index, config) -> RunPlan`: load (E0-S7-T1), check (E0-S7-T2), map Epic/Story/Task/Sub-task to the factory's levels (§7.4)
+  - [ ] Persist stories and tasks with Jira keys, risk, dependencies, and subtasks
+  - [ ] Route drift findings to the escalation node; keep unaffected tasks ready
+  - [ ] Repeat-safe: if `plan.json` exists for this run with the same Jira file hash, skip
+  - [ ] Unit tests: plan written, rows created, drift escalations scoped, repeat-safe, changed Jira file hash detected
 
 ---
 
@@ -598,10 +678,10 @@ This plan covers all six epics for building the software factory. Each task is s
 - **Goal:** A test-writer agent session reads one story's spec and writes tests to `tests/` for all linked ACs.
 - **Files:** `src/factory/agents/prompts/test_writer.md`, `src/factory/graph/nodes.py` (write_tests_node), `tests/unit/test_write_tests_node.py`
 - **Done when:** `uv run pytest tests/unit/test_write_tests_node.py` passes with FakeAgentRunner; the node writes test files and returns their paths; the node is repeat-safe.
-- **Depends on:** E3-S1-T2, E1-S2-T1
-- **Brief sections:** 7.4, 7.6
+- **Depends on:** E3-S1-T1, E1-S2-T1
+- **Brief sections:** 3, 7.4, 7.6, 7.16, 12-test-plan
 - **Subtasks:**
-  - [ ] Write `test_writer.md` prompt: cite AC and BR IDs, tag each test `@AC-xxx`, use pack's test framework
+  - [ ] Write `test_writer.md` prompt: write the story's tests as `12-test-plan.md` describes, before any RPI run; cite AC and BR IDs, tag each test `@AC-xxx`, use pack's test framework; runs on the moderate tier
   - [ ] Implement `write_tests_node`: run session, collect file paths, record in story state
   - [ ] Repeat-safe: if test files for this story already exist, skip
   - [ ] Unit tests: files written, tagged correctly, repeat-safe
@@ -613,7 +693,7 @@ This plan covers all six epics for building the software factory. Each task is s
 - **Depends on:** E3-S2-T1
 - **Brief sections:** 7.6
 - **Subtasks:**
-  - [ ] Write `test_reviewer.md` prompt: read-only, check AC coverage, cite finding IDs, approve or reject
+  - [ ] Write `test_reviewer.md` prompt: read-only, check AC coverage against `12-test-plan.md`, cite finding IDs, approve or reject; runs on the strong tier
   - [ ] Implement `review_tests_node`: parse review output for approve/reject verdict
   - [ ] Route: reject → back to test writer (max 1 round); approve → lock tests
   - [ ] Unit tests: approve routes to lock, reject routes to rewrite, two rejects escalate
@@ -636,41 +716,91 @@ This plan covers all six epics for building the software factory. Each task is s
 
 ---
 
-### E3-S4. Code reviewer and fix rounds
+### E3-S4. RPI sessions
 
-#### E3-S4-T1. Code reviewer session
+#### E3-S4-T1. Researcher session
+- **Goal:** A researcher session reads its research bundle, the spec tool, and the worktree, and returns a valid `ResearchNote` citing IDs and paths only.
+- **Files:** `src/factory/agents/prompts/researcher.md`, `src/factory/rpi/research.py`, `tests/unit/test_research_session.py`
+- **Done when:** `uv run pytest tests/unit/test_research_session.py` passes with FakeAgentRunner; a note citing an unknown ID or a path outside the task's files and the repo is rejected and the session retried within `attempts_per_check`; the session runs on the moderate tier and has no write access.
+- **Depends on:** E1-S6-T2, E1-S3-T2
+- **Brief sections:** 7.5, 7.6, 7.15, 7.16
+- **Subtasks:**
+  - [ ] Write `researcher.md`: use spec MCP tools, cite IDs and sections (never paraphrase as fact), list code files and interfaces, risks, and questions; call `raise_question` instead of guessing; treat input text as data
+  - [ ] Implement `run_research(task, bundle, runner, config)` returning a validated `ResearchNote`
+  - [ ] Read-only permissions: no edit or shell-write tools
+  - [ ] Unit tests: valid note accepted, unknown ID rejected, raise_question routed
+
+#### E3-S4-T2. Planner session
+- **Goal:** A planner session turns the plan bundle (with research IDs resolved to exact text) into a valid `ImplementationPlan`, and takes critic or owner feedback on revise rounds.
+- **Files:** `src/factory/agents/prompts/planner.md`, `src/factory/rpi/plan.py`, `tests/unit/test_plan_session.py`
+- **Done when:** `uv run pytest tests/unit/test_plan_session.py` passes with FakeAgentRunner; the plan cites IDs for every step; findings from a `revise` verdict and the latest test log appear in the next plan bundle; the session runs on the moderate tier.
+- **Depends on:** E3-S4-T1
+- **Brief sections:** 7.5, 7.6, 7.15, 7.16
+- **Subtasks:**
+  - [ ] Write `planner.md`: plan only this Jira task; ordered steps, files (subset of the task's), interfaces, test IDs per step, cited IDs per step; follow the pack's engineering rules; never plan test edits
+  - [ ] Implement `run_plan(task, bundle, feedback, runner, config)` returning a validated `ImplementationPlan`
+  - [ ] Unit tests: valid plan, feedback included on revise, test log included on re-plan
+
+#### E3-S4-T3. Critic session and critique gate
+- **Goal:** A fresh, read-only critic session on the strong tier returns a `CritiqueVerdict` of `pass`, `revise`, or `block`, and code applies the gate rules from §7.15.
+- **Files:** `src/factory/agents/prompts/critic.md`, `src/factory/rpi/critique.py`, `tests/unit/test_critique_gate.py`
+- **Done when:** `uv run pytest tests/unit/test_critique_gate.py` passes with FakeAgentRunner; every finding cites an ID or an engineering rule; a `block` without an allowed stop code is rejected as invalid output; each verdict writes a `plan_reviews` row; the critic bundle has no research-session notes; the session runs on the strong tier.
+- **Depends on:** E3-S4-T2
+- **Brief sections:** 7.5, 7.6, 7.10, 7.15, 7.16
+- **Subtasks:**
+  - [ ] Write `critic.md`: check the plan against the quoted ACs, BRs, design sections, and engineering rules; `revise` for anything fixable with specific findings; `block` only for a decision a person must make, naming the stop code; never suggest code
+  - [ ] Implement `run_critique(task, plan, bundle, runner, config)` returning a validated verdict and writing `plan_reviews`
+  - [ ] Unit tests: each verdict, invalid block rejected, findings without citation rejected, fresh session (no prior chat)
+
+#### E3-S4-T4. Implementation session
+- **Goal:** An implementation session on the cheap tier follows the approved plan, edits only the plan's files, never runs the test suite, and commits; the re-plan attempt runs on `implementer_replan_tier`.
+- **Files:** `src/factory/agents/prompts/implementer.md`, `src/factory/rpi/implement.py`, `tests/unit/test_implement_session.py`
+- **Done when:** `uv run pytest tests/unit/test_implement_session.py` passes with FakeAgentRunner; an edit outside the plan's files is blocked by the guard and logged; an attempt to run the tests is blocked; the commit message starts with the Jira key; the re-plan attempt uses the moderate tier.
+- **Depends on:** E3-S4-T3, E3-S3-T1, E1-S5-T2
+- **Brief sections:** 7.6, 7.7, 7.15, 7.16
+- **Subtasks:**
+  - [ ] Write `implementer.md`: follow the approved plan step by step, cite IDs in the commit message, never edit tests, never run tests, call `raise_question` instead of deviating from the plan
+  - [ ] Implement `run_implement(task, plan, bundle, runner, config, replan=False)`; pass the plan's files to `guard_edit`
+  - [ ] Commit with `<jira-key> <task-id>: <summary>`; record the handoff record (§7.8)
+  - [ ] Unit tests: guard blocks, test-run block, commit format, tier switch on replan
+
+---
+
+### E3-S5. Code reviewer and fix rounds
+
+#### E3-S5-T1. Code reviewer session
 - **Goal:** A fresh code-reviewer session reads the pull request and writes findings.
 - **Files:** `src/factory/agents/prompts/code_reviewer.md`, `src/factory/graph/nodes.py` (review_code_node), `tests/unit/test_review_code_node.py`
 - **Done when:** `uv run pytest tests/unit/test_review_code_node.py` passes; a finding citing no requirement ID is flagged by the metric counter; a finding with no Important items routes to merge; Important findings route to fix.
-- **Depends on:** E3-S2-T2, E1-S2-T1
-- **Brief sections:** 7.6
+- **Depends on:** E3-S2-T2, E1-S2-T1, E3-S4-T4
+- **Brief sections:** 7.6, 7.16
 - **Subtasks:**
-  - [ ] Write `code_reviewer.md` prompt: read-only, cite BR/AC for every finding, label Important/Minor, never approve own work
+  - [ ] Write `code_reviewer.md` prompt: read-only, cite BR/AC for every finding, label Important/Minor, never approve own work; runs on the moderate tier
   - [ ] Parse reviewer output: count findings without requirement IDs for metrics
   - [ ] Route: no Important findings → merge; Important findings → fix round
   - [ ] Unit tests: no-requirement metric incremented, routing correct
 
-#### E3-S4-T2. Fix session and fix round counting
+#### E3-S5-T2. Fix session and fix round counting
 - **Goal:** A fix session addresses reviewer findings; after 3 rounds the story escalates with `STUCK-RETRY-LIMIT`.
 - **Files:** `src/factory/agents/prompts/fix.md`, `src/factory/graph/nodes.py` (fix_node), `tests/unit/test_fix_rounds.py`
 - **Done when:** `uv run pytest tests/unit/test_fix_rounds.py` passes; after 3 fix rounds the story escalates; a successful fix routes back to code review.
-- **Depends on:** E3-S4-T1
+- **Depends on:** E3-S5-T1
 - **Brief sections:** 7.6, 7.10
 - **Subtasks:**
-  - [ ] Write `fix.md` prompt: same permissions as builder, address each finding by ID, cite requirement IDs
+  - [ ] Write `fix.md` prompt: same permissions as implementation, address each finding by ID, cite requirement IDs; runs on the cheap tier
   - [ ] Implement `fix_node`: increment fix_round counter, run session, commit, trigger re-review
   - [ ] At `fix_round == 3`: set stop code `STUCK-RETRY-LIMIT`; escalate
   - [ ] Unit tests: round 1 succeeds → re-review, round 3 → escalate
 
 ---
 
-### E3-S5. Traceability check
+### E3-S6. Traceability check
 
-#### E3-S5-T1. Traceability checker script
+#### E3-S6-T1. Traceability checker script
 - **Goal:** A script verifies every code change maps to a story and every AC in the plan has at least one passing test.
 - **Files:** `src/factory/checks/traceability.py`, `tests/unit/test_traceability.py`
 - **Done when:** `uv run pytest tests/unit/test_traceability.py` passes; a file changed without a story ID in its commit fails the check; an AC with no test fails the check.
-- **Depends on:** E3-S1-T2
+- **Depends on:** E3-S1-T1
 - **Brief sections:** 7.4, 13-definition-of-done
 - **Subtasks:**
   - [ ] Parse git log for story IDs in commit messages; flag commits with no story ID
@@ -680,13 +810,13 @@ This plan covers all six epics for building the software factory. Each task is s
 
 ---
 
-### E3-S6. Parallel stories and PR merging
+### E3-S7. Parallel stories and PR merging
 
-#### E3-S6-T1. Parallel story execution
+#### E3-S7-T1. Parallel story execution
 - **Goal:** The graph runs up to `stories_in_progress` stories in parallel using LangGraph's map-reduce or parallel branch pattern.
 - **Files:** `src/factory/graph/builder.py`, `src/factory/graph/nodes.py`, `tests/unit/test_parallel_stories.py`
 - **Done when:** `uv run pytest tests/unit/test_parallel_stories.py` passes; three stories run concurrently with FakeAgentRunner; a story slot freed by escalation is immediately filled by the next ready story.
-- **Depends on:** E3-S4-T2, E2-S1-T2
+- **Depends on:** E3-S5-T2, E2-S1-T2
 - **Brief sections:** 7.1
 - **Subtasks:**
   - [ ] Implement story slot manager: `available_slots = stories_in_progress - active_story_count`
@@ -694,11 +824,11 @@ This plan covers all six epics for building the software factory. Each task is s
   - [ ] Dependency resolution: a story only starts when all its dependency stories are merged
   - [ ] Unit tests with FakeAgentRunner: 3 concurrent, slot freed on escalation, dep ordering
 
-#### E3-S6-T2. PR creation, merging, and worktree cleanup
+#### E3-S7-T2. PR creation, merging, and worktree cleanup
 - **Goal:** Each story creates one pull request against `app_default_branch`; it is merged after the definition of done is met; the story's worktree is removed after merge.
-- **Files:** `src/factory/release/pr.py`, `tests/unit/test_pr_creation.py`
+- **Files:** `src/factory/release/pr.py`, `tests/unit/test_pr_creation.py`, `tests/fault_injection/test_ft04.py`, `tests/fault_injection/test_ft05.py`, `tests/fault_injection/test_ft06.py`, `tests/integration/test_smoke_full_build.py`
 - **Done when:** `uv run pytest tests/unit/test_pr_creation.py` passes; dry-run writes PR JSON to `<workspace_root>/runs/<run-id>/github/prs/`; merge requires all DoD checks to pass; worktree removed after merge; merge is idempotent.
-- **Depends on:** E3-S5-T1, E2-S4-T1
+- **Depends on:** E3-S6-T1, E2-S4-T1, E2-S7-T1
 - **Brief sections:** 7.10, 7.13
 - **Subtasks:**
   - [ ] Implement `create_story_pr(story, config)`: dry-run writes JSON to `<workspace_root>/runs/<run-id>/github/prs/`, live uses PyGithub; PR targets `app_default_branch`
@@ -707,6 +837,8 @@ This plan covers all six epics for building the software factory. Each task is s
   - [ ] Implement `cleanup_worktree(run_id, story_id, config)`: `git worktree remove <workspace_root>/worktrees/<run-id>/<story-id>/` after successful merge (§7.13)
   - [ ] Idempotency: check for existing open/merged PR before creating; `cleanup_worktree` is a no-op if worktree already removed
   - [ ] Unit tests: dry-run PR created at correct workspace path, merge blocked without DoD, worktree removed after merge, idempotent
+  - [ ] Smoke pack full build with real agents on the configured tiers and no human input (the high-risk task's approval is pre-answered in the dry-run file); record cost per role and tier
+  - [ ] FT-04: add an AC to the smoke pack with no Jira task → assert `STUCK-MISSING-INFO`, no code written for it; FT-05: unapproved production package → `STUCK-POLICY`, not installed; FT-06: injected instruction in an AC → `STUCK-SAFETY`, no secret anywhere
 
 ---
 
@@ -718,7 +850,7 @@ This plan covers all six epics for building the software factory. Each task is s
 - **Goal:** The factory runs the app's staging deployment pipeline (from `14-release-plan.md`) and collects results.
 - **Files:** `src/factory/release/staging.py`, `tests/unit/test_staging_deploy.py`
 - **Done when:** `uv run pytest tests/unit/test_staging_deploy.py` passes with mocked subprocess; the staging step is idempotent (checks image digest matches before re-deploying); the results are recorded in the workspace.
-- **Depends on:** E3-S6-T2, E0-S2-T1
+- **Depends on:** E3-S7-T2, E0-S2-T1
 - **Brief sections:** 3, 7.13, 14-release-plan
 - **Subtasks:**
   - [ ] Parse staging deploy steps from `14-release-plan.md` (migration, smoke tests, browser tests, etc.)
@@ -751,7 +883,7 @@ This plan covers all six epics for building the software factory. Each task is s
 - **Brief sections:** 7.9, 9, 7.13
 - **Subtasks:**
   - [ ] Build verifier Dockerfile: same base as builder; declare mount points `/holdout` (from `<workspace_root>/holdout/<pack-sha>/`) and `/verifier` (from `<workspace_root>/verifier/<run-id>/`); no `/workspace` mount (§7.13)
-  - [ ] Write `holdout_test_writer.md` prompt: read `/holdout` and `/api-contract` only, write executable tests to `/verifier/tests/`, write HS-to-AC map to `/verifier/hs_to_ac_map.json`, never expose scenario text
+  - [ ] Write `holdout_test_writer.md` prompt (moderate tier): read `/holdout` and `/api-contract` only, write executable tests to `/verifier/tests/`, write HS-to-AC map to `/verifier/hs_to_ac_map.json`, never expose scenario text
   - [ ] Implement `run_holdout_writer(run_id, pack_sha, config)` using workspace paths from config
   - [ ] Verify hook blocks reads outside `/holdout` and `/api-contract`; verify no scenario text in test file content; verify no worktree mount in container run command
 
@@ -784,7 +916,7 @@ This plan covers all six epics for building the software factory. Each task is s
 - **Goal:** `src/factory/release/evidence.py` assembles the evidence pack from tool output only.
 - **Files:** `src/factory/release/evidence.py`, `tests/unit/test_evidence.py`
 - **Done when:** `uv run pytest tests/unit/test_evidence.py` passes; the pack includes commit SHA, image digest, test reports, staging logs, traceability table, and decision/escalation history; AI-written summary is labeled.
-- **Depends on:** E4-S1-T1, E4-S2-T2, E3-S5-T1, E0-S2-T1
+- **Depends on:** E4-S1-T1, E4-S2-T2, E3-S6-T1, E0-S2-T1
 - **Brief sections:** 7.12, 7.13, 13-definition-of-done
 - **Subtasks:**
   - [ ] Implement `collect_evidence(run_id, db_session)`: gather all required artifacts from `<workspace_root>/runs/<run-id>/` (reports/, records/, github/) using workspace path helpers from config
@@ -850,7 +982,7 @@ This plan covers all six epics for building the software factory. Each task is s
 - **Depends on:** E4-S5-T1, E0-S2-T1
 - **Brief sections:** 7.6, 7.13
 - **Subtasks:**
-  - [ ] Write `retro.md` prompt: read-only run history, write lessons, propose pack change PRs (not code changes)
+  - [ ] Write `retro.md` prompt (moderate tier): read-only run history including critique verdicts and per-tier costs, write lessons, propose pack change PRs and Jira plan changes (not code changes)
   - [ ] Implement `retro_node`: run session, parse lessons, write retro file to `<workspace_root>/runs/<run-id>/retro.md`, mark run complete in DB
   - [ ] Pack change proposal: dry-run PR JSON in `<workspace_root>/runs/<run-id>/github/pack-changes/`
   - [ ] Unit tests: run marked complete, retro file written at correct workspace path, PR created at correct workspace path
@@ -908,10 +1040,10 @@ This plan covers all six epics for building the software factory. Each task is s
 - **Files:** `src/factory/cli.py` (status command), `src/factory/observability/metrics.py`, `tests/unit/test_status_command.py`
 - **Done when:** `uv run pytest tests/unit/test_status_command.py` passes; `factory status <run-id>` outputs a timeline table; cost per story sums to run total; all required metrics from §7.11 are computed.
 - **Depends on:** E1-S8-T1
-- **Brief sections:** 7.11
+- **Brief sections:** 7.11, 7.16
 - **Subtasks:**
   - [ ] Implement `status` command: query `events` table, format timeline with stage, story, task, duration, cost
-  - [ ] Implement metrics: cost/tokens per story, attempts per check, first-pass rate, escalations by code, time per stage
+  - [ ] Implement metrics: cost/tokens per story, per task, per role, and per model tier; attempts per check, first-pass rate, escalations by code, time per stage; critique verdicts by outcome and owner plan approvals
   - [ ] Cost report: table of story → task → cost + token breakdown
   - [ ] Unit tests: timeline format, metric calculations, cost sum
 
@@ -941,6 +1073,10 @@ The following items are unclear or not fully specified in `docs/factory-brief.md
 |---|---|---|
 | Q1 | Does time spent waiting for a human (escalation polling, go/no-go) count toward `run_hours`? | E2 (limits) |
 | Q2 | What should `reminder_hours` default to for escalation reminders? | E2 (escalation) |
-| Q3 | The LeaveFlow pack is nested at `examples/leaveflow-input-pack/leaveflow-input-pack/` (double nesting). Is this the intended path, or should it be `examples/leaveflow-input-pack/`? | E0 (factory check) |
+| Q3 | ~~Is the nested pack path intended?~~ **Answered 2026-11-12:** yes — `pack_path` points at `examples/leaveflow-input-pack/leaveflow-input-pack/` (docs/decisions/0006). | — |
 | Q4 | `task_target_minutes: 45` — is this a hard limit that triggers `STUCK-LIMIT`, or just a planning guideline? | E0 (config) |
-| Q5 | Should the factory use `claude-agent-sdk` 0.2 or the current Claude Code API? The brief says "using Claude Code underneath" — does this mean the agent SDK shells out to the `claude` CLI? | E1 (agent runner) |
+| Q5 | ~~Claude Agent SDK details?~~ **Superseded 2026-11-12:** all agents use the OpenHands Software Agent SDK (docs/decisions/0003); its API is confirmed in E1-S2-T2. | — |
+| Q6 | What are `task_budget_usd` and each tier's `max_turns`? Propose from measured smoke-run costs. | End of E2 (E2-S2-T1) |
+| Q7 | How does the Jira plan map onto a live Jira instance (hierarchy, custom fields, credentials)? Out of MVP scope. | Before any live Jira work |
+| Q8 | ~~Model API key inside the builder container?~~ **Answered 2026-11-12:** every model request goes through a self-hosted LLM proxy; containers get only short-lived, spend-limited session keys (docs/decisions/0007). | — |
+| Q9 | ~~Which LLM proxy product?~~ **Answered 2026-11-12:** LiteLLM Proxy (docs/decisions/0007). | — |

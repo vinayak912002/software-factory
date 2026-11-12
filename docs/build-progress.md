@@ -2,16 +2,52 @@
 
 | Epic | Status | Tasks done |
 |---|---|---|
-| E0 | Not started | 0 of 9 |
-| E1 | Not started | 0 of 11 |
-| E2 | Not started | 0 of 10 |
-| E3 | Not started | 0 of 11 |
-| E4 | Not started | 0 of 9 |
-| E5 | Not started | 0 of 6 |
+| E0 | Not started | 0 of 13 |
+| E1 | Not started | 0 of 15 |
+| E2 | Not started | 0 of 11 |
+| E3 | Not started | 0 of 13 |
+| E4 | Not started | 0 of 10 |
+| E5 | Not started | 0 of 5 |
 
 Next task: E0-S1-T1
 
 ---
+
+## 2026-11-12 · Jira input, RPI with critique gate, OpenHands agents, model tiers · Plan change
+
+- Commit: pending (to be filled in by a follow-up commit, as in earlier plan changes)
+- Files changed: docs/factory-brief.md, docs/build-plan.md, docs/build-progress.md, docs/decisions/0001–0007, .gitignore (new; ignores `examples/`)
+- LLM proxy (decision 0007): brief §4, §6 (env vars, `llm_proxy` block), §7.7 (network), §7.16, new §7.17, §8, §9; plan E0-S2-T1 (proxy env vars; factory never reads `ANTHROPIC_API_KEY`), E0-S4-T1 (adds `llm-proxy` service and `builder-net`), E1-S2-T2 (renamed "OpenHandsAgentRunner and proxy session keys"; now depends on E0-S4-T1), E1-S5-T2 (network guard allows the proxy)
+- Checks: n/a — plan-only session, no code written
+- Decisions:
+  - docs/decisions/0001-jira-plan-input.md — Jira plan is the work input; replaces the whole-run planner; file mode only in the MVP; factory → Jira one-way tracking
+  - docs/decisions/0002-rpi-and-critique-gate.md — per-task research → plan → critique gate (pass/revise/block) → implement → test runner; risk tiers with owner plan approval; retry ladder
+  - docs/decisions/0003-openhands-agent-sdk.md — every agent on the OpenHands Software Agent SDK; `claude-agent-sdk` removed; guards rebuilt on SDK mechanisms
+  - docs/decisions/0004-model-tiers.md — strong `claude-opus-5-5` (critic, test reviewer), moderate `claude-sonnet-5-5`, cheap `claude-haiku-5-5` (implementation, fix); moderate on the re-plan attempt
+  - docs/decisions/0005-escalation-on-github.md — escalations, plan approvals, go/no-go on GitHub issues only
+  - docs/decisions/0006-pack-path-and-examples.md — nested pack path confirmed (answers Q3); `examples/` not committed and ignored
+  - docs/decisions/0007-llm-proxy.md — every model request goes through a self-hosted LLM proxy; per-session spend-limited keys; real key only in the proxy (answers Q8)
+- Issues found: the previous status table's task counts were wrong (E0 had 10 tasks, E1 14, E4 10, E5 5, not 9/11/9/6). Corrected above from the plan headings.
+- Open questions:
+  - Q6: `task_budget_usd` and each tier's `max_turns` (needed before E2 ends; propose from measured smoke-run costs)
+  - Q7: live Jira mapping (out of MVP scope)
+  - Q8: answered — every model request goes through a self-hosted LLM proxy (docs/decisions/0007-llm-proxy.md)
+  - Q9: answered — LiteLLM Proxy (docs/decisions/0007)
+  - Q1, Q2, Q4 still open; Q3 answered; Q5 superseded
+- OpenHands API: a preliminary check against the docs and `main` source is recorded in docs/decisions/0003 (guards via `PreToolUse` hooks with exit code 2; structured output via `FinishTool` `response_schema`; cost via `llm.metrics` with custom per-token prices; `DockerWorkspace` volumes). E1-S2-T2 must re-confirm against the pinned version; effort passthrough and turn-limit behaviour must be tested.
+- Notes for the next task (E0-S1-T1):
+  - `.gitignore` already exists with `examples/`; extend it, do not replace it.
+  - Pin `openhands-sdk` (latest 1.x; 1.62.0 at time of writing, requires Python ≥ 3.12) instead of `claude-agent-sdk`. Confirm the exact version from PyPI and record it.
+  - `factory.yaml.example` must include the new `jira`, `models`, `critique`, and `limits.task_budget_usd` blocks from §6, and `pack_path: examples/leaveflow-input-pack/leaveflow-input-pack`.
+  - Source tree adds `src/factory/jira/` and `src/factory/rpi/` (§5).
+  - Planned decision records in tasks now say `NNNN-…` (next free number), because 0001–0006 are taken.
+- Summary of changes:
+  - `docs/factory-brief.md`: intro; §1 rule 4; §2 (Jira plan input, nested pack path, `examples/` not committed); §3 (stage 3 Jira import, stage 4 per test plan, stage 5 RPI, Jira tracking); §4 (OpenHands SDK); §5 (`jira/`, `rpi/`, guards); §6 (`jira`, `models`, `critique`, `task_budget_usd`); §7.2 (`plan_reviews`, Jira keys); §7.4 (levels from Jira, risk, drift handling); §7.5 (step bundles); §7.6 (roles: researcher, planner per task, critic, implementation); §7.7 (guards via OpenHands, test-run guard); §7.10 (critique rows, plan approvals, GitHub-only); §7.11 (cost per role/tier); §7.13 (`rpi/`, `jira/` dirs); new §7.14 Jira plan input and tracking, §7.15 RPI, §7.16 model tiers and cost; §8 (two new rules); §11 (OpenHands runner, smoke Jira plan); §12.3 (E0–E3 done criteria)
+  - `docs/build-plan.md`:
+    - **New:** E0-S7-T1 Jira plan schema and loader; E0-S7-T2 plan checks and `factory check --jira` (moved from old E3-S1-T2); E0-S7-T3 generate LeaveFlow Jira plan; E1-S6-T2 RPI chain with critique gate; E2-S7-T1 Jira status writer; E3-S1-T1 Jira plan import (replaces planner session); E3-S4-T1..T4 researcher, planner, critic, implementation sessions
+    - **Removed:** old E3-S1-T1 planner session, old E3-S1-T2 plan checks (moved to E0-S7-T2)
+    - **Renumbered:** old E1-S6-T2 → E1-S6-T3; old E3-S4/S5/S6 → E3-S5/S6/S7
+    - **Updated:** E0-S1-T1, E0-S2-T1, E0-S3-T1, E0-S3-T2 (ten tables), E0-S5-T1, E1-S1-T2, E1-S2-T1, E1-S2-T2 (OpenHandsAgentRunner), E1-S3-T1, E1-S4-T1, E1-S5-T1, E1-S5-T2 (guards), E1-S6-T1 (workspace + test runner), E1-S8-T1, E2-S1-T2, E2-S2-T1, E2-S4-T1..T3 (plan approvals), E2-S6-T1, E3-S2-T1/T2, E3-S5-T1/T2, E3-S6-T1, E3-S7-T1/T2 (FT-04/05/06 subtasks), E4-S1-T1, E4-S2-T1, E4-S3-T1, E4-S6-T1, E5-S3-T1; coverage table; open questions
 
 ## 2026-11-07 · Brief update §7.13 Directories · Plan change
 
