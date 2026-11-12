@@ -15,7 +15,7 @@ Next task: E0-S1-T1
 
 ## 2026-11-12 · Local development first · Plan change
 
-- Commit: _(pending)_
+- Commit: 168325e
 - Files changed: docs/factory-brief.md, docs/build-plan.md, docs/build-progress.md, docs/decisions/0007-llm-proxy.md, docs/decisions/0008-local-first-deployment.md (new)
 - Decision: docs/decisions/0008-local-first-deployment.md. The MVP runs on the owner's machine (Windows 11 + Docker Desktop); a VM is later and out of scope. PostgreSQL, Langfuse, and the LLM proxy run as local Docker Compose containers with ports on `127.0.0.1` only. The orchestrator runs in `host` mode (default, `uv run factory`) or `container` mode (Compose profile `container`), set by the new `runtime.orchestrator` key. `workspace_root` defaults to `./.factory-workspace`.
 - Brief: §4 (replaces "one Linux VM"), §6 (`workspace_root` default, new `runtime` block, service addresses per mode), §7.13 (no VM wording; `pathlib`, Windows and Linux), §7.17 (new "Where it runs" bullet)
