@@ -15,7 +15,7 @@ Next task: E0-S1-T1
 
 ## 2026-11-12 · Jira mock tools saved · Plan change
 
-- Commit: _(pending)_
+- Commit: 5f7704f
 - Files changed: tools/jira_mock/ (new: README.md, leaveflow_plan.py, generate_recording.py, check_recording.py, plan_rules.py), CLAUDE.md (Commands), docs/factory-brief.md (§5 layout), docs/decisions/0009 (Regenerating), docs/build-progress.md
 - Why: the owner asked to keep the generator and checker, which existed only in a session scratchpad. They are interim tools; E0-S7-T1 and E0-S7-T2 replace the checker with the factory's own loader and `factory check`. Standard library only, so no new dependency.
 - Checks: regenerating from `tools/jira_mock/` into a temporary folder gave output byte-identical to `examples/leaveflow-jira/` (`diff -r`: no differences); `check_recording.py` printed `READY` and exited 0.
