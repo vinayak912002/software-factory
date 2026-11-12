@@ -127,6 +127,7 @@ factory/
     db/                    # SQLAlchemy models and Alembic migrations
     observability/         # OpenTelemetry setup, metrics, run timeline
     release/               # staging, evidence pack, go or no-go, production
+  tools/jira_mock/         # interim generator and checker for the mock Jira recording (decision 0009)
   hooks/                   # guard scripts enforced on agents inside builder containers (section 7.7)
   containers/
     builder/Dockerfile

@@ -111,4 +111,4 @@ Rule from E0-S7-T3: `high` for tasks touching authentication, permissions, secur
 
 ## Regenerating
 
-The file came from a generator script in a session scratchpad, which does not persist. Regenerating should start from this record and the pack, and the result must again pass the plan checks.
+The generator and checker are saved in `tools/jira_mock/` (see its README). Regenerating from them reproduces the files above byte for byte; this was verified on 2026-11-12. After any change, update the hashes here.

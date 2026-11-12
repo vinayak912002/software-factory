@@ -15,6 +15,9 @@ This file is loaded automatically at the start of every session. Follow the inst
 
 _(Filled in as E0 builds them)_
 
+- Regenerate the mock Jira recording: `python -I tools/jira_mock/generate_recording.py examples/leaveflow-jira examples/leaveflow-input-pack/leaveflow-input-pack`
+- Check it (interim, until `factory check`): `python -I tools/jira_mock/check_recording.py examples/leaveflow-input-pack/leaveflow-input-pack examples/leaveflow-jira`
+
 ## Conventions
 
 _(Filled in as E0 builds them)_
