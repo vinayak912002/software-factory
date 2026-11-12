@@ -15,7 +15,7 @@ Next task: E0-S1-T1
 
 ## 2026-11-12 · Jira input one-to-one with Jira Cloud REST v3 · Plan change
 
-- Commit: _(pending)_
+- Commit: 604caa3
 - Files changed: docs/decisions/0010-jira-cloud-api-recording.md (new), docs/decisions/0001, 0006, 0009, docs/factory-brief.md, docs/build-plan.md, docs/build-progress.md. Local, git-ignored: `examples/leaveflow-jira/` (new recording); deleted `examples/leaveflow-jira.json` (old shape).
 - Owner's choices (asked this session): Jira Sub-task = factory task (Epic → Story → Sub-task, checklist in the ADF description); Jira Cloud REST v3.
 - Confirmed from Atlassian's OpenAPI spec (`swagger-v3.v3.json`, downloaded 2026-11-12) and the ADF docs: `GET /rest/api/3/search/jql` page shape (`issues`, `isLast`, `nextPageToken`, `names`); old `/search` is being removed; `IssueLink` inward/outward meaning; `hierarchyLevel` 1/0/−1; select and labels custom field types; ADF nodes. A Task cannot be a child of a Story in real Jira, so the brief's four Jira levels were not representable. Details not confirmed from the spec are listed in decision 0010.
