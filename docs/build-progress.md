@@ -19,6 +19,7 @@ Next task: E0-S1-T1
 - Files changed: tools/jira_mock/ (new: README.md, leaveflow_plan.py, generate_recording.py, check_recording.py, plan_rules.py), CLAUDE.md (Commands), docs/factory-brief.md (§5 layout), docs/decisions/0009 (Regenerating), docs/build-progress.md
 - Why: the owner asked to keep the generator and checker, which existed only in a session scratchpad. They are interim tools; E0-S7-T1 and E0-S7-T2 replace the checker with the factory's own loader and `factory check`. Standard library only, so no new dependency.
 - Checks: regenerating from `tools/jira_mock/` into a temporary folder gave output byte-identical to `examples/leaveflow-jira/` (`diff -r`: no differences); `check_recording.py` printed `READY` and exited 0.
+- Fix: commit 5f7704f also added a Python cache file (`tools/jira_mock/__pycache__/`); dc11bad removes it and adds `__pycache__/` to `.gitignore` (E0-S1-T1 extends `.gitignore` further).
 - Note for the next session: `cost-breakdown.pdf` in the repository root is deliberately left untracked and not ignored (owner's instruction). Section 13.3 step 2 should not treat it as a mismatch.
 
 ---
