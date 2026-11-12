@@ -14,8 +14,8 @@
 | `recording.json` | `9c016923b15cc94a57a57b1cc6eb9582e3352d9e2e8e7d4c41ff475f95d778d1` |
 | `field.json` | `503844844e2254a4e86af86e2bcafbdaf4de77d4199c2db611f8aeb4d6f2a8c9` |
 | `issueLinkType.json` | `f8cbc6585313be489129e952300e10032317df6e3436eaeb487cd2bdba2c25f4` |
-| `search-jql-page-1.json` | `b478f26794c582b5060d404f2dfc4c75e64211eb7d4ef4267aaeb213c534a28d` |
-| `search-jql-page-2.json` | `92bbf4dc2faa2ba9816c9c8fae9d2d91ad3c3d0bac0ab40b3976a9925cfe5c82` |
+| `search-jql-page-1.json` | `349277e37c88dcee224ce5e03d7f28e1370d823e9b75ce4a15fcc6fba41b8a51` |
+| `search-jql-page-2.json` | `12b6bb8e713226dec49fb98ece023f2b50eff2836b4055916a3cf1a3d168a939` |
 
 - Jira issues: 79 (keys `LF-1` to `LF-79`): 7 Epics, 24 Stories, 48 Sub-tasks (the factory tasks), on 2 search pages of up to 50
 - Checklist items (factory subtasks): 152, as ADF bullet lists in the sub-task descriptions
@@ -46,7 +46,9 @@
 
 E0-S7-T3 is done only when `uv run factory check … --jira examples/leaveflow-jira` prints `READY` with zero drift findings.
 
-## Conventions this file relies on (open questions Q10 to Q12)
+## Conventions this file relies on (Q10 to Q12, answered in decision 0011)
+
+All three were accepted on 2026-11-12. Applying the Q12 rule added the BRs that 7 tasks' ACs cite (LF-40, LF-42, LF-46, LF-47, LF-48, LF-51, LF-57), which changed both search pages' hashes above.
 
 1. **Test-ID slices (Q10).** `@AC-017` selects every test for the AC. `@AC-017:api` selects only one slice (`unit`, `api`, `data`, or a named slice such as `healthz`). The test writer must put the slice tag in the test name (for example `@AC-017:api rejects insufficient balance`), so the plain `@AC-017` filter still matches it. Without slices, an early task in a story could never pass its test IDs, because the story's AC tests need later tasks too.
 2. **Project files outside the code structure (Q11).** `06-technical-design.md` lists only `src/…`, `prisma/`, `tests/…`, and `docs/decisions/`. The pack also requires files outside these folders: `package.json`, `package-lock.json`, `tsconfig.json`, `eslint.config.mjs`, `next.config.ts`, `Dockerfile`, `.dockerignore`, `docker-compose.yml`, `Caddyfile`, `.env.example`, `.github/workflows/*.yml`, and `scripts/release-metrics.sh` (06, 12, 14, 16). Fourteen files in 5 tasks fall here. The plan check in E0-S7-T2 must either allow root project files or fail this file.

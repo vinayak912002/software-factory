@@ -13,6 +13,21 @@ Next task: E0-S1-T1
 
 ---
 
+## 2026-11-12 · Plan check rules: Q10, Q11, Q12 answered · Plan change
+
+- Commit: _(pending)_
+- Files changed: docs/decisions/0011-plan-check-rules-q10-q12.md (new), docs/decisions/0009 (new hashes), docs/factory-brief.md, docs/build-plan.md, docs/build-progress.md. Local, git-ignored: `examples/leaveflow-jira/` regenerated.
+- Owner accepted all three recommendations:
+  - Q10: test IDs may be `@AC-xxx:<slice>`; the full tag goes in the test name; each story AC needs one task with the plain `@AC-xxx` tag
+  - Q11: files outside the pack's code structure pass only if they match `plan_checks.allowed_root_files` in `factory.yaml`
+  - Q12: a task's BR IDs must include every BR its ACs cite, and may be empty only when they cite none; every pack BR is cited by some task
+- Brief: §6 (new `plan_checks` block), §7.4 (three check rules), §7.14 (BR field wording)
+- Plan: E0-S1-T1 (`plan_checks` in the example config), E0-S2-T1 (`plan_checks` in `FactoryConfig`), E0-S7-T1 (test-ID format, `null` BR field), E0-S7-T2 (three new checks), E0-S7-T3 (LeaveFlow allow-list), E3-S2-T1 test writer and E3-S2-T2 test reviewer (slice tags); Q10 to Q12 marked answered
+- Recording: the Q12 rule found 7 tasks missing BRs their own ACs cite (LF-40, LF-42, LF-46, LF-47, LF-48, LF-51, LF-57); the generator now adds them. The interim check enforces all three rules: `READY`. On a broken copy (BRs removed from LF-48, a stray file on LF-3, a malformed slice tag on LF-4) it printed `NOT READY` and named each fault.
+- Open questions: Q1, Q2, Q4, Q6 still open; Q7 partly answered.
+
+---
+
 ## 2026-11-12 · Jira input one-to-one with Jira Cloud REST v3 · Plan change
 
 - Commit: 604caa3

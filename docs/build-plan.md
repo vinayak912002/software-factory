@@ -53,7 +53,7 @@ This plan covers all six epics for building the software factory. Each task is s
   - [ ] Create the `src/factory/` tree with empty `__init__.py` files matching the layout in §5, including `jira/` and `rpi/`
   - [ ] Extend the existing `.gitignore` (which already ignores `examples/`) to cover Python, uv, mypy, pytest, Docker, editor artifacts, `runs/`, and `.factory-workspace/` (§7.13 — these are runtime-only and must never be committed)
   - [ ] Create `.env.example` listing every env var from §6, with `host`-mode local defaults (`LLM_PROXY_URL=http://localhost:4000`, `DATABASE_URL` on `localhost:5432`) and a comment giving the `container`-mode values (decision 0008)
-  - [ ] Create `factory.yaml.example` with the full template from §6, including `app_default_branch`, `workspace_root: ./.factory-workspace`, `runtime.orchestrator: host`, `jira`, `models`, `critique`, and `limits.task_budget_usd`
+  - [ ] Create `factory.yaml.example` with the full template from §6, including `app_default_branch`, `workspace_root: ./.factory-workspace`, `runtime.orchestrator: host`, `jira`, `models`, `plan_checks.allowed_root_files` (empty in the example; decision 0011), `critique`, and `limits.task_budget_usd`
   - [ ] Run `uv lock` and commit `uv.lock`
   - [ ] Verify ruff and strict mypy pass on the empty package
 
@@ -68,7 +68,7 @@ This plan covers all six epics for building the software factory. Each task is s
 - **Depends on:** E0-S1-T1
 - **Brief sections:** 6, 7.13, 7.14, 7.16
 - **Subtasks:**
-  - [ ] Define `FactoryConfig` Pydantic model matching `factory.yaml` schema, including `app_repo`, `app_default_branch`, `workspace_root` (§7.13), `jira` (§7.14), `models` and `critique` (§7.16), and `llm_proxy` (§7.17)
+  - [ ] Define `FactoryConfig` Pydantic model matching `factory.yaml` schema, including `app_repo`, `app_default_branch`, `workspace_root` (§7.13), `jira` (§7.14), `models` and `critique` (§7.16), `plan_checks` (§7.4, decision 0011), and `llm_proxy` (§7.17)
   - [ ] `runtime.orchestrator` accepts `host` (default) or `container`; any other value raises `ConfigError` (decision 0008)
   - [ ] `workspace_root` defaults to `./.factory-workspace` (resolved against the config file's folder, built with `pathlib` so it works on Windows and Linux); in tests override to a temp dir; expose helper `config.runs_dir(run_id)`, `config.worktrees_dir(run_id)`, `config.bundles_dir(run_id, story_id)`, `config.rpi_dir(run_id, story_id, task_id)`, `config.jira_dir(run_id)`, `config.holdout_dir()`, `config.verifier_dir(run_id)` returning `Path` objects under `workspace_root`
   - [ ] Expose `config.model_for(role, replan=False)` returning the tier's model, effort, max_turns, and prices; `replan=True` for `implementer` returns `implementer_replan_tier`; validate every role in §7.6 maps to a defined tier
@@ -218,6 +218,7 @@ This plan covers all six epics for building the software factory. Each task is s
   - [ ] Resolve custom field IDs by name from `GET /rest/api/3/field` using `jira.custom_fields`; select fields give `.value`, labels fields give a list, and `null` means empty
   - [ ] Map levels by `hierarchyLevel` (1 epic, 0 story, −1 task); checklist items from the `bulletList` under the "Checklist" heading in the ADF description
   - [ ] Dependencies from `Blocks` links (by `type.name`) where the task holds the other issue as `inwardIssue`; check each link is stored on both issues
+  - [ ] Parse test IDs as `@AC-xxx` or `@AC-xxx:<slice>` (slice: lowercase letters, digits, hyphens); reject any other form; a `null` Business rules field is an empty list (decision 0011)
   - [ ] Define `JiraPlanError` collecting all problems before raising; treat all text and ADF as data
   - [ ] Unit tests: valid recording, each structural failure, unmatched request, pagination, error lists all problems
 
@@ -229,8 +230,10 @@ This plan covers all six epics for building the software factory. Each task is s
 - **Brief sections:** 7.4, 7.14
 - **Subtasks:**
   - [ ] Check: every AC belongs to exactly one story (computed from its tasks' `acIds`)
-  - [ ] Check: every task lists layer, files (≤8), test IDs, BR/AC IDs, dependencies, and risk
-  - [ ] Check: every file fits the app's code structure from the pack
+  - [ ] Check: every task lists layer, files (≤8), test IDs, at least one AC ID, dependencies, and risk
+  - [ ] Check (decision 0011, Q12): each task's BR IDs include every BR its ACs cite in `03`; every pack BR is cited by at least one task
+  - [ ] Check (decision 0011, Q10): each test ID tags one of the task's ACs; for every story AC, some task in the story lists the plain `@AC-xxx` tag
+  - [ ] Check (decision 0011, Q11): every file is under the pack's code structure or matches `plan_checks.allowed_root_files`; no file under the test folders
   - [ ] Check: dependency graph is a DAG (no cycles) using topological sort
   - [ ] Pack-drift findings: unknown AC/BR ID on a task → `STUCK-MISSING-INFO` for that task; pack AC with no task → `STUCK-MISSING-INFO` for that AC; returned as findings, not readiness errors (§7.4)
   - [ ] Add `--jira <recording-dir>` to `factory check` (default: `jira.recording_dir` from config)
@@ -246,6 +249,7 @@ This plan covers all six epics for building the software factory. Each task is s
   - [ ] Read `build-input/` (never `holdout/`) through the spec index; group ACs into stories by feature and layer following `06-technical-design.md` and `16-backend-design.md`
   - [ ] Write each task as a Jira sub-task with the custom fields (layer, risk, files ≤8 inside the pack's code structure, AC IDs, BR IDs, test IDs), `Blocks` links on both issues, and its checklist in the ADF description
   - [ ] Mark `risk: high` for tasks touching auth, permissions, security rules, or database migrations; record each choice
+  - [ ] Set `plan_checks.allowed_root_files` in the local `factory.yaml` to the LeaveFlow list in decision 0011
   - [ ] Run `factory check` until `READY`; fix the recording, never the pack
   - [ ] Record the files' hashes and counts in decision 0009, because the recording itself is not committed
   - [ ] A first version was generated early (2026-11-12) and checked with an interim script; this task re-runs the real check on it
@@ -689,7 +693,7 @@ This plan covers all six epics for building the software factory. Each task is s
 - **Depends on:** E3-S1-T1, E1-S2-T1
 - **Brief sections:** 3, 7.4, 7.6, 7.16, 12-test-plan
 - **Subtasks:**
-  - [ ] Write `test_writer.md` prompt: write the story's tests as `12-test-plan.md` describes, before any RPI run; cite AC and BR IDs, tag each test `@AC-xxx`, use pack's test framework; runs on the moderate tier
+  - [ ] Write `test_writer.md` prompt: write the story's tests as `12-test-plan.md` describes, before any RPI run; cite AC and BR IDs, tag each test `@AC-xxx`, and for each slice tag in the story's tasks (`@AC-xxx:<slice>`, decision 0011) write at least one test whose name carries that full tag; use pack's test framework; runs on the moderate tier
   - [ ] Implement `write_tests_node`: run session, collect file paths, record in story state
   - [ ] Repeat-safe: if test files for this story already exist, skip
   - [ ] Unit tests: files written, tagged correctly, repeat-safe
@@ -701,7 +705,7 @@ This plan covers all six epics for building the software factory. Each task is s
 - **Depends on:** E3-S2-T1
 - **Brief sections:** 7.6
 - **Subtasks:**
-  - [ ] Write `test_reviewer.md` prompt: read-only, check AC coverage against `12-test-plan.md`, cite finding IDs, approve or reject; runs on the strong tier
+  - [ ] Write `test_reviewer.md` prompt: read-only, check AC coverage against `12-test-plan.md` and that every slice tag listed by the story's tasks has at least one test (decision 0011), cite finding IDs, approve or reject; runs on the strong tier
   - [ ] Implement `review_tests_node`: parse review output for approve/reject verdict
   - [ ] Route: reject → back to test writer (max 1 round); approve → lock tests
   - [ ] Unit tests: approve routes to lock, reject routes to rewrite, two rejects escalate
@@ -1088,6 +1092,6 @@ The following items are unclear or not fully specified in `docs/factory-brief.md
 | Q7 | How does the factory connect to a live Jira site (HTTP transport, credentials, real custom field names)? **Partly answered 2026-11-12:** the input is already one-to-one with Jira Cloud REST v3, and hierarchy and custom fields are set (docs/decisions/0010); only the transport and credentials remain. Out of MVP scope. | Before any live Jira work |
 | Q8 | ~~Model API key inside the builder container?~~ **Answered 2026-11-12:** every model request goes through a self-hosted LLM proxy; containers get only short-lived, spend-limited session keys (docs/decisions/0007). | — |
 | Q9 | ~~Which LLM proxy product?~~ **Answered 2026-11-12:** LiteLLM Proxy (docs/decisions/0007). | — |
-| Q10 | May a task's `testIds` use slice tags such as `@AC-017:api` (a subset of the AC's tests, named in the test title), so early tasks in a story can pass before the story's full AC tests? The LeaveFlow Jira plan relies on this (docs/decisions/0009). | E0-S7-T1 (schema), E3 test writer prompt |
-| Q11 | Should the plan check's "fits the code structure" rule allow root project files (`package.json`, `tsconfig.json`, `Dockerfile`, `docker-compose.yml`, `.github/workflows/`, `scripts/`, and similar) that the pack requires but `06` does not list? The LeaveFlow Jira plan has 14 such files (docs/decisions/0009). | E0-S7-T2 |
-| Q12 | §7.14 says every task lists its BR IDs, but 14 LeaveFlow ACs cite no BR. Allow an empty (`null`) Business rules field when the task's ACs cite none? Seventeen LeaveFlow tasks need this (docs/decisions/0009). | E0-S7-T1 |
+| Q10 | ~~May a task's `testIds` use slice tags such as `@AC-017:api` (a subset of the AC's tests, named in the test title), so early tasks in a story can pass before the story's full AC tests? The LeaveFlow Jira plan relies on this (docs/decisions/0009).~~ **Answered 2026-11-12:** yes; `@AC-xxx:<slice>` tags, written into test names (docs/decisions/0011). | — |
+| Q11 | ~~Should the plan check's "fits the code structure" rule allow root project files (`package.json`, `tsconfig.json`, `Dockerfile`, `docker-compose.yml`, `.github/workflows/`, `scripts/`, and similar) that the pack requires but `06` does not list? The LeaveFlow Jira plan has 14 such files (docs/decisions/0009).~~ **Answered 2026-11-12:** yes, through `plan_checks.allowed_root_files` globs in `factory.yaml` (docs/decisions/0011). | — |
+| Q12 | ~~§7.14 says every task lists its BR IDs, but 14 LeaveFlow ACs cite no BR. Allow an empty (`null`) Business rules field when the task's ACs cite none? Seventeen LeaveFlow tasks need this (docs/decisions/0009).~~ **Answered 2026-11-12:** yes, but a task must cite every BR its ACs cite, checked in code (docs/decisions/0011). | — |

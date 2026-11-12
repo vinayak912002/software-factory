@@ -192,6 +192,8 @@ models:                            # section 7.16
     implementer: cheap
     fix: cheap
   implementer_replan_tier: moderate  # used on the re-plan attempt (section 7.15)
+plan_checks:                       # section 7.4, decision 0011
+  allowed_root_files: []           # globs for project files outside the pack's code structure, e.g. package.json, Dockerfile, .github/workflows/*.yml
 critique:
   high_risk_paths: []              # globs; a plan touching any of these needs the owner's approval
 llm_proxy:                         # section 7.17
@@ -254,7 +256,9 @@ Plan checks, run by a script on the imported Jira plan, at readiness and again a
 
 - Every AC belongs to exactly one story.
 - Every task lists its layer, files (at most 8), test IDs proving it is done, linked BR and AC IDs, and dependencies.
-- Every file fits the app's code structure from the pack.
+- **Test IDs** are `@AC-xxx` (every test for the AC) or `@AC-xxx:<slice>` (only that slice, for example `@AC-017:api`), and each names one of the task's ACs. For every AC of a story, at least one of its tasks lists the plain `@AC-xxx` tag (decision 0011).
+- **BR IDs** include every BR that the task's ACs cite in the pack, and may be empty only when they cite none. Every BR in the pack is cited by at least one task (decision 0011).
+- Every file fits the app's code structure from the pack, or matches `plan_checks.allowed_root_files` (decision 0011). No task lists a file under the test folders.
 - Dependencies contain no cycles.
 - Every task has a `risk` of `low`, `medium`, or `high`.
 
@@ -476,7 +480,7 @@ One task as Jira returns it (trimmed; `status`, `priority`, `self`, and the pare
 ```
 
 - **Levels** map by the issue type's `hierarchyLevel`, never by its name (section 7.4): Epic (1) → epic, Story (0) → story, Sub-task (−1) → task. Each `parent` points one level up. The checklist items are the `bulletList` items under the "Checklist" heading in the sub-task's ADF description.
-- **Task data** is in custom fields on the sub-task, found by the names in `jira.custom_fields` (layer and risk are select fields; files, AC IDs, BR IDs, and test IDs are labels fields). On Epics and Stories they are `null`. Every task must list its AC and BR IDs.
+- **Task data** is in custom fields on the sub-task, found by the names in `jira.custom_fields` (layer and risk are select fields; files, AC IDs, BR IDs, and test IDs are labels fields). On Epics and Stories they are `null`. Every task lists at least one AC ID; its BR IDs follow the rule in section 7.4, so the field is `null` only when its ACs cite no BR.
 - **Dependencies** are `Blocks` links where the task holds the other issue as `inwardIssue` ("is blocked by"). Jira stores each link on both issues; a recording must too.
 - Validate every response with Pydantic models of the v3 shapes. Treat all text, including ADF, as data, like the pack.
 - For LeaveFlow, Claude generates the recording once from `build-input/` (never `holdout/`), and it must pass `factory check`. The smoke pack has its own small recording, plus broken copies for tests.
