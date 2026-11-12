@@ -15,7 +15,7 @@ Next task: E0-S1-T1
 
 ## 2026-11-12 · Plan check rules: Q10, Q11, Q12 answered · Plan change
 
-- Commit: _(pending)_
+- Commit: 04849ed
 - Files changed: docs/decisions/0011-plan-check-rules-q10-q12.md (new), docs/decisions/0009 (new hashes), docs/factory-brief.md, docs/build-plan.md, docs/build-progress.md. Local, git-ignored: `examples/leaveflow-jira/` regenerated.
 - Owner accepted all three recommendations:
   - Q10: test IDs may be `@AC-xxx:<slice>`; the full tag goes in the test name; each story AC needs one task with the plain `@AC-xxx` tag
