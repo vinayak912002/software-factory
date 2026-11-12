@@ -15,7 +15,7 @@ Next task: E0-S1-T1
 
 ## 2026-11-12 · Jira input, RPI with critique gate, OpenHands agents, model tiers · Plan change
 
-- Commit: pending (to be filled in by a follow-up commit, as in earlier plan changes)
+- Commit: 0db3d6f
 - Files changed: docs/factory-brief.md, docs/build-plan.md, docs/build-progress.md, docs/decisions/0001–0007, .gitignore (new; ignores `examples/`)
 - LLM proxy (decision 0007): brief §4, §6 (env vars, `llm_proxy` block), §7.7 (network), §7.16, new §7.17, §8, §9; plan E0-S2-T1 (proxy env vars; factory never reads `ANTHROPIC_API_KEY`), E0-S4-T1 (adds `llm-proxy` service and `builder-net`), E1-S2-T2 (renamed "OpenHandsAgentRunner and proxy session keys"; now depends on E0-S4-T1), E1-S5-T2 (network guard allows the proxy)
 - Checks: n/a — plan-only session, no code written
