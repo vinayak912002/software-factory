@@ -204,24 +204,27 @@ This plan covers all six epics for building the software factory. Each task is s
 
 ### E0-S7. Jira plan input
 
-#### E0-S7-T1. Jira plan file schema and loader
-- **Goal:** `src/factory/jira/plan_file.py` loads and validates a Jira plan file in the §7.14 format into typed Epic, Story, Task, and Sub-task objects.
-- **Files:** `src/factory/jira/__init__.py`, `src/factory/jira/plan_file.py`, `tests/unit/test_jira_plan_file.py`, `tests/fixtures/jira/valid-plan.json`
-- **Done when:** `uv run pytest tests/unit/test_jira_plan_file.py` passes; the valid fixture loads; a file with a Task missing `acIds`, a Sub-task whose parent is a Story, an unknown issue type, or a dangling "Blocks" link raises `JiraPlanError` listing every problem.
+#### E0-S7-T1. Jira Cloud v3 models, replay transport, and plan loader
+- **Goal:** `src/factory/jira/` reads a recording of Jira Cloud REST v3 responses (§7.14, decision 0010) through a replay transport and loads it into typed Epic, Story, Task, and checklist objects, using the same parsing code a live HTTP transport will use later.
+- **Files:** `src/factory/jira/__init__.py`, `src/factory/jira/api_models.py`, `src/factory/jira/transport.py`, `src/factory/jira/plan_loader.py`, `tests/unit/test_jira_plan_loader.py`, `tests/fixtures/jira/valid-recording/`
+- **Done when:** `uv run pytest tests/unit/test_jira_plan_loader.py` passes; the valid recording loads across two search pages; the replay transport fails on any request with no matching recorded exchange; a recording with a task missing its AC IDs field, a sub-task whose parent is an Epic, an unsupported `hierarchyLevel`, a custom field name missing from `/field`, a `Blocks` link stored on only one issue, or a dangling link raises `JiraPlanError` listing every problem.
 - **Depends on:** E0-S2-T1
-- **Brief sections:** 2, 7.14
+- **Brief sections:** 2, 6, 7.4, 7.14
 - **Subtasks:**
-  - [ ] Define Pydantic models for the file: `JiraPlanFile`, `JiraIssue`, `JiraFields`, `FactoryTaskFields` (layer, files, acIds, brIds, testIds, risk)
-  - [ ] Validate hierarchy: Sub-task → Task → Story → Epic; only Tasks carry a `factory` block; every Task has non-empty `acIds` and `brIds`
-  - [ ] Resolve "Blocks" links into task dependencies by Jira key; reject links to unknown keys
-  - [ ] Define `JiraPlanError` collecting all problems before raising
-  - [ ] Treat all text as data: never interpret description text
-  - [ ] Unit tests: valid file, each structural failure, error lists all problems
+  - [ ] Re-confirm the v3 shapes used (search/jql page, IssueBean, IssueLink, LinkedIssue, issue type `hierarchyLevel`, field list, select and labels custom fields, ADF nodes) against Atlassian's current OpenAPI spec and ADF docs; record what was confirmed in decision 0010 or a new record (rule 1.4)
+  - [ ] Pydantic models of the v3 response shapes (`SearchJqlPage`, `Issue`, `IssueFields`, `IssueLink`, `LinkedIssue`, `IssueType`, `FieldDetails`); ignore unknown fields so real responses still validate
+  - [ ] `JiraTransport` interface with `ReplayTransport` (matches method, path, and query exactly against `recording.json`); no HTTP transport in the MVP
+  - [ ] Paginate `GET /rest/api/3/search/jql` by `nextPageToken` until `isLast`; guard against a repeated token
+  - [ ] Resolve custom field IDs by name from `GET /rest/api/3/field` using `jira.custom_fields`; select fields give `.value`, labels fields give a list, and `null` means empty
+  - [ ] Map levels by `hierarchyLevel` (1 epic, 0 story, −1 task); checklist items from the `bulletList` under the "Checklist" heading in the ADF description
+  - [ ] Dependencies from `Blocks` links (by `type.name`) where the task holds the other issue as `inwardIssue`; check each link is stored on both issues
+  - [ ] Define `JiraPlanError` collecting all problems before raising; treat all text and ADF as data
+  - [ ] Unit tests: valid recording, each structural failure, unmatched request, pagination, error lists all problems
 
 #### E0-S7-T2. Plan checks and `factory check` on the Jira plan
 - **Goal:** `src/factory/checks/plan_checks.py` runs the §7.4 plan checks on a loaded Jira plan, and `factory check` runs them alongside the pack checks.
-- **Files:** `src/factory/checks/plan_checks.py`, `src/factory/cli.py`, `tests/unit/test_plan_checks.py`, `tests/fixtures/jira/broken-plan.json`
-- **Done when:** `uv run pytest tests/unit/test_plan_checks.py` passes; a plan with an AC in two stories, a dependency cycle, a task with more than 8 files, a file outside the pack's code structure, or a missing `risk` fails; an AC with no task and a task citing an unknown ID are reported as per-item `STUCK-MISSING-INFO` findings (not readiness failures); `uv run factory check <pack> --jira tests/fixtures/jira/broken-plan.json` prints `NOT READY`.
+- **Files:** `src/factory/checks/plan_checks.py`, `src/factory/cli.py`, `tests/unit/test_plan_checks.py`, `tests/fixtures/jira/broken-recording/`
+- **Done when:** `uv run pytest tests/unit/test_plan_checks.py` passes; a plan with an AC in two stories, a dependency cycle, a task with more than 8 files, a file outside the pack's code structure, or a missing `risk` fails; an AC with no task and a task citing an unknown ID are reported as per-item `STUCK-MISSING-INFO` findings (not readiness failures); `uv run factory check <pack> --jira tests/fixtures/jira/broken-recording` prints `NOT READY`.
 - **Depends on:** E0-S7-T1, E0-S6-T2, E0-S5-T2
 - **Brief sections:** 7.4, 7.14
 - **Subtasks:**
@@ -230,21 +233,22 @@ This plan covers all six epics for building the software factory. Each task is s
   - [ ] Check: every file fits the app's code structure from the pack
   - [ ] Check: dependency graph is a DAG (no cycles) using topological sort
   - [ ] Pack-drift findings: unknown AC/BR ID on a task → `STUCK-MISSING-INFO` for that task; pack AC with no task → `STUCK-MISSING-INFO` for that AC; returned as findings, not readiness errors (§7.4)
-  - [ ] Add `--jira <path>` to `factory check` (default: `jira.plan_file` from config)
+  - [ ] Add `--jira <recording-dir>` to `factory check` (default: `jira.recording_dir` from config)
   - [ ] Unit tests: each failure mode produces a clear error message; drift findings carry the right stop code
 
-#### E0-S7-T3. Generate the LeaveFlow Jira plan file
-- **Goal:** Claude writes `examples/leaveflow-jira.json`: the LeaveFlow epics, stories, tasks, and subtasks in the §7.14 format, from `build-input/` only, and it passes `factory check`.
-- **Files:** `examples/leaveflow-jira.json` (local input, not committed — `examples/` is ignored), `docs/decisions/NNNN-leaveflow-jira-plan.md` (next free number)
-- **Done when:** `uv run factory check examples/leaveflow-input-pack/leaveflow-input-pack --jira examples/leaveflow-jira.json` prints `READY` with zero drift findings; every one of the 49 ACs belongs to exactly one story; the decision record lists the file's SHA-256, epic/story/task counts, and the risk assigned to each task with a one-line reason.
+#### E0-S7-T3. Generate the LeaveFlow Jira recording
+- **Goal:** Claude writes `examples/leaveflow-jira/`: the LeaveFlow epics, stories, tasks, and checklists as a Jira Cloud REST v3 recording (§7.14, decision 0010), from `build-input/` only, and it passes `factory check`.
+- **Files:** `examples/leaveflow-jira/` (local input, not committed — `examples/` is ignored), `docs/decisions/0009-leaveflow-jira-plan.md` (update)
+- **Done when:** `uv run factory check examples/leaveflow-input-pack/leaveflow-input-pack --jira examples/leaveflow-jira` prints `READY` with zero drift findings; every one of the 49 ACs belongs to exactly one story; decision 0009 lists each recording file's SHA-256, the epic/story/task counts, and the risk assigned to each task with a one-line reason.
 - **Depends on:** E0-S7-T2
 - **Brief sections:** 2, 7.4, 7.14
 - **Subtasks:**
   - [ ] Read `build-input/` (never `holdout/`) through the spec index; group ACs into stories by feature and layer following `06-technical-design.md` and `16-backend-design.md`
-  - [ ] Write tasks with layer, files (≤8, inside the pack's code structure), acIds, brIds, testIds, dependencies, and risk; subtasks as checklist items
+  - [ ] Write each task as a Jira sub-task with the custom fields (layer, risk, files ≤8 inside the pack's code structure, AC IDs, BR IDs, test IDs), `Blocks` links on both issues, and its checklist in the ADF description
   - [ ] Mark `risk: high` for tasks touching auth, permissions, security rules, or database migrations; record each choice
-  - [ ] Run `factory check` until `READY`; fix the Jira file, never the pack
-  - [ ] Record the file's hash and counts in the decision record, because the file itself is not committed
+  - [ ] Run `factory check` until `READY`; fix the recording, never the pack
+  - [ ] Record the files' hashes and counts in decision 0009, because the recording itself is not committed
+  - [ ] A first version was generated early (2026-11-12) and checked with an interim script; this task re-runs the real check on it
 
 ---
 
@@ -427,14 +431,14 @@ This plan covers all six epics for building the software factory. Each task is s
   - [ ] Unit tests with FakeAgentRunner: each verdict path, revise cap, structural revise, high-risk wait, retry ladder steps, replan tier used, repeat-safe nodes, correct mount paths
 
 #### E1-S6-T3. Smoke pack and end-to-end run
-- **Goal:** A tiny smoke pack in the same format as LeaveFlow, with a small Jira plan file; running the factory on it with FakeAgentRunner completes stages 0–5 through the RPI chain.
-- **Files:** `tests/fixtures/smoke-pack/` (full directory tree), `tests/fixtures/smoke-pack/jira-plan.json`, `tests/integration/test_e2e_smoke.py`
+- **Goal:** A tiny smoke pack in the same format as LeaveFlow, with a small Jira Cloud v3 recording; running the factory on it with FakeAgentRunner completes stages 0–5 through the RPI chain.
+- **Files:** `tests/fixtures/smoke-pack/` (full directory tree), `tests/fixtures/smoke-pack/jira/` (recording), `tests/integration/test_e2e_smoke.py`
 - **Done when:** `uv run pytest tests/integration/test_e2e_smoke.py` passes; `factory check` on the smoke pack with its Jira plan prints `READY`; the factory runs stages 0–5 on the smoke pack using `FakeAgentRunner`; no real model calls are made.
 - **Depends on:** E1-S6-T2, E0-S5-T1, E0-S7-T2
 - **Brief sections:** 7.14, 11
 - **Subtasks:**
   - [ ] Create smoke pack: `build-input/` with 3 BR IDs, 4 AC IDs; `holdout/` with 2 HS IDs
-  - [ ] Create `jira-plan.json`: 1 epic, 1 story, 2 tasks (one `risk: high`), subtasks
+  - [ ] Create the `jira/` recording: 1 epic, 1 story, 2 sub-task tasks (one `risk: high`) with checklists and one `Blocks` link
   - [ ] `validate_pack.py` and `factory check --jira` pass on the smoke pack
   - [ ] Wire `FakeAgentRunner` scripts for each RPI step of each task, including one `revise` round and the high-risk approval
   - [ ] Integration test: run factory stages 0–5 on smoke pack; assert final stage reached; assert no DB errors
@@ -668,7 +672,7 @@ This plan covers all six epics for building the software factory. Each task is s
 - **Depends on:** E0-S7-T2, E1-S1-T1, E0-S3-T2
 - **Brief sections:** 3, 7.4, 7.14
 - **Subtasks:**
-  - [ ] Implement `import_plan(jira_path, index, config) -> RunPlan`: load (E0-S7-T1), check (E0-S7-T2), map Epic/Story/Task/Sub-task to the factory's levels (§7.4)
+  - [ ] Implement `import_plan(recording_dir, index, config) -> RunPlan`: load (E0-S7-T1), check (E0-S7-T2), map Jira Epic/Story/Sub-task to the factory's epic/story/task levels by `hierarchyLevel` (§7.4)
   - [ ] Persist stories and tasks with Jira keys, risk, dependencies, and subtasks
   - [ ] Route drift findings to the escalation node; keep unaffected tasks ready
   - [ ] Repeat-safe: if `plan.json` exists for this run with the same Jira file hash, skip
@@ -1081,9 +1085,9 @@ The following items are unclear or not fully specified in `docs/factory-brief.md
 | Q4 | `task_target_minutes: 45` — is this a hard limit that triggers `STUCK-LIMIT`, or just a planning guideline? | E0 (config) |
 | Q5 | ~~Claude Agent SDK details?~~ **Superseded 2026-11-12:** all agents use the OpenHands Software Agent SDK (docs/decisions/0003); its API is confirmed in E1-S2-T2. | — |
 | Q6 | What are `task_budget_usd` and each tier's `max_turns`? Propose from measured smoke-run costs. | End of E2 (E2-S2-T1) |
-| Q7 | How does the Jira plan map onto a live Jira instance (hierarchy, custom fields, credentials)? Out of MVP scope. | Before any live Jira work |
+| Q7 | How does the factory connect to a live Jira site (HTTP transport, credentials, real custom field names)? **Partly answered 2026-11-12:** the input is already one-to-one with Jira Cloud REST v3, and hierarchy and custom fields are set (docs/decisions/0010); only the transport and credentials remain. Out of MVP scope. | Before any live Jira work |
 | Q8 | ~~Model API key inside the builder container?~~ **Answered 2026-11-12:** every model request goes through a self-hosted LLM proxy; containers get only short-lived, spend-limited session keys (docs/decisions/0007). | — |
 | Q9 | ~~Which LLM proxy product?~~ **Answered 2026-11-12:** LiteLLM Proxy (docs/decisions/0007). | — |
 | Q10 | May a task's `testIds` use slice tags such as `@AC-017:api` (a subset of the AC's tests, named in the test title), so early tasks in a story can pass before the story's full AC tests? The LeaveFlow Jira plan relies on this (docs/decisions/0009). | E0-S7-T1 (schema), E3 test writer prompt |
 | Q11 | Should the plan check's "fits the code structure" rule allow root project files (`package.json`, `tsconfig.json`, `Dockerfile`, `docker-compose.yml`, `.github/workflows/`, `scripts/`, and similar) that the pack requires but `06` does not list? The LeaveFlow Jira plan has 14 such files (docs/decisions/0009). | E0-S7-T2 |
-| Q12 | E0-S7-T1 requires non-empty `brIds`, but 14 LeaveFlow ACs cite no BR. Allow empty `brIds` when the task's ACs cite none? Seventeen LeaveFlow tasks need this (docs/decisions/0009). | E0-S7-T1 |
+| Q12 | §7.14 says every task lists its BR IDs, but 14 LeaveFlow ACs cite no BR. Allow an empty (`null`) Business rules field when the task's ACs cite none? Seventeen LeaveFlow tasks need this (docs/decisions/0009). | E0-S7-T1 |

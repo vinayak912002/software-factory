@@ -13,6 +13,21 @@ Next task: E0-S1-T1
 
 ---
 
+## 2026-11-12 · Jira input one-to-one with Jira Cloud REST v3 · Plan change
+
+- Commit: _(pending)_
+- Files changed: docs/decisions/0010-jira-cloud-api-recording.md (new), docs/decisions/0001, 0006, 0009, docs/factory-brief.md, docs/build-plan.md, docs/build-progress.md. Local, git-ignored: `examples/leaveflow-jira/` (new recording); deleted `examples/leaveflow-jira.json` (old shape).
+- Owner's choices (asked this session): Jira Sub-task = factory task (Epic → Story → Sub-task, checklist in the ADF description); Jira Cloud REST v3.
+- Confirmed from Atlassian's OpenAPI spec (`swagger-v3.v3.json`, downloaded 2026-11-12) and the ADF docs: `GET /rest/api/3/search/jql` page shape (`issues`, `isLast`, `nextPageToken`, `names`); old `/search` is being removed; `IssueLink` inward/outward meaning; `hierarchyLevel` 1/0/−1; select and labels custom field types; ADF nodes. A Task cannot be a child of a Story in real Jira, so the brief's four Jira levels were not representable. Details not confirmed from the spec are listed in decision 0010.
+- Brief: §2, §3 table, §5 (`jira/` description), §6 (`jira.recording_dir`, `jira.custom_fields`), §7.4 (levels by `hierarchyLevel`), §7.14 (input rewritten as a v3 recording, with an example), §11 (smoke recording)
+- Plan: E0-S7-T1 rewritten (v3 models, replay transport, plan loader); E0-S7-T2 (`--jira <recording-dir>`, broken recording fixture); E0-S7-T3 (generate the recording; decision 0009 updated); E1-S6-T3 (smoke `jira/` recording); E3-S1-T1 (`import_plan(recording_dir, …)`); Q7 partly answered; Q12 reworded
+- Result: 79 issues (7 Epics, 24 Stories, 48 Sub-tasks) on 2 search pages, 152 checklist items, 88 `Blocks` links stored on both issues; same plan content and coverage as before (49/49 ACs, 41/41 BRs). File hashes are in decision 0009.
+- Checks: an interim scratchpad script replayed the recording like the loader will and applied the §7.4 rules: `READY`. On a broken copy (one link side removed, an unknown AC) it printed `NOT READY` and named both faults. `factory check` does not exist yet.
+- Open questions: Q10, Q11, Q12 still open; Q7 partly answered.
+- Notes for E0-S7-T1: build the parser against the real recording in `examples/leaveflow-jira/`; models must ignore unknown fields; never key on issue-type or link-type names except `Blocks`.
+
+---
+
 ## 2026-11-12 · LeaveFlow Jira plan generated early (E0-S7-T3 input) · Plan change
 
 - Commit: d69db09

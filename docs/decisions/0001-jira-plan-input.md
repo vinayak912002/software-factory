@@ -24,3 +24,7 @@ A structural problem in the Jira file fails readiness. Two drift cases escalate 
 ## Why
 
 The owner wants Jira tickets to drive the work and progress tracking, with the design and code-quality documents as reference knowledge. File mode lets the pipeline be tested end to end without a Jira instance.
+
+## Amended 2026-11-12 (decision 0010)
+
+The input is now a recording of real Jira Cloud REST v3 responses, replayed with no network calls, instead of a Jira-like JSON file. Levels map by `hierarchyLevel`: Epic → epic, Story → story, Sub-task → task, and checklist items in the sub-task's description → subtasks. Task data lives in custom fields. Still no live Jira calls in the MVP.

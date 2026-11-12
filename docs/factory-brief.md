@@ -37,7 +37,7 @@ The sample pack is at `examples/leaveflow-input-pack/`. It describes LeaveFlow, 
 
 The pack is at `examples/leaveflow-input-pack/leaveflow-input-pack/` (nested), and `pack_path` in `factory.yaml` points there.
 
-The second input is a **Jira plan file** (section 7.14): the app's epics, stories, tasks, and subtasks, each task citing its AC and BR IDs. For the MVP it is a JSON file in a Jira-like shape that Claude generates from the pack, at `examples/leaveflow-jira.json` for LeaveFlow. Jira tickets are the work; the pack is the reference knowledge agents use to make decisions. All agents may read the Jira plan, but only the parts their bundle includes.
+The second input is the **Jira plan** (section 7.14): the app's epics, stories, tasks, and subtasks, each task citing its AC and BR IDs. For the MVP it is a **recording of real Jira Cloud REST API v3 responses** (decision 0010), one-to-one with what the live API returns, which Claude generates from the pack. For LeaveFlow it is at `examples/leaveflow-jira/`. Jira tickets are the work; the pack is the reference knowledge agents use to make decisions. All agents may read the Jira plan, but only the parts their bundle includes.
 
 `examples/` is local input and is not committed to the factory repository.
 
@@ -56,7 +56,7 @@ The factory runs this cycle. Code checks each gate before the next stage starts.
 | Stage | Done by | Output | Gate to continue |
 |---|---|---|---|
 | 0. Trigger | Orchestrator | Run ID and saved run state | Secrets and config present |
-| 1. Readiness check | Script | Readiness report for the pack and the Jira plan file | No missing files, broken IDs, or conflicts; Jira plan is well formed (section 7.14) |
+| 1. Readiness check | Script | Readiness report for the pack and the Jira recording | No missing files, broken IDs, or conflicts; Jira plan is well formed (section 7.14) |
 | 2. Spec index | Script | Index of every ID and section, plus context bundles | Every ID resolves |
 | 3. Jira import | Script | Run plan built from the Jira epics, stories, tasks, and subtasks | Plan passes the plan checks (section 7.4) |
 | 4. Tests | Test writer and test reviewer sessions, per story, following the pack's test plan | Locked test suite | Every AC has a test, and the reviewer approves |
@@ -118,7 +118,7 @@ factory/
     config.py              # loads factory.yaml and environment variables
     graph/                 # LangGraph state, nodes, edges, and graph builder
     agents/                # agent runner interface, OpenHands runner, fake runner, role prompts, output schemas
-    jira/                  # Jira plan file model, import, and status writer
+    jira/                  # Jira Cloud v3 response models, replay transport, plan import, and status writer
     rpi/                   # research, plan, critique gate, implement, and test runner nodes
     spec/                  # pack parser, spec index, MCP server, context bundles
     checks/                # readiness, plan checks, traceability, fingerprints
@@ -154,9 +154,16 @@ workspace_root: ./.factory-workspace   # local default, ignored by git; see sect
 runtime:
   orchestrator: host               # host (default) | container; see section 4 and decision 0008
 jira:
-  mode: file                       # file only in the MVP; live Jira API is out of scope
-  plan_file: examples/leaveflow-jira.json
+  mode: file                       # file = replay a recording of Jira Cloud REST v3 responses; live HTTP is out of MVP scope
+  recording_dir: examples/leaveflow-jira   # decision 0010
   project_key: LF
+  custom_fields:                   # matched by name in GET /rest/api/3/field
+    layer: Factory layer
+    risk: Factory risk
+    files: Factory files
+    ac_ids: Acceptance criteria
+    br_ids: Business rules
+    test_ids: Factory test IDs
 limits:
   attempts_per_check: 3
   stories_in_progress: 3
@@ -234,14 +241,14 @@ At minimum: `runs`, `stories`, `tasks`, `attempts`, `events`, `session_records`,
 
 ### 7.4 Planning levels and session scope
 
-The levels come from the Jira plan file (section 7.14). The factory does not invent them.
+The levels come from the Jira plan (section 7.14), mapped by each issue type's `hierarchyLevel` (decision 0010). The factory does not invent them.
 
-| Level | Jira issue type | Becomes | Agent sessions |
+| Level | Jira issue (`hierarchyLevel`) | Becomes | Agent sessions |
 |---|---|---|---|
-| Epic | Epic | A group of stories | None |
-| Story | Story | One branch, one worktree, one pull request | Test writer and test reviewer, once per story |
-| Task | Task | One coherent change ending in passing checks and a commit | One RPI run: researcher, planner, critic, and implementation sessions, each fresh (section 7.15) |
-| Subtask | Sub-task | A checklist item inside a task's plan | None |
+| Epic | Epic (1) | A group of stories | None |
+| Story | Story (0), parent = Epic | One branch, one worktree, one pull request | Test writer and test reviewer, once per story |
+| Task | Sub-task (−1), parent = Story | One coherent change ending in passing checks and a commit | One RPI run: researcher, planner, critic, and implementation sessions, each fresh (section 7.15) |
+| Subtask | Item in the "Checklist" bullet list of the sub-task's description | A checklist item inside a task's plan | None |
 
 Plan checks, run by a script on the imported Jira plan, at readiness and again at import:
 
@@ -436,40 +443,44 @@ Rules:
 
 ### 7.14 Jira plan input and tracking
 
-**Input.** The Jira plan file is JSON in a Jira-like shape, so a later live import reads the same structure:
+**Input.** The Jira plan is a **recording of Jira Cloud REST API v3 responses**, one-to-one with the live API (decision 0010), so the code that reads it is the code that will later read live Jira. In `jira.mode: file` a replay transport serves the recorded responses; it answers only requests that match a recorded exchange exactly. The recording folder (`factory-jira-recording/1`) holds `recording.json`, an index of exchanges (method, path, query, status, body file), and one file per response body:
+
+- `GET /rest/api/3/field`, to find the custom fields by name
+- `GET /rest/api/3/issueLinkType`
+- `GET /rest/api/3/search/jql?jql=project = <KEY> ORDER BY key ASC&fields=<list>&expand=names&maxResults=50`, one file per page, following `nextPageToken` until `isLast` is true
+
+One task as Jira returns it (trimmed; `status`, `priority`, `self`, and the parent's and linked issue's `fields` are left out here but present in the recording):
 
 ```json
 {
-  "format": "factory-jira-plan/1",
-  "project": { "key": "LF", "name": "LeaveFlow" },
-  "issues": [
-    {
-      "key": "LF-12",
-      "fields": {
-        "issuetype": { "name": "Task" },
-        "summary": "Calculate annual leave balance",
-        "description": "Goal and done criteria",
-        "parent": { "key": "LF-3" },
-        "issuelinks": [{ "type": "Blocks", "inwardIssue": { "key": "LF-11" } }]
-      },
-      "factory": {
-        "layer": "domain",
-        "files": ["src/domain/balance.ts"],
-        "acIds": ["AC-017"],
-        "brIds": ["BR-04", "BR-05"],
-        "testIds": ["@AC-017"],
-        "risk": "low"
-      }
-    }
-  ]
+  "id": "10003", "key": "LF-3",
+  "fields": {
+    "issuetype": { "id": "10002", "name": "Subtask", "subtask": true, "hierarchyLevel": -1 },
+    "summary": "Project scaffold and health route",
+    "parent": { "id": "10002", "key": "LF-2" },
+    "description": { "type": "doc", "version": 1, "content": [
+      { "type": "heading", "attrs": { "level": 3 }, "content": [{ "type": "text", "text": "Checklist" }] },
+      { "type": "bulletList", "content": [{ "type": "listItem", "content": [
+        { "type": "paragraph", "content": [{ "type": "text", "text": "Pin exact versions" }] }] }] }
+    ] },
+    "issuelinks": [{ "id": "20001", "type": { "name": "Blocks", "inward": "Blocked by", "outward": "Blocks" },
+                     "outwardIssue": { "id": "10004", "key": "LF-4" } }],
+    "customfield_10100": { "id": "10200", "value": "infra" },
+    "customfield_10101": { "id": "10300", "value": "low" },
+    "customfield_10102": ["package.json", "src/app/healthz/route.ts"],
+    "customfield_10103": ["AC-048"],
+    "customfield_10104": null,
+    "customfield_10105": ["@AC-048:healthz"]
+  }
 }
 ```
 
-- Issue types are `Epic`, `Story`, `Task`, and `Sub-task`. Each `parent` points one level up: a Sub-task to a Task, a Task to a Story, a Story to an Epic.
-- Only Tasks carry the `factory` block, and every Task must list its AC and BR IDs. "Is blocked by" links are the task's dependencies.
-- Validate the file with Pydantic. Treat its text as data, like the pack.
-- For LeaveFlow, Claude generates the file once from `build-input/` (never `holdout/`), and it must pass `factory check`. The smoke pack has its own small Jira plan file, plus broken copies for tests.
-- Mapping to a live Jira instance's real hierarchy and custom fields is out of scope for the MVP.
+- **Levels** map by the issue type's `hierarchyLevel`, never by its name (section 7.4): Epic (1) → epic, Story (0) → story, Sub-task (−1) → task. Each `parent` points one level up. The checklist items are the `bulletList` items under the "Checklist" heading in the sub-task's ADF description.
+- **Task data** is in custom fields on the sub-task, found by the names in `jira.custom_fields` (layer and risk are select fields; files, AC IDs, BR IDs, and test IDs are labels fields). On Epics and Stories they are `null`. Every task must list its AC and BR IDs.
+- **Dependencies** are `Blocks` links where the task holds the other issue as `inwardIssue` ("is blocked by"). Jira stores each link on both issues; a recording must too.
+- Validate every response with Pydantic models of the v3 shapes. Treat all text, including ADF, as data, like the pack.
+- For LeaveFlow, Claude generates the recording once from `build-input/` (never `holdout/`), and it must pass `factory check`. The smoke pack has its own small recording, plus broken copies for tests.
+- Live HTTP calls to a Jira site are out of scope for the MVP (open question Q7). Going live changes only the transport and the field-name mapping.
 
 **Tracking.** The factory writes to Jira and never reads changes back; edits made in Jira are ignored. Every state change of a story or task writes a status change and a short comment:
 
@@ -568,7 +579,7 @@ Every model request, from every agent role and from any factory code, goes throu
 ## 11. Testing the factory
 
 1. **Fake agent:** Define one agent runner interface. Implement `OpenHandsAgentRunner` and `FakeAgentRunner`. The fake returns scripted results, structured outputs (research notes, plans, critique verdicts), and file edits, so graph logic can be tested without model calls: retries, fingerprints, critique pass, revise, and block, escalation, resume after a crash, parallel stories, budget stops, and repeat-safe nodes.
-2. **Smoke pack:** Create `tests/fixtures/smoke-pack/` in the same format as LeaveFlow, but tiny: a small API with about 3 business rules, 4 acceptance criteria, and 2 hidden scenarios, plus a small Jira plan file. Use it for cheap end-to-end runs with real agents.
+2. **Smoke pack:** Create `tests/fixtures/smoke-pack/` in the same format as LeaveFlow, but tiny: a small API with about 3 business rules, 4 acceptance criteria, and 2 hidden scenarios, plus a small Jira recording (section 7.14). Use it for cheap end-to-end runs with real agents.
 3. **Fault suite:** Implement each `FT-xx` from the pack as an automated test that changes a copy of a pack, runs the factory, and checks the stop code, the issue content, and whether unrelated work continued. Run the cheap ones on the smoke pack and the full set on LeaveFlow.
 4. **Scorecard:** `factory fault-suite` writes a table with pass or fail, stop code, whether the right document was named, invented requirements found, human interventions, time, and cost.
 

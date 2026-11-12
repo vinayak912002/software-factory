@@ -7,7 +7,7 @@
 ## Decision
 
 - The LeaveFlow pack stays at its nested path, `examples/leaveflow-input-pack/leaveflow-input-pack/`. `pack_path` in `factory.yaml` points there. This answers open question Q3.
-- `examples/` is not committed to the factory repository and is listed in `.gitignore`. The generated LeaveFlow Jira plan (`examples/leaveflow-jira.json`) lives there too; its SHA-256 and counts are recorded in a decision record when E0-S7-T3 generates it.
+- `examples/` is not committed to the factory repository and is listed in `.gitignore`. The generated LeaveFlow Jira recording (`examples/leaveflow-jira/`, decision 0010) lives there too; its SHA-256 and counts are recorded in a decision record when E0-S7-T3 generates it.
 
 ## Why
 
