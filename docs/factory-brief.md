@@ -93,7 +93,13 @@ A failed hidden scenario reopens the stories linked to it and returns them to St
 
 Builder containers also need Node.js 24 and the target app's toolchain, which they read from the pack.
 
-Run everything with Docker Compose on one Linux VM: the orchestrator, PostgreSQL, Langfuse, the LLM proxy, builder containers, and the verifier container.
+**Local development first** (decision 0008). The MVP runs on the owner's own machine (currently Windows 11 with Docker Desktop). A shared server or VM is a later option and out of MVP scope, so never assume a VM, a Linux host, or a fixed absolute path.
+
+- **Supporting services run in Docker on the owner's machine**, started with `docker compose`: PostgreSQL, Langfuse, and the LLM proxy. The proxy is always a container on that machine, and only it holds the provider key (section 7.17).
+- **The orchestrator runs in one of two modes**, set by `runtime.orchestrator` in `factory.yaml`: `host` (default) runs `uv run factory …` directly on the machine and reaches the services on `localhost`; `container` runs it as the `factory` Compose service (the `container` Compose profile) and reaches the services by service name.
+- **Builder and verifier containers** run on the same local Docker engine in both modes.
+- **Published ports bind to `127.0.0.1` only**, never to all interfaces.
+- `host` is the supported mode until E1-S6-T1 confirms how `container` mode mounts host paths into builder containers (decision 0008). Every E0–E3 "done when" check runs in `host` mode.
 
 ---
 
@@ -144,7 +150,9 @@ factory/
 pack_path: examples/leaveflow-input-pack/leaveflow-input-pack
 app_repo: <owner>/<repo>          # the generated app's own repository
 app_default_branch: main
-workspace_root: /srv/factory       # see section 7.13
+workspace_root: ./.factory-workspace   # local default, ignored by git; see section 7.13
+runtime:
+  orchestrator: host               # host (default) | container; see section 4 and decision 0008
 jira:
   mode: file                       # file only in the MVP; live Jira API is out of scope
   plan_file: examples/leaveflow-jira.json
@@ -194,6 +202,8 @@ github:
 Environment variables: `ANTHROPIC_API_KEY` or cloud model credentials (given only to the LLM proxy), `LLM_PROXY_URL`, `LLM_PROXY_ADMIN_KEY` (orchestrator only, to issue and revoke session keys), `GITHUB_TOKEN`, `DATABASE_URL`, `LANGFUSE_HOST`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `SENTRY_DSN`, and `NOTIFY_WEBHOOK_URL`.
 
 The pack does not say whether time spent waiting for a person counts toward `run_hours`, and it does not set `reminder_hours`. Ask me for both before epic E2 ends. Also ask me for `task_budget_usd` and each tier's `max_turns` before epic E2 ends; propose values from the smoke-pack runs' measured costs. The prices above are Anthropic's first-party rates as of 2026-10-06; check them before a real run.
+
+Service addresses depend on where the orchestrator runs: in `host` mode, `LLM_PROXY_URL` is `http://localhost:4000` and `DATABASE_URL` points at `localhost:5432`; in `container` mode they use the Compose service names (`http://llm-proxy:4000`, `postgres:5432`). Builder and verifier containers always use `llm_proxy.url_for_containers`.
 
 Only the LLM proxy holds `ANTHROPIC_API_KEY`. Every agent, wherever it runs, reaches the models through the proxy with a short-lived session key (section 7.17). The Jira file mode needs no credentials.
 
@@ -393,10 +403,10 @@ Build `evidence/` from tool output only: commit SHA, image digest, test and scan
 
 The factory and the app it builds live in **separate repositories**. The factory's own code is the repository you are building now. The generated app goes in `app_repo`, and its code paths follow the code structure in the pack's technical design, relative to that repository's root.
 
-On the VM, everything the factory creates at run time lives under `workspace_root`:
+On the machine that runs the factory, everything the factory creates at run time lives under `workspace_root` (default `./.factory-workspace/`):
 
 ```text
-/srv/factory/                              workspace_root
+<workspace_root>/
   app/                                     main clone of app_repo; only the orchestrator writes here
   worktrees/<run-id>/<story-id>/           one git worktree per story, on branch story/<story-id>-<slug>
   pack/<pack-sha>/                         read-only snapshot of the pack's build-input/
@@ -422,7 +432,7 @@ Rules:
 - **The factory repository** never holds generated app code or run output. Add `runs/` and any local workspace to `.gitignore`.
 - **Paths in hooks** are checked against `/workspace` after resolving symlinks, so `../` and links cannot reach outside the worktree.
 - **Cleanup:** remove a story's worktree after its pull request merges. Keep `runs/<run-id>/` until the run's evidence pack is archived.
-- **Local development:** `workspace_root` may point to a folder such as `./.factory-workspace/` for smoke-pack runs, ignored by git.
+- **Local development first:** `workspace_root` defaults to `./.factory-workspace/`, ignored by git. An absolute path such as `/srv/factory` is only an example for a later server setup. Build every path with `pathlib`, so `host` mode works on Windows and Linux; paths inside containers (`/workspace`, `/pack`, `/bundle`) stay Linux paths.
 
 ### 7.14 Jira plan input and tracking
 
@@ -513,6 +523,7 @@ Every role runs on a tier, and every tier names a model, an effort level, a turn
 
 Every model request, from every agent role and from any factory code, goes through the self-hosted LLM proxy. Nothing else calls a model provider.
 
+- **Where it runs.** The proxy is the `llm-proxy` Docker Compose service on the owner's machine (section 4, decision 0008). Its port is published on `127.0.0.1:4000` only. A `host`-mode orchestrator reaches it at `http://localhost:4000`; a `container`-mode orchestrator and all builder and verifier containers reach it at `http://llm-proxy:4000`.
 - **Keys.** Only the proxy holds the provider key. For each agent session the orchestrator issues a session key through the proxy's admin API, with a spend limit equal to what is left of the task's `task_budget_usd` (and never more than what is left of the run budget), and revokes it when the session ends or after `session_key_ttl_minutes`. Only the orchestrator holds `LLM_PROXY_ADMIN_KEY`.
 - **Agents.** The OpenHands `LLM` is configured with the proxy as its `base_url` and the session key as its `api_key`. Builder and verifier containers reach the proxy on an internal Docker network; their only other egress is the package registries.
 - **Models.** The proxy allows only the models named in `models.tiers`. A request for any other model is refused.

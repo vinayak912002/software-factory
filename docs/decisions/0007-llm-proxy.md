@@ -14,6 +14,7 @@ The preliminary OpenHands check (decision 0003) found that with a Docker workspa
 - **Every model request, from every agent role and from any factory code, goes through a self-hosted LLM proxy.** Nothing calls a model provider directly, and there is no direct fallback if the proxy is down (escalate with `STUCK-PERMISSION` after bounded retries).
 - Only the proxy holds `ANTHROPIC_API_KEY`. The orchestrator holds `LLM_PROXY_ADMIN_KEY` and issues one **session key per agent session**: allowed only the tier models, spend-limited to what remains of the task budget (capped by the run budget), and revoked when the session ends or its TTL expires.
 - The OpenHands `LLM` uses the proxy as `base_url` and the session key as `api_key`.
+- The proxy runs as a Docker container on the owner's machine, with its port on `127.0.0.1` only (decision 0008).
 - Builder and verifier containers reach the proxy on an internal Docker network; their only other egress is the package registries.
 - The proxy's per-key spend is a second, independent enforcement of the cost limits and is reconciled with the SDK's cost metrics.
 

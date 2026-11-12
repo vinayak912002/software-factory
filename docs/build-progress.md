@@ -13,6 +13,19 @@ Next task: E0-S1-T1
 
 ---
 
+## 2026-11-12 · Local development first · Plan change
+
+- Commit: _(pending)_
+- Files changed: docs/factory-brief.md, docs/build-plan.md, docs/build-progress.md, docs/decisions/0007-llm-proxy.md, docs/decisions/0008-local-first-deployment.md (new)
+- Decision: docs/decisions/0008-local-first-deployment.md. The MVP runs on the owner's machine (Windows 11 + Docker Desktop); a VM is later and out of scope. PostgreSQL, Langfuse, and the LLM proxy run as local Docker Compose containers with ports on `127.0.0.1` only. The orchestrator runs in `host` mode (default, `uv run factory`) or `container` mode (Compose profile `container`), set by the new `runtime.orchestrator` key. `workspace_root` defaults to `./.factory-workspace`.
+- Brief: §4 (replaces "one Linux VM"), §6 (`workspace_root` default, new `runtime` block, service addresses per mode), §7.13 (no VM wording; `pathlib`, Windows and Linux), §7.17 (new "Where it runs" bullet)
+- Plan: E0-S1-T1 (`.env.example` localhost defaults; `factory.yaml.example` has `runtime` and the local `workspace_root`), E0-S2-T1 (`runtime.orchestrator` validation; new `workspace_root` default), E0-S4-T1 (ports on 127.0.0.1; `factory` service behind the `container` profile; host-side connectivity in "done when"), E1-S6-T1 (host-path mounts; confirm or rule out `container`-mode mounts), E5 README subtask
+- Checks: n/a. Plan-only session, no code written.
+- Open point: `container`-mode Docker access and host-path mapping are confirmed in E1-S6-T1. Until then `host` is the supported mode, and every E0–E3 "done when" check runs in `host` mode.
+- Notes for the next task (E0-S1-T1): use `workspace_root: ./.factory-workspace` and `runtime.orchestrator: host` in `factory.yaml.example`; `.env.example` uses `localhost` addresses.
+
+---
+
 ## 2026-11-12 · Jira input, RPI with critique gate, OpenHands agents, model tiers · Plan change
 
 - Commit: 0db3d6f

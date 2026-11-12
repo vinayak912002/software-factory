@@ -52,8 +52,8 @@ This plan covers all six epics for building the software factory. Each task is s
   - [ ] Create `pyproject.toml` with Python 3.12, `uv`, `ruff`, `mypy` (strict), `pytest`, and the section-4 runtime dependencies at pinned versions — agent workers are `openhands-sdk` 1.x (not `claude-agent-sdk`); pin the exact latest 1.x release and record it
   - [ ] Create the `src/factory/` tree with empty `__init__.py` files matching the layout in §5, including `jira/` and `rpi/`
   - [ ] Extend the existing `.gitignore` (which already ignores `examples/`) to cover Python, uv, mypy, pytest, Docker, editor artifacts, `runs/`, and `.factory-workspace/` (§7.13 — these are runtime-only and must never be committed)
-  - [ ] Create `.env.example` listing every env var from §6
-  - [ ] Create `factory.yaml.example` with the full template from §6, including `app_default_branch`, `workspace_root`, `jira`, `models`, `critique`, and `limits.task_budget_usd`
+  - [ ] Create `.env.example` listing every env var from §6, with `host`-mode local defaults (`LLM_PROXY_URL=http://localhost:4000`, `DATABASE_URL` on `localhost:5432`) and a comment giving the `container`-mode values (decision 0008)
+  - [ ] Create `factory.yaml.example` with the full template from §6, including `app_default_branch`, `workspace_root: ./.factory-workspace`, `runtime.orchestrator: host`, `jira`, `models`, `critique`, and `limits.task_budget_usd`
   - [ ] Run `uv lock` and commit `uv.lock`
   - [ ] Verify ruff and strict mypy pass on the empty package
 
@@ -69,7 +69,8 @@ This plan covers all six epics for building the software factory. Each task is s
 - **Brief sections:** 6, 7.13, 7.14, 7.16
 - **Subtasks:**
   - [ ] Define `FactoryConfig` Pydantic model matching `factory.yaml` schema, including `app_repo`, `app_default_branch`, `workspace_root` (§7.13), `jira` (§7.14), `models` and `critique` (§7.16), and `llm_proxy` (§7.17)
-  - [ ] `workspace_root` defaults to `/srv/factory`; in tests override to a temp dir; expose helper `config.runs_dir(run_id)`, `config.worktrees_dir(run_id)`, `config.bundles_dir(run_id, story_id)`, `config.rpi_dir(run_id, story_id, task_id)`, `config.jira_dir(run_id)`, `config.holdout_dir()`, `config.verifier_dir(run_id)` returning `Path` objects under `workspace_root`
+  - [ ] `runtime.orchestrator` accepts `host` (default) or `container`; any other value raises `ConfigError` (decision 0008)
+  - [ ] `workspace_root` defaults to `./.factory-workspace` (resolved against the config file's folder, built with `pathlib` so it works on Windows and Linux); in tests override to a temp dir; expose helper `config.runs_dir(run_id)`, `config.worktrees_dir(run_id)`, `config.bundles_dir(run_id, story_id)`, `config.rpi_dir(run_id, story_id, task_id)`, `config.jira_dir(run_id)`, `config.holdout_dir()`, `config.verifier_dir(run_id)` returning `Path` objects under `workspace_root`
   - [ ] Expose `config.model_for(role, replan=False)` returning the tier's model, effort, max_turns, and prices; `replan=True` for `implementer` returns `implementer_replan_tier`; validate every role in §7.6 maps to a defined tier
   - [ ] Load from a file path (default `factory.yaml`, override via `FACTORY_CONFIG` env var)
   - [ ] Validate all required env vars; collect all errors before raising
@@ -109,17 +110,18 @@ This plan covers all six epics for building the software factory. Each task is s
 ### E0-S4. Docker Compose
 
 #### E0-S4-T1. docker-compose.yml with PostgreSQL 17, Langfuse, and the LLM proxy
-- **Goal:** `docker compose up` starts PostgreSQL 17, Langfuse, and the LLM proxy; the factory can connect to all three.
+- **Goal:** `docker compose up` starts PostgreSQL 17, Langfuse, and the LLM proxy as containers on the owner's machine; a `host`-mode factory can connect to all three over `localhost` (decision 0008).
 - **Files:** `docker-compose.yml`, `containers/builder/Dockerfile`, `containers/verifier/Dockerfile` (stubs)
-- **Done when:** `docker compose up -d postgres langfuse llm-proxy` starts all three; `docker compose ps` shows them healthy; `psql $DATABASE_URL -c "SELECT 1"` succeeds; the proxy's health endpoint answers; only the `llm-proxy` service has `ANTHROPIC_API_KEY` in its environment.
+- **Done when:** `docker compose up -d postgres langfuse llm-proxy` starts all three; `docker compose ps` shows them healthy and every published port bound to `127.0.0.1` only; from the host, `psql $DATABASE_URL -c "SELECT 1"` succeeds and the proxy's health endpoint answers at `http://localhost:4000`; only the `llm-proxy` service has `ANTHROPIC_API_KEY` in its environment; `docker compose up` without the `container` profile does not start the `factory` service.
 - **Depends on:** E0-S1-T1
-- **Brief sections:** 4, 5, 7.17
+- **Brief sections:** 4, 5, 6, 7.17
 - **Subtasks:**
   - [ ] Define `postgres` service using `postgres:17` image with named volume `pgdata`
   - [ ] Define `langfuse` service with correct env vars (read from `.env`)
   - [ ] Pin a LiteLLM Proxy image version (approved 2026-11-12, decision 0007); confirm its config, health, admin-key, and per-key spend-limit APIs from its docs for that version; record in `docs/decisions/NNNN-litellm-proxy-api.md` (next free number)
   - [ ] Define `llm-proxy` service: pinned image, model allow-list from `models.tiers`, `ANTHROPIC_API_KEY` passed to this service only; attach it to an internal `builder-net` network for builder and verifier containers
-  - [ ] Define `factory` service (orchestrator) pointing at all three; it gets `LLM_PROXY_URL` and `LLM_PROXY_ADMIN_KEY`, never `ANTHROPIC_API_KEY`
+  - [ ] Publish PostgreSQL, Langfuse, and `llm-proxy` ports on `127.0.0.1` only (e.g. `127.0.0.1:4000:4000`), so a `host`-mode orchestrator reaches them on `localhost` and nothing is reachable from the network
+  - [ ] Define `factory` service (orchestrator, `container` mode) under the Compose profile `container`, pointing at all three by service name; it gets `LLM_PROXY_URL=http://llm-proxy:4000` and `LLM_PROXY_ADMIN_KEY`, never `ANTHROPIC_API_KEY`
   - [ ] Add stub builder and verifier Dockerfiles with `FROM scratch` placeholders
   - [ ] Test `docker compose up -d` and `docker compose ps`
 
@@ -404,6 +406,8 @@ This plan covers all six epics for building the software factory. Each task is s
   - [ ] Implement `create_worktree(run_id, story_id, config)`: `git worktree add <workspace_root>/worktrees/<run-id>/<story-id>/ story/<story-id>-<slug>` from the app clone (§7.13)
   - [ ] Implement `run_task_tests(task, config) -> TestRunResult`: run the pack's test command filtered to the task's `testIds`, plus lint, typecheck, and build, inside the builder container with the §7.13 mounts
   - [ ] Save the full log; return results and a failure summary for the next bundle; fingerprint failures with the §7.10 normalizer interface (stubbed until E2-S1-T1)
+  - [ ] Pass builder mounts as host paths from `pathlib` so they work from a `host`-mode orchestrator on Windows (Docker Desktop) and Linux
+  - [ ] Confirm from the Docker Desktop and Docker Engine docs how a `container`-mode orchestrator reaches the Docker engine and maps `workspace_root` to host paths for builder mounts; record it in `docs/decisions/NNNN-container-mode-mounts.md` (next free number), or record that `container` mode stays unsupported in the MVP (decision 0008); builder containers never get the Docker socket (§9)
   - [ ] Unit tests with mocked container calls: correct mounts, filtered test selection, log path, repeat-safe setup
 
 #### E1-S6-T2. RPI chain for one task with the critique gate
@@ -1060,7 +1064,7 @@ This plan covers all six epics for building the software factory. Each task is s
 - **Subtasks:**
   - [ ] Audit all `docs/decisions/` for stubs; fill in confirmed decisions
   - [ ] Update `CLAUDE.md`: commands section, conventions, layout, lessons learned
-  - [ ] Write `README.md`: prerequisites, docker compose setup, first run, fault-suite usage
+  - [ ] Write `README.md`: local-first setup on the owner's machine (decision 0008): prerequisites (Docker Desktop, uv, Python 3.12), `docker compose up` for PostgreSQL, Langfuse, and the LLM proxy, running the factory in `host` mode and (if supported) in `container` mode, first run, fault-suite usage
   - [ ] Final check: `uv run ruff check src/` and `uv run mypy src/` pass; all tests pass
 
 ---
