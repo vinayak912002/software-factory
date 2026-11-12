@@ -531,12 +531,12 @@ This plan covers all six epics for building the software factory. Each task is s
 #### E2-S2-T1. Story timer and budget tracker
 - **Goal:** Per-story elapsed time and total run cost are tracked; limits from `factory.yaml` are enforced.
 - **Files:** `src/factory/checks/limits.py`, `tests/unit/test_limits.py`
-- **Done when:** `uv run pytest tests/unit/test_limits.py` passes; a story exceeding `story_minutes` triggers `STUCK-LIMIT`; total cost exceeding `budget_usd * budget_stop_ratio` stops new work; a task reaching `task_budget_usd` triggers `STUCK-LIMIT` for that task only; a session reaching its tier's `max_turns` ends as `stopped`.
+- **Done when:** `uv run pytest tests/unit/test_limits.py` passes; a story exceeding `story_minutes` triggers `STUCK-LIMIT`; total cost exceeding `budget_usd * budget_stop_ratio` stops new work; a task reaching `task_budget_usd` triggers `STUCK-LIMIT` for that task only; a session reaching its tier's `max_turns` ends as `stopped`; a task running past `task_target_minutes` is not stopped and gets exactly one warning event (decision 0012).
 - **Depends on:** E2-S1-T2, E0-S2-T1
 - **Brief sections:** 6, 7.10, 7.16
 - **Subtasks:**
   - [ ] Before this task ends, get the owner's values for `task_budget_usd` and each tier's `max_turns` (open question Q6), proposing them from measured smoke-run costs; record in a decision record
-  - [ ] Implement `StoryTimer`: records start time per story, checks elapsed vs `story_minutes`
+  - [ ] Implement `StoryTimer`: records start time per story, checks elapsed vs `story_minutes`; also records each task's elapsed time and writes one warning event when it passes `task_target_minutes`, never a stop (decision 0012)
   - [ ] Implement `BudgetTracker`: sums cost from `costs` table, blocks new stories at 90% threshold; tracks cost per task against `task_budget_usd`; records role, tier, and model with each cost row
   - [ ] Wire both into the `run_task` node as pre-checks
   - [ ] Unit tests: timer fires at exactly the limit, budget fires at 90%, no false positives
@@ -1086,7 +1086,7 @@ The following items are unclear or not fully specified in `docs/factory-brief.md
 | Q1 | Does time spent waiting for a human (escalation polling, go/no-go) count toward `run_hours`? | E2 (limits) |
 | Q2 | What should `reminder_hours` default to for escalation reminders? | E2 (escalation) |
 | Q3 | ~~Is the nested pack path intended?~~ **Answered 2026-11-12:** yes — `pack_path` points at `examples/leaveflow-input-pack/leaveflow-input-pack/` (docs/decisions/0006). | — |
-| Q4 | `task_target_minutes: 45` — is this a hard limit that triggers `STUCK-LIMIT`, or just a planning guideline? | E0 (config) |
+| Q4 | ~~`task_target_minutes: 45` — is this a hard limit that triggers `STUCK-LIMIT`, or just a planning guideline?~~ **Answered 2026-11-12:** a guideline only; an over-target task gets a warning event and is never stopped (docs/decisions/0012). | — |
 | Q5 | ~~Claude Agent SDK details?~~ **Superseded 2026-11-12:** all agents use the OpenHands Software Agent SDK (docs/decisions/0003); its API is confirmed in E1-S2-T2. | — |
 | Q6 | What are `task_budget_usd` and each tier's `max_turns`? Propose from measured smoke-run costs. | End of E2 (E2-S2-T1) |
 | Q7 | How does the factory connect to a live Jira site (HTTP transport, credentials, real custom field names)? **Partly answered 2026-11-12:** the input is already one-to-one with Jira Cloud REST v3, and hierarchy and custom fields are set (docs/decisions/0010); only the transport and credentials remain. Out of MVP scope. | Before any live Jira work |

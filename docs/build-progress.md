@@ -13,6 +13,17 @@ Next task: E0-S1-T1
 
 ---
 
+## 2026-11-12 · Q4 answered: `task_target_minutes` is a guideline · Plan change
+
+- Commit: the commit titled "Plan change: task_target_minutes is a guideline (Q4, decision 0012)"
+- Files changed: docs/decisions/0012-task-target-minutes-guideline.md (new), docs/factory-brief.md (§6 comment, §7.10 note), docs/build-plan.md (E2-S2-T1, Q4), docs/build-progress.md
+- Decision: docs/decisions/0012-task-target-minutes-guideline.md. A task running past `task_target_minutes` is never stopped. It gets one warning event, because the story limit, the stall watchdog, and `task_budget_usd` already catch a stuck task. The owner chose this.
+- Checks: n/a. Plan-only change, no code written.
+- Open questions still open: Q1, Q2 (before E2), Q6 (before E2 ends), Q7 (live Jira, out of MVP scope).
+- Notes for the next task (E0-S1-T1): **read the entry below, "Handoff check before E0-S1-T1", for this task's notes.** Ignore its last line about Q4, which this entry answers. `factory.yaml.example` copies `task_target_minutes: 45` with the new §6 comment. In step 2 of §13.3, `HEAD` should be this entry's commit.
+
+---
+
 ## 2026-11-12 · Handoff check before E0-S1-T1 · Plan change
 
 - Commit: the commit titled "Planning: handoff check before E0-S1-T1". It changes only this log, so it should be `HEAD` at the start of the next session. Before it, `HEAD` was 974e7bb and the working tree was clean.

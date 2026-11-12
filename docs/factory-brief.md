@@ -169,7 +169,7 @@ limits:
   attempts_per_check: 3
   stories_in_progress: 3
   story_minutes: 120
-  task_target_minutes: 45
+  task_target_minutes: 45          # sizing guideline, never a stop; an over-target task gets a warning event (decision 0012)
   run_hours: 24
   budget_usd: 150
   budget_stop_ratio: 0.9
@@ -378,6 +378,8 @@ Stop codes come from the pack. Detection is always in code.
 | Story over its time limit, or session timeout | Timer | `STUCK-LIMIT` |
 | No events for `stall_minutes` | Watchdog, after one restart from checkpoint | `STUCK-LIMIT` |
 | Budget reaches 90% | Cost tracker, which starts no new work | `STUCK-LIMIT` |
+
+A task running past `task_target_minutes` is not a stop. The factory writes a warning event and the task continues, because the story limit, the stall watchdog, and `task_budget_usd` already catch a stuck task (decision 0012).
 
 Fingerprints: normalize the error by removing paths, line numbers, timestamps, hex IDs, and numbers, then hash it. Count matches per task and per check.
 
