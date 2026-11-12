@@ -15,7 +15,7 @@ Next task: E0-S1-T1
 
 ## 2026-11-12 · LeaveFlow Jira plan generated early (E0-S7-T3 input) · Plan change
 
-- Commit: _(pending)_
+- Commit: d69db09
 - Files changed: docs/decisions/0009-leaveflow-jira-plan.md (new), docs/build-plan.md (open questions Q10 to Q12), docs/build-progress.md. Generated `examples/leaveflow-jira.json`, which is local input and ignored by git.
 - Why out of order: the owner asked for a mock Jira input for factory development and testing. The task order is unchanged, and E0-S7-T3 is **not** marked done.
 - Result: 7 epics, 24 stories, 48 tasks, 152 sub-tasks; 49 of 49 ACs, each in exactly one story; 41 of 41 BRs cited; risk 18 high, 11 medium, 19 low; SHA-256 `9f033b99…7494` (full hash in decision 0009). Read from `build-input/` only; `holdout/` not opened.
