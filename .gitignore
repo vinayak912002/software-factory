@@ -1,2 +1,3 @@
 # Local inputs (decision 0006) — not committed
 examples/
+__pycache__/
