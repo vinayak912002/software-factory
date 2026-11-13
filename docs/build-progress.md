@@ -13,6 +13,21 @@ Next task: E0-S1-T1
 
 ---
 
+## 2026-11-13 · Remove all LeaveFlow references from factory design · Plan change
+
+- Commit: bcf2c01
+- Files changed: docs/factory-brief.md, docs/build-plan.md, docs/build-progress.md, docs/decisions/0006, 0010, 0011, 0013 (modified), docs/decisions/0009 (deleted), CLAUDE.md, tools/jira_mock/ (README, check_recording.py, plan_rules.py modified; leaveflow_plan.py, generate_recording.py deleted)
+- Decision: no new decision record — this is a cleanup, not a design choice.
+- Changes:
+  - `factory-brief.md`: every LeaveFlow-specific path, count, and name replaced with generic placeholders. Config template uses `<pack-name>` and `<KEY>`. JSON example uses `PROJ-*` keys.
+  - `build-plan.md`: coverage table, E0-S5-T2, E0-S6-T1/T3, E0-S7-T3, E1-S6-T3, E4-S4-T1, E5-S1-T1/T2, and open questions Q3/Q10/Q11/Q12 all generalised. E0-S6-T3 test file renamed `test_spec_index_pack.py`.
+  - Decision records: 0006 and 0010 genericised; 0009 deleted; 0011 and 0013 stripped of LeaveFlow specifics.
+  - `tools/jira_mock/`: `leaveflow_plan.py` and `generate_recording.py` deleted. `ALLOWED_ROOT` in `plan_rules.py` emptied (each pack sets its own). `check_recording.py` derives project key/name from the recording itself. `README.md` rewritten.
+- Checks: `grep -ri leaveflow docs/factory-brief.md docs/build-plan.md docs/decisions/ tools/ CLAUDE.md` → no matches.
+- Notes for the next task (E0-S1-T1): unchanged.
+
+---
+
 ## 2026-11-13 · Relax pack format for migration projects · Plan change
 
 - Commit: (this entry)
