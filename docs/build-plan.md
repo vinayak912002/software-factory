@@ -88,10 +88,10 @@ This plan covers all six epics for building the software factory. Each task is s
 - **Depends on:** E0-S1-T1
 - **Brief sections:** 7.2
 - **Subtasks:**
-  - [ ] Define `Base` with `MetaData` naming conventions
-  - [ ] Define `Run`, `Story`, `Task`, `Attempt`, `Event`, `SessionRecord`, `Escalation`, `Decision`, `Cost`, `PlanReview` models; `Story` and `Task` carry `jira_key`; `Task` carries `risk`; `PlanReview` holds task, round, reviewer (`critic` or `owner`), verdict (`pass`/`revise`/`block`), findings, and stop code
-  - [ ] Use UUID primary keys, `timestamptz` via `DateTime(timezone=True)`, enums as `sqlalchemy.Enum`
-  - [ ] Add `__repr__` for debugging; verify mypy --strict passes
+  - [x] Define `Base` with `MetaData` naming conventions
+  - [x] Define `Run`, `Story`, `Task`, `Attempt`, `Event`, `SessionRecord`, `Escalation`, `Decision`, `Cost`, `PlanReview` models; `Story` and `Task` carry `jira_key`; `Task` carries `risk`; `PlanReview` holds task, round, reviewer (`critic` or `owner`), verdict (`pass`/`revise`/`block`), findings, and stop code
+  - [x] Use UUID primary keys, `timestamptz` via `DateTime(timezone=True)`, enums as `sqlalchemy.Enum`
+  - [x] Add `__repr__` for debugging; verify mypy --strict passes
 
 #### E0-S3-T2. Alembic setup and initial migration
 - **Goal:** Alembic is configured and an `init` migration creates all ten tables from `models.py`.
