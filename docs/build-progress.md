@@ -13,6 +13,22 @@ Next task: E0-S1-T1
 
 ---
 
+## 2026-11-13 · Relax pack format for migration projects · Plan change
+
+- Commit: (this entry)
+- Files changed: docs/factory-brief.md, docs/build-progress.md
+- Decision: no new decision record — this is a scope relaxation, not a new option that requires a choice.
+- Changes:
+  - §2 `build-input/`: replaced the hardcoded "17 documents, `00-manifest.md` to `16-backend-design.md`" with a content-based description. Required content types are now: BRs, ACs, test plan, release plan, and autonomy policy. The manifest declares the project type (`new_development`, `migration`, or other). Migration packs additionally declare a source codebase, equivalence criteria, and source-stack docs. LeaveFlow specifics (17 docs, 41 BRs, 49 ACs, 33 HS) are noted as examples, not requirements.
+  - §2 Rules: generalized `15-autonomy-policy.md` to "the autonomy policy document (declared in the manifest)".
+  - §6 config template: added optional `source_repo` comment for migration packs.
+  - §7.4 plan check: generalized "every file fits the app's code structure" to "every file is within a codebase root declared in the pack". Migration packs may declare both a source and a target codebase root; files in either are permitted.
+  - §11 smoke pack: removed "a small API" and "new development" assumption; the project type may be chosen for coverage.
+- Checks: n/a — plan-only change, no code written.
+- Notes for the next task (E0-S1-T1): unchanged. These edits do not affect any E0-S1-T1 subtasks.
+
+---
+
 ## 2026-11-12 · Task budget raised to $2 · Plan change
 
 - Commit: the commit titled "Plan change: raise task_budget_usd to 2.00 (decision 0013)"
