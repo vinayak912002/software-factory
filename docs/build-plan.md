@@ -68,14 +68,14 @@ This plan covers all six epics for building the software factory. Each task is s
 - **Depends on:** E0-S1-T1
 - **Brief sections:** 6, 7.13, 7.14, 7.16
 - **Subtasks:**
-  - [ ] Define `FactoryConfig` Pydantic model matching `factory.yaml` schema, including `app_repo`, `app_default_branch`, `workspace_root` (§7.13), `jira` (§7.14), `models` and `critique` (§7.16), `plan_checks` (§7.4, decision 0011), and `llm_proxy` (§7.17)
-  - [ ] `runtime.orchestrator` accepts `host` (default) or `container`; any other value raises `ConfigError` (decision 0008)
-  - [ ] `workspace_root` defaults to `./.factory-workspace` (resolved against the config file's folder, built with `pathlib` so it works on Windows and Linux); in tests override to a temp dir; expose helper `config.runs_dir(run_id)`, `config.worktrees_dir(run_id)`, `config.bundles_dir(run_id, story_id)`, `config.rpi_dir(run_id, story_id, task_id)`, `config.jira_dir(run_id)`, `config.holdout_dir()`, `config.verifier_dir(run_id)` returning `Path` objects under `workspace_root`
-  - [ ] Expose `config.model_for(role, replan=False)` returning the tier's model, effort, max_turns, and prices; `replan=True` for `implementer` returns `implementer_replan_tier`; validate every role in §7.6 maps to a defined tier
-  - [ ] Load from a file path (default `factory.yaml`, override via `FACTORY_CONFIG` env var)
-  - [ ] Validate all required env vars; collect all errors before raising
-  - [ ] Expose `get_config()` as a cached singleton
-  - [ ] Write unit tests: valid config, missing required env var, bad yaml, fractional reminder_hours, zero or negative reminder_hours rejected, workspace path helpers return correct subpaths
+  - [x] Define `FactoryConfig` Pydantic model matching `factory.yaml` schema, including `app_repo`, `app_default_branch`, `workspace_root` (§7.13), `jira` (§7.14), `models` and `critique` (§7.16), `plan_checks` (§7.4, decision 0011), and `llm_proxy` (§7.17)
+  - [x] `runtime.orchestrator` accepts `host` (default) or `container`; any other value raises `ConfigError` (decision 0008)
+  - [x] `workspace_root` defaults to `./.factory-workspace` (resolved against the config file's folder, built with `pathlib` so it works on Windows and Linux); in tests override to a temp dir; expose helper `config.runs_dir(run_id)`, `config.worktrees_dir(run_id)`, `config.bundles_dir(run_id, story_id)`, `config.rpi_dir(run_id, story_id, task_id)`, `config.jira_dir(run_id)`, `config.holdout_dir()`, `config.verifier_dir(run_id)` returning `Path` objects under `workspace_root`
+  - [x] Expose `config.model_for(role, replan=False)` returning the tier's model, effort, max_turns, and prices; `replan=True` for `implementer` returns `implementer_replan_tier`; validate every role in §7.6 maps to a defined tier
+  - [x] Load from a file path (default `factory.yaml`, override via `FACTORY_CONFIG` env var)
+  - [x] Validate all required env vars; collect all errors before raising
+  - [x] Expose `get_config()` as a cached singleton
+  - [x] Write unit tests: valid config, missing required env var, bad yaml, fractional reminder_hours, zero or negative reminder_hours rejected, workspace path helpers return correct subpaths
 
 ---
 

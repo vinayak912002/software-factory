@@ -1,0 +1,319 @@
+"""Factory configuration: ``factory.yaml`` plus environment variables (brief §6).
+
+Load with :func:`load_config` (explicit path) or :func:`get_config` (cached; path from the
+``FACTORY_CONFIG`` env var, default ``factory.yaml``). Every problem in the file and the
+environment is collected and raised together as one :class:`ConfigError`.
+
+The factory never reads ``ANTHROPIC_API_KEY``: only the LLM proxy holds it (§7.17).
+"""
+
+from __future__ import annotations
+
+import functools
+import os
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any, Literal
+
+import yaml
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError, model_validator
+
+CONFIG_ENV_VAR = "FACTORY_CONFIG"
+DEFAULT_CONFIG_PATH = Path("factory.yaml")
+
+#: Every session role in brief §7.6, by its key in ``models.roles``.
+ROLES: frozenset[str] = frozenset(
+    {
+        "test_writer",
+        "test_reviewer",
+        "researcher",
+        "planner",
+        "critic",
+        "implementer",
+        "code_reviewer",
+        "fix",
+        "diagnosis",
+        "retro",
+        "holdout_test_writer",
+    }
+)
+
+#: Environment variables the orchestrator always needs.
+REQUIRED_ENV_VARS: tuple[str, ...] = ("LLM_PROXY_URL", "LLM_PROXY_ADMIN_KEY", "DATABASE_URL")
+#: Needed only when ``github.dry_run`` is false.
+GITHUB_ENV_VAR = "GITHUB_TOKEN"
+#: Read when set; the factory runs without them.
+OPTIONAL_ENV_VARS: tuple[str, ...] = (
+    "LANGFUSE_HOST",
+    "LANGFUSE_PUBLIC_KEY",
+    "LANGFUSE_SECRET_KEY",
+    "SENTRY_DSN",
+    "NOTIFY_WEBHOOK_URL",
+)
+
+
+class ConfigError(Exception):
+    """The configuration file or environment is invalid. The message lists every problem."""
+
+    def __init__(self, problems: list[str]) -> None:
+        self.problems = problems
+        super().__init__("Invalid factory configuration:\n" + "\n".join(f"- {p}" for p in problems))
+
+
+class _Section(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class RuntimeConfig(_Section):
+    orchestrator: Literal["host", "container"] = "host"
+
+
+class JiraCustomFields(_Section):
+    layer: str = Field(min_length=1)
+    risk: str = Field(min_length=1)
+    files: str = Field(min_length=1)
+    ac_ids: str = Field(min_length=1)
+    br_ids: str = Field(min_length=1)
+    test_ids: str = Field(min_length=1)
+
+
+class JiraConfig(_Section):
+    mode: Literal["file"]
+    recording_dir: Path
+    project_key: str = Field(min_length=1)
+    custom_fields: JiraCustomFields
+
+
+class LimitsConfig(_Section):
+    attempts_per_check: int = Field(gt=0)
+    stories_in_progress: int = Field(gt=0)
+    story_minutes: int = Field(gt=0)
+    task_target_minutes: int = Field(gt=0)
+    run_hours: float = Field(gt=0)
+    budget_usd: float = Field(gt=0)
+    budget_stop_ratio: float = Field(gt=0, le=1)
+    task_budget_usd: float = Field(gt=0)
+    stall_minutes: int = Field(gt=0)
+
+
+class Prices(_Section):
+    """USD per million tokens."""
+
+    input: float = Field(ge=0)
+    output: float = Field(ge=0)
+
+
+class ModelTier(_Section):
+    model: str = Field(min_length=1)
+    effort: str = Field(min_length=1)
+    max_turns: int = Field(gt=0)
+    price_per_mtok: Prices
+
+
+class ModelsConfig(_Section):
+    tiers: dict[str, ModelTier] = Field(min_length=1)
+    roles: dict[str, str]
+    implementer_replan_tier: str
+
+    @model_validator(mode="after")
+    def _check_roles(self) -> ModelsConfig:
+        problems: list[str] = []
+        missing = sorted(ROLES - self.roles.keys())
+        unknown = sorted(self.roles.keys() - ROLES)
+        if missing:
+            problems.append(f"roles missing: {', '.join(missing)}")
+        if unknown:
+            problems.append(f"unknown roles: {', '.join(unknown)}")
+        for role, tier in sorted(self.roles.items()):
+            if tier not in self.tiers:
+                problems.append(f"role {role!r} maps to unknown tier {tier!r}")
+        if self.implementer_replan_tier not in self.tiers:
+            problems.append(
+                f"implementer_replan_tier {self.implementer_replan_tier!r} is not a tier"
+            )
+        if problems:
+            raise ValueError("; ".join(problems))
+        return self
+
+
+class PlanChecksConfig(_Section):
+    allowed_root_files: list[str] = Field(default_factory=list)
+
+
+class CritiqueConfig(_Section):
+    high_risk_paths: list[str] = Field(default_factory=list)
+
+
+class LlmProxyConfig(_Section):
+    url_for_containers: str = Field(min_length=1)
+    session_key_ttl_minutes: int = Field(gt=0)
+
+
+class EscalationConfig(_Section):
+    owner: str = Field(min_length=1)
+    release_approver: str = Field(min_length=1)
+    poll_seconds: int = Field(gt=0)
+    reminder_hours: float = Field(gt=0)  # fractions allowed (decision 0013)
+
+
+class GithubConfig(_Section):
+    dry_run: bool
+
+
+class EnvConfig(_Section):
+    """Values from environment variables. Secrets are ``SecretStr`` so they never print."""
+
+    llm_proxy_url: str
+    llm_proxy_admin_key: SecretStr
+    database_url: SecretStr
+    github_token: SecretStr | None = None
+    langfuse_host: str | None = None
+    langfuse_public_key: str | None = None
+    langfuse_secret_key: SecretStr | None = None
+    sentry_dsn: SecretStr | None = None
+    notify_webhook_url: SecretStr | None = None
+
+
+class FactoryConfig(_Section):
+    pack_path: Path
+    app_repo: str = Field(min_length=1)
+    source_repo: str | None = None
+    app_default_branch: str = Field(min_length=1)
+    workspace_root: Path = Path(".factory-workspace")
+    runtime: RuntimeConfig = Field(default_factory=RuntimeConfig)
+    jira: JiraConfig
+    limits: LimitsConfig
+    models: ModelsConfig
+    plan_checks: PlanChecksConfig = Field(default_factory=PlanChecksConfig)
+    critique: CritiqueConfig = Field(default_factory=CritiqueConfig)
+    llm_proxy: LlmProxyConfig
+    escalation: EscalationConfig
+    github: GithubConfig
+    env: EnvConfig
+
+    # --- models (§7.16) -------------------------------------------------------------
+
+    def model_for(self, role: str, replan: bool = False) -> ModelTier:
+        """The tier a role runs on. ``replan=True`` moves ``implementer`` to the re-plan tier."""
+        if role not in self.models.roles:
+            raise ConfigError([f"unknown role {role!r}"])
+        if replan and role == "implementer":
+            return self.models.tiers[self.models.implementer_replan_tier]
+        return self.models.tiers[self.models.roles[role]]
+
+    # --- workspace paths (§7.13) ----------------------------------------------------
+
+    def runs_dir(self, run_id: str) -> Path:
+        return self.workspace_root / "runs" / _segment(run_id)
+
+    def worktrees_dir(self, run_id: str) -> Path:
+        return self.workspace_root / "worktrees" / _segment(run_id)
+
+    def bundles_dir(self, run_id: str, story_id: str) -> Path:
+        return self.runs_dir(run_id) / "bundles" / _segment(story_id)
+
+    def rpi_dir(self, run_id: str, story_id: str, task_id: str) -> Path:
+        return self.runs_dir(run_id) / "rpi" / _segment(story_id) / _segment(task_id)
+
+    def jira_dir(self, run_id: str) -> Path:
+        return self.runs_dir(run_id) / "jira"
+
+    def holdout_dir(self) -> Path:
+        return self.workspace_root / "holdout"
+
+    def verifier_dir(self, run_id: str) -> Path:
+        return self.workspace_root / "verifier" / _segment(run_id)
+
+
+def _segment(value: str) -> str:
+    """Reject IDs that could escape their folder when used as a path segment."""
+    if not value or value in {".", ".."} or "/" in value or "\\" in value or "\0" in value:
+        raise ValueError(f"not a safe path segment: {value!r}")
+    return value
+
+
+def _read_env(environ: Mapping[str, str], github_dry_run: bool) -> tuple[dict[str, str], list[str]]:
+    problems: list[str] = []
+    values: dict[str, str] = {}
+    required = list(REQUIRED_ENV_VARS)
+    if not github_dry_run:
+        required.append(GITHUB_ENV_VAR)
+    for name in required:
+        value = environ.get(name, "").strip()
+        if value:
+            values[name.lower()] = value
+        else:
+            problems.append(f"environment variable {name} is not set")
+    optional = [*OPTIONAL_ENV_VARS] + ([GITHUB_ENV_VAR] if github_dry_run else [])
+    for name in optional:
+        value = environ.get(name, "").strip()
+        if value:
+            values[name.lower()] = value
+    return values, problems
+
+
+def _format_validation_error(error: ValidationError) -> list[str]:
+    problems = []
+    for item in error.errors():
+        location = ".".join(str(part) for part in item["loc"]) or "<root>"
+        problems.append(f"{location}: {item['msg']}")
+    return problems
+
+
+def _resolve(base: Path, path: Path) -> Path:
+    return path if path.is_absolute() else (base / path).resolve()
+
+
+def load_config(path: Path | str, environ: Mapping[str, str] | None = None) -> FactoryConfig:
+    """Load and validate ``factory.yaml`` at ``path`` with the given environment.
+
+    Relative paths in the file (``workspace_root``, ``pack_path``, ``jira.recording_dir``)
+    are resolved against the config file's folder.
+    """
+    environ = os.environ if environ is None else environ
+    path = Path(path)
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise ConfigError([f"cannot read config file {path}: {exc}"]) from exc
+    try:
+        data: Any = yaml.safe_load(text)
+    except yaml.YAMLError as exc:
+        raise ConfigError([f"{path} is not valid YAML: {exc}"]) from exc
+    if not isinstance(data, dict):
+        raise ConfigError([f"{path} must contain a YAML mapping at the top level"])
+
+    problems: list[str] = []
+    if "env" in data:
+        problems.append("env: secrets and env values belong in environment variables, not the file")
+    github = data.get("github")
+    dry_run = not (isinstance(github, dict) and github.get("dry_run") is False)
+    env_values, env_problems = _read_env(environ, github_dry_run=dry_run)
+    problems.extend(env_problems)
+
+    try:
+        config = FactoryConfig.model_validate({**data, "env": env_values})
+    except ValidationError as exc:
+        # Env problems are already reported by name; skip pydantic's duplicate "env.*" errors.
+        problems.extend(p for p in _format_validation_error(exc) if not p.startswith("env."))
+        raise ConfigError(problems) from exc
+    if problems:
+        raise ConfigError(problems)
+
+    base = path.resolve().parent
+    jira = config.jira.model_copy(
+        update={"recording_dir": _resolve(base, config.jira.recording_dir)}
+    )
+    return config.model_copy(
+        update={
+            "workspace_root": _resolve(base, config.workspace_root),
+            "pack_path": _resolve(base, config.pack_path),
+            "jira": jira,
+        }
+    )
+
+
+@functools.cache
+def get_config() -> FactoryConfig:
+    """The process-wide config, loaded once. Tests call ``get_config.cache_clear()``."""
+    return load_config(Path(os.environ.get(CONFIG_ENV_VAR, str(DEFAULT_CONFIG_PATH))))
