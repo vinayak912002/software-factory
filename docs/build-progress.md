@@ -21,6 +21,7 @@ Next task: E0-S4-T1
 - Checks: n/a. Plan-only change, no code written.
 - Notes for the next task (E0-S4-T1):
   - First subtask needs the owner: create role/database `langfuse` on the Windows service, then set up `pg_hba.conf` and the Windows Firewall rule for 5432 (decision 0015). Ask before editing any system config yourself.
+  - **Already done by the owner (verified 2026-11-13):** role `langfuse` / password `langfuse` and database `langfuse` (owner `langfuse`) exist; `psql -U langfuse -d langfuse` connects. Still to do: `pg_hba.conf` and the firewall rule.
   - Pin the Langfuse version first; v3 also needs ClickHouse, Redis, and a blob store. These stay in Compose with no published ports.
   - Containers reach PostgreSQL at `host.docker.internal:5432`. Find the source address Docker Desktop containers actually use, so `pg_hba.conf` can name that subnet.
   - Test whether a `builder-net` container can open `host.docker.internal:5432`. If it can and there is no clean block, raise it as an open question rather than guessing.
