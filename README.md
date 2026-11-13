@@ -7,7 +7,8 @@ The design lives in [`docs/factory-brief.md`](docs/factory-brief.md); the build 
 ## Requirements
 
 - Python 3.12 and [uv](https://docs.astral.sh/uv/)
-- Docker Desktop (for PostgreSQL, Langfuse, the LLM proxy, and builder containers)
+- PostgreSQL 17 as a local service, with a `factory` and a `langfuse` database (decision 0015)
+- Docker Desktop (for Langfuse, the LLM proxy, and builder containers)
 
 ## Setup
 

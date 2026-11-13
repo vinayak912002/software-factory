@@ -13,6 +13,20 @@ Next task: E0-S4-T1
 
 ---
 
+## 2026-11-13 · PostgreSQL stays a Windows service, out of Docker Compose · Plan change
+
+- Commit: the commit titled "Plan change: PostgreSQL as Windows service (decision 0015)"
+- Files changed: docs/decisions/0015-postgres-windows-service.md (new), docs/decisions/0008-local-first-deployment.md (pointer), docs/build-plan.md (E0-S4-T1 rewritten, E5 README subtask), docs/factory-brief.md (§4, §6 addresses, §12 E0 row), .env.example, README.md, docs/build-progress.md
+- Decision: in answer to the E0-S3-T2 note on the port 5432 clash, the owner chose to use only the Windows service `postgresql-x64-17`, with no PostgreSQL in Docker Compose. Asked where Langfuse's database goes, the owner chose the same Windows service, with its own `langfuse` role and database (decision 0015).
+- Checks: n/a. Plan-only change, no code written.
+- Notes for the next task (E0-S4-T1):
+  - First subtask needs the owner: create role/database `langfuse` on the Windows service, then set up `pg_hba.conf` and the Windows Firewall rule for 5432 (decision 0015). Ask before editing any system config yourself.
+  - Pin the Langfuse version first; v3 also needs ClickHouse, Redis, and a blob store. These stay in Compose with no published ports.
+  - Containers reach PostgreSQL at `host.docker.internal:5432`. Find the source address Docker Desktop containers actually use, so `pg_hba.conf` can name that subnet.
+  - Test whether a `builder-net` container can open `host.docker.internal:5432`. If it can and there is no clean block, raise it as an open question rather than guessing.
+
+---
+
 ## 2026-11-13 · E0-S3-T2 · Alembic setup and initial migration · Done
 
 - Commit: 64c38c4

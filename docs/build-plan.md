@@ -110,21 +110,22 @@ This plan covers all six epics for building the software factory. Each task is s
 
 ### E0-S4. Docker Compose
 
-#### E0-S4-T1. docker-compose.yml with PostgreSQL 17, Langfuse, and the LLM proxy
-- **Goal:** `docker compose up` starts PostgreSQL 17, Langfuse, and the LLM proxy as containers on the owner's machine; a `host`-mode factory can connect to all three over `localhost` (decision 0008).
+#### E0-S4-T1. docker-compose.yml with Langfuse and the LLM proxy
+- **Goal:** `docker compose up` starts Langfuse and the LLM proxy as containers on the owner's machine. PostgreSQL is not in Compose: the factory and Langfuse use the owner's Windows service `postgresql-x64-17` (decision 0015). A `host`-mode factory reaches PostgreSQL, Langfuse, and the proxy over `localhost` (decision 0008).
 - **Files:** `docker-compose.yml`, `containers/builder/Dockerfile`, `containers/verifier/Dockerfile` (stubs)
-- **Done when:** `docker compose up -d postgres langfuse llm-proxy` starts all three; `docker compose ps` shows them healthy and every published port bound to `127.0.0.1` only; from the host, `psql $DATABASE_URL -c "SELECT 1"` succeeds and the proxy's health endpoint answers at `http://localhost:4000`; only the `llm-proxy` service has `ANTHROPIC_API_KEY` in its environment; `docker compose up` without the `container` profile does not start the `factory` service.
+- **Done when:** `docker compose up -d langfuse llm-proxy` starts both (plus any Langfuse stores they need); `docker-compose.yml` has no PostgreSQL service; `docker compose ps` shows them healthy and every published port bound to `127.0.0.1` only; Langfuse is connected to the `langfuse` database on the Windows service (its UI answers at `http://localhost:3000`); from the host, `psql $DATABASE_URL -c "SELECT 1"` succeeds against the Windows service and the proxy's health endpoint answers at `http://localhost:4000`; a container on `builder-net` cannot connect to `host.docker.internal:5432`, or the result is raised as an open question (decision 0015); only the `llm-proxy` service has `ANTHROPIC_API_KEY` in its environment; `docker compose up` without the `container` profile does not start the `factory` service.
 - **Depends on:** E0-S1-T1
 - **Brief sections:** 4, 5, 6, 7.17
 - **Subtasks:**
-  - [ ] Define `postgres` service using `postgres:17` image with named volume `pgdata`
-  - [ ] Define `langfuse` service with correct env vars (read from `.env`)
+  - [ ] Ask the owner to create role and database `langfuse` on the Windows service; set `pg_hba.conf` (only `127.0.0.1/32`, `::1/128`, and the Docker Desktop subnet, `scram-sha-256`) and a Windows Firewall rule blocking inbound 5432 from elsewhere; find the source address Docker Desktop containers use and record it in the setup notes (decision 0015)
+  - [ ] Pin a Langfuse image version; confirm from its docs which stores it needs besides PostgreSQL (v3: ClickHouse, Redis, blob store) and add those as Compose services with no published ports
+  - [ ] Define `langfuse` service with correct env vars (read from `.env`); its `DATABASE_URL` points at `host.docker.internal:5432/langfuse`
   - [ ] Pin a LiteLLM Proxy image version (approved 2026-11-12, decision 0007); confirm its config, health, admin-key, and per-key spend-limit APIs from its docs for that version; record in `docs/decisions/NNNN-litellm-proxy-api.md` (next free number)
   - [ ] Define `llm-proxy` service: pinned image, model allow-list from `models.tiers`, `ANTHROPIC_API_KEY` passed to this service only; attach it to an internal `builder-net` network for builder and verifier containers
-  - [ ] Publish PostgreSQL, Langfuse, and `llm-proxy` ports on `127.0.0.1` only (e.g. `127.0.0.1:4000:4000`), so a `host`-mode orchestrator reaches them on `localhost` and nothing is reachable from the network
-  - [ ] Define `factory` service (orchestrator, `container` mode) under the Compose profile `container`, pointing at all three by service name; it gets `LLM_PROXY_URL=http://llm-proxy:4000` and `LLM_PROXY_ADMIN_KEY`, never `ANTHROPIC_API_KEY`
+  - [ ] Publish Langfuse and `llm-proxy` ports on `127.0.0.1` only (e.g. `127.0.0.1:4000:4000`), so a `host`-mode orchestrator reaches them on `localhost` and nothing is reachable from the network
+  - [ ] Define `factory` service (orchestrator, `container` mode) under the Compose profile `container`, pointing at Langfuse and the proxy by service name and at PostgreSQL by `host.docker.internal:5432` (decision 0015); it gets `LLM_PROXY_URL=http://llm-proxy:4000` and `LLM_PROXY_ADMIN_KEY`, never `ANTHROPIC_API_KEY`
   - [ ] Add stub builder and verifier Dockerfiles with `FROM scratch` placeholders
-  - [ ] Test `docker compose up -d` and `docker compose ps`
+  - [ ] Test `docker compose up -d` and `docker compose ps`; test that a `builder-net` container cannot reach `host.docker.internal:5432`
 
 ---
 
@@ -1073,7 +1074,7 @@ This plan covers all six epics for building the software factory. Each task is s
 - **Subtasks:**
   - [ ] Audit all `docs/decisions/` for stubs; fill in confirmed decisions
   - [ ] Update `CLAUDE.md`: commands section, conventions, layout, lessons learned
-  - [ ] Write `README.md`: local-first setup on the owner's machine (decision 0008): prerequisites (Docker Desktop, uv, Python 3.12), `docker compose up` for PostgreSQL, Langfuse, and the LLM proxy, running the factory in `host` mode and (if supported) in `container` mode, first run, fault-suite usage
+  - [ ] Write `README.md`: local-first setup on the owner's machine (decision 0008): prerequisites (Docker Desktop, uv, Python 3.12), PostgreSQL 17 as a local Windows service with the `factory` and `langfuse` databases, `pg_hba.conf`, and firewall rule (decision 0015), `docker compose up` for Langfuse and the LLM proxy, running the factory in `host` mode and (if supported) in `container` mode, first run, fault-suite usage
   - [ ] Final check: `uv run ruff check src/` and `uv run mypy src/` pass; all tests pass
 
 ---

@@ -4,6 +4,7 @@
 - Status: Accepted (owner)
 - Brief sections: 4, 6, 7.13, 7.17
 - Replaces: the §4 line "Run everything with Docker Compose on one Linux VM"
+- Changed by: decision 0015 (PostgreSQL is the owner's Windows service, not a Compose service; `container`-mode address `host.docker.internal:5432`)
 
 ## Context
 

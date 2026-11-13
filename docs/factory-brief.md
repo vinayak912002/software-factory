@@ -95,7 +95,7 @@ Builder containers also need Node.js 24 and the target app's toolchain, which th
 
 **Local development first** (decision 0008). The MVP runs on the owner's own machine (currently Windows 11 with Docker Desktop). A shared server or VM is a later option and out of MVP scope, so never assume a VM, a Linux host, or a fixed absolute path.
 
-- **Supporting services run in Docker on the owner's machine**, started with `docker compose`: PostgreSQL, Langfuse, and the LLM proxy. The proxy is always a container on that machine, and only it holds the provider key (section 7.17).
+- **Supporting services run in Docker on the owner's machine**, started with `docker compose`: Langfuse and the LLM proxy. PostgreSQL is the owner's local Windows service, not a container; the factory and Langfuse each have their own database on it (decision 0015). The proxy is always a container on that machine, and only it holds the provider key (section 7.17).
 - **The orchestrator runs in one of two modes**, set by `runtime.orchestrator` in `factory.yaml`: `host` (default) runs `uv run factory …` directly on the machine and reaches the services on `localhost`; `container` runs it as the `factory` Compose service (the `container` Compose profile) and reaches the services by service name.
 - **Builder and verifier containers** run on the same local Docker engine in both modes.
 - **Published ports bind to `127.0.0.1` only**, never to all interfaces.
@@ -214,7 +214,7 @@ Environment variables: `ANTHROPIC_API_KEY` or cloud model credentials (given onl
 
 Time spent waiting for the owner does not count toward `run_hours` or `story_minutes`. `reminder_hours`, `task_budget_usd`, and each tier's `max_turns` are set by decision 0013; compare them with the smoke-pack runs' measured costs and turns in E2, and tell me if they should change. The prices above are Anthropic's first-party rates as of 2026-10-06; check them before a real run.
 
-Service addresses depend on where the orchestrator runs: in `host` mode, `LLM_PROXY_URL` is `http://localhost:4000` and `DATABASE_URL` points at `localhost:5432`; in `container` mode they use the Compose service names (`http://llm-proxy:4000`, `postgres:5432`). Builder and verifier containers always use `llm_proxy.url_for_containers`.
+Service addresses depend on where the orchestrator runs: in `host` mode, `LLM_PROXY_URL` is `http://localhost:4000` and `DATABASE_URL` points at `localhost:5432`; in `container` mode the proxy is `http://llm-proxy:4000` and PostgreSQL is `host.docker.internal:5432` (decision 0015). Builder and verifier containers always use `llm_proxy.url_for_containers`.
 
 Only the LLM proxy holds `ANTHROPIC_API_KEY`. Every agent, wherever it runs, reaches the models through the proxy with a short-lived session key (section 7.17). The Jira file mode needs no credentials.
 
@@ -627,7 +627,7 @@ Because each task runs in its own session, a task must be completable using only
 
 | Epic | Build | Done when |
 |---|---|---|
-| E0 | Repo skeleton, `CLAUDE.md`, config, database schema and migrations, Docker Compose with PostgreSQL and Langfuse, `factory check` (readiness check ported from `validate_pack.py`), the spec index, and the Jira plan input (schema, plan checks, and a generated Jira recording) | `factory check` passes on the input pack with its Jira recording, and fails correctly on a broken pack and on a broken Jira recording, and unit tests pass |
+| E0 | Repo skeleton, `CLAUDE.md`, config, database schema and migrations, Docker Compose with Langfuse and the LLM proxy (PostgreSQL is a local Windows service, decision 0015), `factory check` (readiness check ported from `validate_pack.py`), the spec index, and the Jira plan input (schema, plan checks, and a generated Jira recording) | `factory check` passes on the input pack with its Jira recording, and fails correctly on a broken pack and on a broken Jira recording, and unit tests pass |
 | E1 | Graph skeleton with checkpointer, agent runner interface with fake and OpenHands runners, spec MCP server, context bundles, builder container with guards, test runner, one task end to end through the RPI chain, handoff records, and tracing | One smoke-pack task runs through research, plan, critique, implement, and the test runner in a container, its full trace appears in Langfuse, and a test killed mid-run resumes correctly |
 | E2 | Stop codes, fingerprints, limits, watchdog, diagnosis session, GitHub issues in dry-run and live modes (escalations and plan approvals), notifications, answer polling, resume, and Jira status tracking | Fake-agent tests cover every stop code and every critique verdict, the Jira status file reflects every task state change in a smoke run, and smoke-pack versions of FT-02, FT-03, FT-08, and FT-09 pass |
 | E3 | Jira plan import, test writer and reviewer, test locking, researcher, planner, critic, and implementation sessions with the retry ladder, code reviewer, fix rounds, traceability check, parallel stories, and merging | The smoke pack builds fully with no human input, and FT-04, FT-05, FT-06, and FT-10 pass |
