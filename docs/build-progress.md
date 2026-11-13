@@ -2,14 +2,36 @@
 
 | Epic | Status | Tasks done |
 |---|---|---|
-| E0 | Not started | 0 of 13 |
+| E0 | In progress | 1 of 13 |
 | E1 | Not started | 0 of 15 |
 | E2 | Not started | 0 of 11 |
 | E3 | Not started | 0 of 13 |
 | E4 | Not started | 0 of 10 |
 | E5 | Not started | 0 of 5 |
 
-Next task: E0-S1-T1
+Next task: E0-S2-T1
+
+---
+
+## 2026-11-13 · E0-S1-T1 · Initialize uv project and source layout · Done
+
+- Commit: ad99a0d
+- Files changed: pyproject.toml, uv.lock, src/factory/__init__.py, src/factory/py.typed, src/factory/{graph,agents,jira,rpi,spec,checks,escalation,records,db,observability,release}/__init__.py, .gitignore, .env.example, factory.yaml.example, README.md
+- Checks:
+  - `uv run python -c "import factory; print('ok')"` → `ok`
+  - `uv run ruff check src/` → `All checks passed!`
+  - `uv run mypy src/` (strict) → `Success: no issues found in 12 source files`
+  - `uv lock` → `Resolved 395 packages`
+- Pinned versions: openhands-sdk, openhands-tools, openhands-workspace **1.62.0** (latest 1.x on 2026-11-13); langgraph 1.2.21; langgraph-checkpoint-postgres 3.2.0; mcp 2.3.0; pydantic 2.14.3; pyyaml 6.0.3; sqlalchemy 2.1.8; psycopg[binary] 3.3.9; alembic 1.20.1; pygithub 2.10.0; typer 0.29.1; opentelemetry-sdk and opentelemetry-exporter-otlp-proto-http 1.45.2; sentry-sdk 2.75.0. Dev: ruff 0.17.5, mypy 2.4.1, pytest 9.2.0, types-pyyaml.
+- Decisions: none new.
+- Issues found: brief §5 layout comment on `tools/jira_mock/` still cites decision 0009, which was deleted in the last plan change. Left untouched (out of this task's scope).
+- Open questions: none
+- Notes for the next task:
+  - uv uses its own CPython 3.12.12, not the system Python 3.12.7. `requires-python` is `>=3.12,<3.13`.
+  - Build backend is `uv_build`; the package lives at `src/factory/`. No `factory` console script yet — add `[project.scripts] factory = "factory.cli:app"` when `cli.py` exists.
+  - `pyyaml` (plus `types-pyyaml`) was added for config loading. `.env` and `factory.yaml` are git-ignored; only the `.example` files are committed.
+  - `factory.yaml.example` is the §6 template verbatim, with a two-line header comment. It parses with `yaml.safe_load`.
+  - The OpenHands SDK prints a banner on import; set `OPENHANDS_SUPPRESS_BANNER=1` to hide it.
 
 ---
 

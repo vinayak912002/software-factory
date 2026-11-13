@@ -13,8 +13,10 @@ This file is loaded automatically at the start of every session. Follow the inst
 
 ## Commands
 
-_(Filled in as E0 builds them)_
-
+- Install / sync: `uv sync`
+- Lint: `uv run ruff check src/` (format check: `uv run ruff format --check src/`)
+- Type check (strict): `uv run mypy src/`
+- Tests: `uv run pytest`
 - Check a Jira recording against a pack (interim, until `factory check`): `python -I tools/jira_mock/check_recording.py <pack-dir> <recording-dir>`
 
 ## Conventions
@@ -23,7 +25,10 @@ _(Filled in as E0 builds them)_
 
 ## Repository layout
 
-_(Filled in as E0 builds them)_
+- `src/factory/` — the package; subpackages follow brief §5 (`graph`, `agents`, `jira`, `rpi`, `spec`, `checks`, `escalation`, `records`, `db`, `observability`, `release`)
+- `factory.yaml.example`, `.env.example` — config templates; real `factory.yaml` and `.env` are git-ignored
+- `tools/jira_mock/` — interim Jira recording checker
+- `scripts/session_start.py` — session-start hook
 
 ## Lessons learned
 

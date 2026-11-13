@@ -49,13 +49,13 @@ This plan covers all six epics for building the software factory. Each task is s
 - **Depends on:** _(none — first task)_
 - **Brief sections:** 4, 5, 6, 7.13, 7.16
 - **Subtasks:**
-  - [ ] Create `pyproject.toml` with Python 3.12, `uv`, `ruff`, `mypy` (strict), `pytest`, and the section-4 runtime dependencies at pinned versions — agent workers are `openhands-sdk` 1.x (not `claude-agent-sdk`); pin the exact latest 1.x release and record it
-  - [ ] Create the `src/factory/` tree with empty `__init__.py` files matching the layout in §5, including `jira/` and `rpi/`
-  - [ ] Extend the existing `.gitignore` (which already ignores `examples/`) to cover Python, uv, mypy, pytest, Docker, editor artifacts, `runs/`, and `.factory-workspace/` (§7.13 — these are runtime-only and must never be committed)
-  - [ ] Create `.env.example` listing every env var from §6, with `host`-mode local defaults (`LLM_PROXY_URL=http://localhost:4000`, `DATABASE_URL` on `localhost:5432`) and a comment giving the `container`-mode values (decision 0008)
-  - [ ] Create `factory.yaml.example` with the full template from §6, including `app_default_branch`, `workspace_root: ./.factory-workspace`, `runtime.orchestrator: host`, `jira`, `models`, `plan_checks.allowed_root_files` (empty in the example; decision 0011), `critique`, and `limits.task_budget_usd`
-  - [ ] Run `uv lock` and commit `uv.lock`
-  - [ ] Verify ruff and strict mypy pass on the empty package
+  - [x] Create `pyproject.toml` with Python 3.12, `uv`, `ruff`, `mypy` (strict), `pytest`, and the section-4 runtime dependencies at pinned versions — agent workers are `openhands-sdk` 1.x (not `claude-agent-sdk`); pin the exact latest 1.x release and record it
+  - [x] Create the `src/factory/` tree with empty `__init__.py` files matching the layout in §5, including `jira/` and `rpi/`
+  - [x] Extend the existing `.gitignore` (which already ignores `examples/`) to cover Python, uv, mypy, pytest, Docker, editor artifacts, `runs/`, and `.factory-workspace/` (§7.13 — these are runtime-only and must never be committed)
+  - [x] Create `.env.example` listing every env var from §6, with `host`-mode local defaults (`LLM_PROXY_URL=http://localhost:4000`, `DATABASE_URL` on `localhost:5432`) and a comment giving the `container`-mode values (decision 0008)
+  - [x] Create `factory.yaml.example` with the full template from §6, including `app_default_branch`, `workspace_root: ./.factory-workspace`, `runtime.orchestrator: host`, `jira`, `models`, `plan_checks.allowed_root_files` (empty in the example; decision 0011), `critique`, and `limits.task_budget_usd`
+  - [x] Run `uv lock` and commit `uv.lock`
+  - [x] Verify ruff and strict mypy pass on the empty package
 
 ---
 
