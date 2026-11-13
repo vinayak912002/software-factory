@@ -100,6 +100,7 @@ This plan covers all six epics for building the software factory. Each task is s
 - **Depends on:** E0-S3-T1
 - **Brief sections:** 7.2
 - **Subtasks:**
+  - [ ] Decision 0014: change the FKs from `events`, `costs`, `escalations`, `session_records` to `runs`/`stories`/`tasks` to `ON DELETE RESTRICT` in `models.py`; unit test that deleting a parent with audit rows fails
   - [ ] Configure `alembic.ini` and `env.py` to read `DATABASE_URL` from env
   - [ ] Generate `0001_init.py` migration covering all ten models
   - [ ] Add `session.py` with `get_engine()` and `get_session_factory()` helpers

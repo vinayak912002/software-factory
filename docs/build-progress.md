@@ -13,6 +13,21 @@ Next task: E0-S3-T2
 
 ---
 
+## 2026-11-13 · Schema choices confirmed before E0-S3-T2 · Plan change
+
+- Commit: the commit titled "Plan change: confirm schema choices (decision 0014)"
+- Files changed: docs/decisions/0014-db-schema-choices.md, docs/build-plan.md (E0-S3-T2 subtask added), docs/build-progress.md
+- Decision: the owner confirmed the E0-S3-T1 schema choices (VARCHAR + CHECK enums, JSON lists on `tasks`, one `escalations` table with `kind`) with one change: FKs from the audit tables `events`, `costs`, `escalations`, `session_records` to `runs`/`stories`/`tasks` become `ON DELETE RESTRICT`; all other FKs stay `CASCADE` (decision 0014).
+- Checks: n/a. Plan-only change, no code written.
+- Notes for the next task (E0-S3-T2):
+  - **Do the RESTRICT change in `models.py` first** (new first subtask), with a unit test, then generate `0001_init.py` so the first migration carries it. The existing E0-S3-T1 test that may assume cascade on these tables must be updated.
+  - Also read the E0-S3-T1 entry below for its notes for this task.
+  - **Local PostgreSQL is ready**: the owner's Windows service `postgresql-x64-17` (PostgreSQL 17) runs on port 5432; role `factory` / password `factory` and database `factory` (owner `factory`) were created on 2026-11-13. `psql` is at `C:\Program Files\PostgreSQL\17\bin\psql.exe`. Docker (E0-S4-T1) is not needed for this task.
+  - `.env` is created by the owner from `.env.example`; only `DATABASE_URL=postgresql+psycopg://factory:factory@localhost:5432/factory` is needed here. Alembic `env.py` reads `DATABASE_URL` directly, not via `load_config` (which also requires `LLM_PROXY_URL` and `LLM_PROXY_ADMIN_KEY`). If `.env` is missing at session start, ask the owner.
+  - The server listens on `0.0.0.0`; the owner was advised to limit it to localhost or firewall port 5432 (decision 0008 spirit). Not a blocker.
+
+---
+
 ## 2026-11-13 · E0-S3-T1 · SQLAlchemy models for all factory tables · Done
 
 - Commit: 57b73ce
