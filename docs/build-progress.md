@@ -181,7 +181,7 @@ Next task: E0-S1-T1
 - Notes for the next task (E0-S1-T1):
   - `.gitignore` already exists with `examples/`; extend it, do not replace it.
   - Pin `openhands-sdk` (latest 1.x; 1.62.0 at time of writing, requires Python ≥ 3.12) instead of `claude-agent-sdk`. Confirm the exact version from PyPI and record it.
-  - `factory.yaml.example` must include the new `jira`, `models`, `critique`, and `limits.task_budget_usd` blocks from §6, and `pack_path: examples/leaveflow-input-pack/leaveflow-input-pack`.
+  - `factory.yaml.example` must include the new `jira`, `models`, `critique`, and `limits.task_budget_usd` blocks from §6, and a placeholder `pack_path` matching the §6 config template.
   - Source tree adds `src/factory/jira/` and `src/factory/rpi/` (§5).
   - Planned decision records in tasks now say `NNNN-…` (next free number), because 0001–0006 are taken.
 - Summary of changes:

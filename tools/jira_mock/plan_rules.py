@@ -18,11 +18,10 @@ block = tech.split("## Code structure")[1].split("```text")[1].split("```")[0]
 prefixes = [ln.split()[0] for ln in block.strip().splitlines()]
 acs_text = (b / "03-acceptance-criteria.md").read_text(encoding="utf-8")
 ac_br = {m[0]: set(re.findall(r"BR-\d+", m[1])) for m in re.findall(r"^\| (AC-\d+) \|.*\|(.*)\|$", acs_text, re.M)}
-# Q11 (decision 0011): stands in for plan_checks.allowed_root_files in factory.yaml
+# Q11 (decision 0011): stands in for plan_checks.allowed_root_files in factory.yaml.
+# Set this to match your factory.yaml's plan_checks.allowed_root_files for the pack under test.
 import fnmatch
-ALLOWED_ROOT = ["package.json", "package-lock.json", "tsconfig.json", "eslint.config.mjs", "next.config.ts",
-                "Dockerfile", ".dockerignore", "docker-compose.yml", "Caddyfile", ".env.example",
-                ".github/workflows/*.yml", "scripts/*.sh"]
+ALLOWED_ROOT: list[str] = []
 plan = json.loads(plan_path.read_text(encoding="utf-8"))
 
 errors, notes = [], []

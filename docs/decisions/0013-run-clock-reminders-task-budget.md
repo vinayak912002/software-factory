@@ -32,7 +32,7 @@
 - `task_budget_usd: 2.00`. The owner first chose $1.00, then raised it to $2.00 on the same day. A task's total cost across all its sessions reaches $2, and the task stops with `STUCK-LIMIT`. The proxy session keys get the same spend limit (section 7.17).
 - The turn limits are Claude's recommendation, accepted by the owner. Review work (critic, test reviewer) needs the fewest turns, and implementation needs the most.
 
-**Risk the owner accepted:** the earlier cost estimate was about $0.75 per task on the first pass and $2–3 in the worst case, none of it measured. With $2, a first pass and a retry or two fit, but a worst-case task (several retries plus a re-plan) may still stop with `STUCK-LIMIT`. If all 48 LeaveFlow tasks spent the full $2, that is $96, plus about $20 of story overhead, which stays under the $135 point where new work stops. E2-S2-T1 compares these values with the smoke runs' measured cost and turns, and tells the owner if they should change.
+**Risk the owner accepted:** the earlier cost estimate was about $0.75 per task on the first pass and $2–3 in the worst case, none of it measured. With $2, a first pass and a retry or two fit, but a worst-case task (several retries plus a re-plan) may still stop with `STUCK-LIMIT`. E2-S2-T1 compares these values with the smoke runs' measured cost and turns, and tells the owner if they should change.
 
 ## Effect
 

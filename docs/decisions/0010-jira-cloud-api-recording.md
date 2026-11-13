@@ -3,7 +3,7 @@
 - Date: 2026-11-12
 - Status: Accepted (owner)
 - Brief sections: 2, 3, 5, 6, 7.4, 7.14, 11
-- Changes: decision 0001 (input shape and levels), decision 0009 (the LeaveFlow file); partly answers Q7
+- Changes: decision 0001 (input shape and levels); partly answers Q7
 
 ## Context
 
@@ -48,11 +48,11 @@ Checked against Atlassian's published OpenAPI spec for Jira Cloud REST v3 (`swag
 5. **Recording layout** (`factory-jira-recording/1`): a folder holding `recording.json` and one file per response body. `recording.json` lists each exchange as method, path, query, status, and body file. The replay transport answers only requests that match a recorded exchange exactly and fails on anything else.
 
    ```text
-   examples/leaveflow-jira/
+   examples/<project-name>-jira/
      recording.json            index of exchanges (baseUrl, apiVersion "3")
      field.json                GET /rest/api/3/field
      issueLinkType.json        GET /rest/api/3/issueLinkType
-     search-jql-page-1.json    GET /rest/api/3/search/jql?jql=project = LF ORDER BY key ASC&fields=…&expand=names&maxResults=50
+     search-jql-page-1.json    GET /rest/api/3/search/jql?jql=project = <KEY> ORDER BY key ASC&fields=…&expand=names&maxResults=50
      search-jql-page-2.json    same, plus nextPageToken from page 1
    ```
 

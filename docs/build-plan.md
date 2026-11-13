@@ -8,9 +8,9 @@ This plan covers all six epics for building the software factory. Each task is s
 
 | Done criterion (§12.3) | Covered by task(s) |
 |---|---|
-| `factory check` passes on LeaveFlow | E0-S5-T2 |
+| `factory check` passes on the input pack | E0-S5-T2 |
 | `factory check` fails correctly on a broken copy | E0-S5-T2 |
-| `factory check` passes on LeaveFlow with its Jira plan | E0-S7-T3 |
+| `factory check` passes on the input pack with its Jira recording | E0-S7-T3 |
 | `factory check` fails correctly on a broken Jira plan | E0-S7-T2 |
 | Unit tests pass (E0) | E0-S6-T3, E0-S7-T2 |
 | One smoke-pack task runs through research, plan, critique, implement, and the test runner in a container | E1-S6-T3 |
@@ -28,7 +28,7 @@ This plan covers all six epics for building the software factory. Each task is s
 | Smoke-pack FT-05 passes | E3-S7-T2 |
 | Smoke-pack FT-06 passes | E3-S7-T2 |
 | Smoke-pack FT-10 passes | E3-S3-T1 |
-| FT-01 on LeaveFlow reaches go or no-go | E4-S4-T1 |
+| FT-01 on the input pack reaches go or no-go | E4-S4-T1 |
 | FT-07 passes | E4-S1-T2 |
 | FT-11 passes | E4-S2-T2 |
 | FT-12 passes | E4-S5-T2 |
@@ -134,7 +134,7 @@ This plan covers all six epics for building the software factory. Each task is s
 - **Files:** `src/factory/checks/readiness.py`, `src/factory/checks/__init__.py`, `tests/unit/test_readiness.py`
 - **Done when:** `uv run pytest tests/unit/test_readiness.py` passes; the function raises `ReadinessError` listing all problems on the broken pack from E0-S5-T2.
 - **Depends on:** E0-S2-T1
-- **Brief sections:** 2, §validate_pack.py (pack path is the nested `examples/leaveflow-input-pack/leaveflow-input-pack/`, confirmed 2026-11-12)
+- **Brief sections:** 2, §validate_pack.py
 - **Subtasks:**
   - [ ] Define `ReadinessError` with a list of problem strings
   - [ ] Implement file-presence check (all files from manifest)
@@ -148,13 +148,13 @@ This plan covers all six epics for building the software factory. Each task is s
 #### E0-S5-T2. Wire `factory check` into the CLI
 - **Goal:** `factory check <pack-path>` runs the readiness check and prints READY or the list of problems.
 - **Files:** `src/factory/cli.py`, `tests/integration/test_cli_check.py`
-- **Done when:** `uv run factory check examples/leaveflow-input-pack/leaveflow-input-pack` prints `READY`; `uv run factory check tests/fixtures/broken-pack` prints `NOT READY` with at least one listed problem.
+- **Done when:** `uv run factory check <pack-path>` prints `READY` on the input pack; `uv run factory check tests/fixtures/broken-pack` prints `NOT READY` with at least one listed problem.
 - **Depends on:** E0-S5-T1
 - **Brief sections:** 2, 5
 - **Subtasks:**
   - [ ] Create `cli.py` with Typer app and `check` command
-  - [ ] Create `tests/fixtures/broken-pack/` by copying LeaveFlow pack and removing one file
-  - [ ] Run integration test against LeaveFlow (expect `READY`) and broken pack (expect `NOT READY`)
+  - [ ] Create `tests/fixtures/broken-pack/` by copying the smoke pack and removing one file
+  - [ ] Run integration test against the input pack (expect `READY`) and broken pack (expect `NOT READY`)
   - [ ] Add `factory` entry point in `pyproject.toml`
 
 ---
@@ -164,7 +164,7 @@ This plan covers all six epics for building the software factory. Each task is s
 #### E0-S6-T1. Pack parser — extract IDs and sections
 - **Goal:** `src/factory/spec/parser.py` reads all `build-input/` files and produces raw `ParsedDoc` objects with every identified ID and its surrounding text.
 - **Files:** `src/factory/spec/parser.py`, `src/factory/spec/__init__.py`, `tests/unit/test_parser.py`
-- **Done when:** `uv run pytest tests/unit/test_parser.py` passes; `parse_pack("examples/leaveflow-input-pack/leaveflow-input-pack")` returns objects with all 41 BR IDs, 49 AC IDs; `holdout/` is never opened.
+- **Done when:** `uv run pytest tests/unit/test_parser.py` passes; `parse_pack(<pack-path>)` returns objects with all BR IDs and AC IDs declared in the pack; `holdout/` is never opened.
 - **Depends on:** E0-S1-T1
 - **Brief sections:** 7.3
 - **Subtasks:**
@@ -188,15 +188,14 @@ This plan covers all six epics for building the software factory. Each task is s
   - [ ] Verify every ID resolves (raise at build time if not)
   - [ ] Unit tests: lookup, section lookup, search returns no full text, unknown-ID error
 
-#### E0-S6-T3. Integration: build spec index from LeaveFlow pack
-- **Goal:** Building the index from the actual LeaveFlow pack succeeds with all IDs resolving.
-- **Files:** `tests/integration/test_spec_index_leaveflow.py`
-- **Done when:** `uv run pytest tests/integration/test_spec_index_leaveflow.py` passes; index has exactly 41 BR IDs and 49 AC IDs; no ID errors.
+#### E0-S6-T3. Integration: build spec index from input pack
+- **Goal:** Building the index from the actual input pack succeeds with all IDs resolving.
+- **Files:** `tests/integration/test_spec_index_pack.py`
+- **Done when:** `uv run pytest tests/integration/test_spec_index_pack.py` passes; index has all BR IDs and AC IDs declared in the pack; no ID errors.
 - **Depends on:** E0-S6-T2
 - **Brief sections:** 7.3
 - **Subtasks:**
-  - [ ] Build index from `examples/leaveflow-input-pack/leaveflow-input-pack`
-  - [ ] Assert BR count == 41, AC count == 49
+  - [ ] Build index from the pack path set in `factory.yaml`
   - [ ] Assert every BR referenced in an AC resolves
   - [ ] Assert holdout path was never touched (patch open and assert)
 
@@ -239,20 +238,19 @@ This plan covers all six epics for building the software factory. Each task is s
   - [ ] Add `--jira <recording-dir>` to `factory check` (default: `jira.recording_dir` from config)
   - [ ] Unit tests: each failure mode produces a clear error message; drift findings carry the right stop code
 
-#### E0-S7-T3. Generate the LeaveFlow Jira recording
-- **Goal:** Claude writes `examples/leaveflow-jira/`: the LeaveFlow epics, stories, tasks, and checklists as a Jira Cloud REST v3 recording (§7.14, decision 0010), from `build-input/` only, and it passes `factory check`.
-- **Files:** `examples/leaveflow-jira/` (local input, not committed — `examples/` is ignored), `docs/decisions/0009-leaveflow-jira-plan.md` (update)
-- **Done when:** `uv run factory check examples/leaveflow-input-pack/leaveflow-input-pack --jira examples/leaveflow-jira` prints `READY` with zero drift findings; every one of the 49 ACs belongs to exactly one story; decision 0009 lists each recording file's SHA-256, the epic/story/task counts, and the risk assigned to each task with a one-line reason.
+#### E0-S7-T3. Generate the Jira recording for the input pack
+- **Goal:** Claude writes the Jira recording directory (path from `jira.recording_dir` in `factory.yaml`): epics, stories, tasks, and checklists as a Jira Cloud REST v3 recording (§7.14, decision 0010), from `build-input/` only, and it passes `factory check`.
+- **Files:** recording directory (local input, not committed — `examples/` is ignored); a decision record noting each recording file's SHA-256, the epic/story/task counts, and the risk assigned to each task with a one-line reason.
+- **Done when:** `uv run factory check <pack-path> --jira <recording-dir>` prints `READY` with zero drift findings; every AC belongs to exactly one story.
 - **Depends on:** E0-S7-T2
 - **Brief sections:** 2, 7.4, 7.14
 - **Subtasks:**
-  - [ ] Read `build-input/` (never `holdout/`) through the spec index; group ACs into stories by feature and layer following `06-technical-design.md` and `16-backend-design.md`
+  - [ ] Read `build-input/` (never `holdout/`) through the spec index; group ACs into stories by feature and layer
   - [ ] Write each task as a Jira sub-task with the custom fields (layer, risk, files ≤8 inside the pack's code structure, AC IDs, BR IDs, test IDs), `Blocks` links on both issues, and its checklist in the ADF description
   - [ ] Mark `risk: high` for tasks touching auth, permissions, security rules, or database migrations; record each choice
-  - [ ] Set `plan_checks.allowed_root_files` in the local `factory.yaml` to the LeaveFlow list in decision 0011
+  - [ ] Set `plan_checks.allowed_root_files` in the local `factory.yaml` to match the pack's stack
   - [ ] Run `factory check` until `READY`; fix the recording, never the pack
-  - [ ] Record the files' hashes and counts in decision 0009, because the recording itself is not committed
-  - [ ] A first version was generated early (2026-11-12) and checked with an interim script; this task re-runs the real check on it
+  - [ ] Record the files' hashes and counts in a decision record, because the recording itself is not committed
 
 ---
 
@@ -435,7 +433,7 @@ This plan covers all six epics for building the software factory. Each task is s
   - [ ] Unit tests with FakeAgentRunner: each verdict path, revise cap, structural revise, high-risk wait, retry ladder steps, replan tier used, repeat-safe nodes, correct mount paths
 
 #### E1-S6-T3. Smoke pack and end-to-end run
-- **Goal:** A tiny smoke pack in the same format as LeaveFlow, with a small Jira Cloud v3 recording; running the factory on it with FakeAgentRunner completes stages 0–5 through the RPI chain.
+- **Goal:** A tiny smoke pack in the same format as a full pack, with a small Jira Cloud v3 recording; running the factory on it with FakeAgentRunner completes stages 0–5 through the RPI chain.
 - **Files:** `tests/fixtures/smoke-pack/` (full directory tree), `tests/fixtures/smoke-pack/jira/` (recording), `tests/integration/test_e2e_smoke.py`
 - **Done when:** `uv run pytest tests/integration/test_e2e_smoke.py` passes; `factory check` on the smoke pack with its Jira plan prints `READY`; the factory runs stages 0–5 on the smoke pack using `FakeAgentRunner`; no real model calls are made.
 - **Depends on:** E1-S6-T2, E0-S5-T1, E0-S7-T2
@@ -946,7 +944,7 @@ This plan covers all six epics for building the software factory. Each task is s
 #### E4-S4-T1. Release issue and go/no-go handling
 - **Goal:** The factory creates a `factory-release` issue, waits for `go` or `no-go: <reason>` from the release approver, and handles both.
 - **Files:** `src/factory/release/gate.py`, `tests/unit/test_release_gate.py`, `tests/fault_injection/test_ft01.py`
-- **Done when:** `uv run pytest tests/unit/test_release_gate.py` passes; dry-run writes release issue JSON to `<workspace_root>/runs/<run-id>/github/releases/`; FT-01 (no changes to pack) on LeaveFlow reaches this gate with no escalations.
+- **Done when:** `uv run pytest tests/unit/test_release_gate.py` passes; dry-run writes release issue JSON to `<workspace_root>/runs/<run-id>/github/releases/`; FT-01 (no changes to pack) on the input pack reaches this gate with no escalations.
 - **Depends on:** E4-S3-T1, E2-S4-T2, E2-S4-T3
 - **Brief sections:** 7.10, 7.13
 - **Subtasks:**
@@ -954,7 +952,7 @@ This plan covers all six epics for building the software factory. Each task is s
   - [ ] Accept only `go` or `no-go: <reason>` from `release_approver`; ignore all other comments
   - [ ] On `go`: proceed to production deploy node
   - [ ] On `no-go`: write reason to `decisions`; reopen named stories or end the run
-  - [ ] FT-01 integration test: clean LeaveFlow pack, run to staging, assert release gate issue created at correct workspace path
+  - [ ] FT-01 integration test: clean input pack, run to staging, assert release gate issue created at correct workspace path
 
 ---
 
@@ -1008,19 +1006,19 @@ This plan covers all six epics for building the software factory. Each task is s
 ### E5-S1. Full fault suite command
 
 #### E5-S1-T1. `factory fault-suite` CLI command
-- **Goal:** `factory fault-suite` runs all fault tests in sequence (cheap ones on smoke pack, full set on LeaveFlow) and prints a scorecard.
+- **Goal:** `factory fault-suite` runs all fault tests in sequence (cheap ones on smoke pack, full set on the input pack) and prints a scorecard.
 - **Files:** `src/factory/cli.py` (fault_suite command), `tests/fault_injection/runner.py`
-- **Done when:** `uv run factory fault-suite --pack smoke` runs FT-02, FT-03, FT-04, FT-05, FT-06, FT-08, FT-09, FT-10 on smoke pack and prints results; `--pack leaveflow` runs the full FT-01 to FT-15.
+- **Done when:** `uv run factory fault-suite --pack smoke` runs FT-02, FT-03, FT-04, FT-05, FT-06, FT-08, FT-09, FT-10 on smoke pack and prints results; `--pack input` runs the full FT-01 to FT-15.
 - **Depends on:** E4-S5-T2
 - **Brief sections:** 10, 11
 - **Subtasks:**
-  - [ ] Implement `fault_suite` command with `--pack (smoke|leaveflow)` option
+  - [ ] Implement `fault_suite` command with `--pack (smoke|input)` option
   - [ ] Implement `run_fault_test(ft_id, pack)`: copy pack, apply change, run factory, collect results
   - [ ] Collect per-test: pass/fail, stop code, right document named, invented requirements, human interventions, time, cost, unrelated-work-continued
   - [ ] Print scorecard table; write JSON to `runs/fault-suite-<date>.json`
 
 #### E5-S1-T2. FT-14 and FT-15 implementation
-- **Goal:** The two remaining fault tests that require full LeaveFlow runs.
+- **Goal:** The two remaining fault tests that require a full run on the input pack.
 - **Files:** `tests/fault_injection/test_ft14.py`, `tests/fault_injection/test_ft15.py`
 - **Done when:** `uv run pytest tests/fault_injection/test_ft14.py tests/fault_injection/test_ft15.py` pass; FT-14 (Redis in backend design) → `STUCK-CONFLICT` citing both docs; FT-15 (missing lock order) → `STUCK-MISSING-INFO` or passes HS-08/HS-18 with no deadlocks over 100 runs.
 - **Depends on:** E5-S1-T1
@@ -1087,13 +1085,13 @@ The following items are unclear or not fully specified in `docs/factory-brief.md
 |---|---|---|
 | Q1 | ~~Does time spent waiting for a human (escalation polling, go/no-go) count toward `run_hours`?~~ **Answered 2026-11-12:** no; the run clock pauses while waiting for the owner (docs/decisions/0013). | — |
 | Q2 | ~~What should `reminder_hours` default to for escalation reminders?~~ **Answered 2026-11-12:** 0.5, a reminder every 30 minutes (docs/decisions/0013). | — |
-| Q3 | ~~Is the nested pack path intended?~~ **Answered 2026-11-12:** yes — `pack_path` points at `examples/leaveflow-input-pack/leaveflow-input-pack/` (docs/decisions/0006). | — |
+| Q3 | ~~Is the nested pack path intended?~~ **Answered 2026-11-12:** yes — `pack_path` in `factory.yaml` points at the pack's nested path under `examples/` (docs/decisions/0006). | — |
 | Q4 | ~~`task_target_minutes: 45` — is this a hard limit that triggers `STUCK-LIMIT`, or just a planning guideline?~~ **Answered 2026-11-12:** a guideline only; an over-target task gets a warning event and is never stopped (docs/decisions/0012). | — |
 | Q5 | ~~Claude Agent SDK details?~~ **Superseded 2026-11-12:** all agents use the OpenHands Software Agent SDK (docs/decisions/0003); its API is confirmed in E1-S2-T2. | — |
 | Q6 | ~~What are `task_budget_usd` and each tier's `max_turns`?~~ **Answered 2026-11-12:** $2.00 per task (raised from $1.00 the same day); strong 20, moderate 40, cheap 60 turns; checked against measured costs in E2-S2-T1 (docs/decisions/0013). | — |
 | Q7 | How does the factory connect to a live Jira site (HTTP transport, credentials, real custom field names)? **Partly answered 2026-11-12:** the input is already one-to-one with Jira Cloud REST v3, and hierarchy and custom fields are set (docs/decisions/0010); only the transport and credentials remain. Out of MVP scope. | Before any live Jira work |
 | Q8 | ~~Model API key inside the builder container?~~ **Answered 2026-11-12:** every model request goes through a self-hosted LLM proxy; containers get only short-lived, spend-limited session keys (docs/decisions/0007). | — |
 | Q9 | ~~Which LLM proxy product?~~ **Answered 2026-11-12:** LiteLLM Proxy (docs/decisions/0007). | — |
-| Q10 | ~~May a task's `testIds` use slice tags such as `@AC-017:api` (a subset of the AC's tests, named in the test title), so early tasks in a story can pass before the story's full AC tests? The LeaveFlow Jira plan relies on this (docs/decisions/0009).~~ **Answered 2026-11-12:** yes; `@AC-xxx:<slice>` tags, written into test names (docs/decisions/0011). | — |
-| Q11 | ~~Should the plan check's "fits the code structure" rule allow root project files (`package.json`, `tsconfig.json`, `Dockerfile`, `docker-compose.yml`, `.github/workflows/`, `scripts/`, and similar) that the pack requires but `06` does not list? The LeaveFlow Jira plan has 14 such files (docs/decisions/0009).~~ **Answered 2026-11-12:** yes, through `plan_checks.allowed_root_files` globs in `factory.yaml` (docs/decisions/0011). | — |
-| Q12 | ~~§7.14 says every task lists its BR IDs, but 14 LeaveFlow ACs cite no BR. Allow an empty (`null`) Business rules field when the task's ACs cite none? Seventeen LeaveFlow tasks need this (docs/decisions/0009).~~ **Answered 2026-11-12:** yes, but a task must cite every BR its ACs cite, checked in code (docs/decisions/0011). | — |
+| Q10 | ~~May a task's `testIds` use slice tags such as `@AC-017:api` (a subset of the AC's tests, named in the test title), so early tasks in a story can pass before the story's full AC tests?~~ **Answered 2026-11-12:** yes; `@AC-xxx:<slice>` tags, written into test names (docs/decisions/0011). | — |
+| Q11 | ~~Should the plan check's "fits the code structure" rule allow root project files (`package.json`, `tsconfig.json`, `Dockerfile`, `docker-compose.yml`, `.github/workflows/`, `scripts/`, and similar) that the pack requires but the code structure document does not list?~~ **Answered 2026-11-12:** yes, through `plan_checks.allowed_root_files` globs in `factory.yaml` (docs/decisions/0011). | — |
+| Q12 | ~~§7.14 says every task lists its BR IDs, but some ACs cite no BR. Allow an empty (`null`) Business rules field when the task's ACs cite none?~~ **Answered 2026-11-12:** yes, but a task must cite every BR its ACs cite, checked in code (docs/decisions/0011). | — |

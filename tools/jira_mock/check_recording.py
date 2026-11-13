@@ -136,10 +136,12 @@ for lid, sides in link_seen.items():
     if not ok:
         err(f"link {lid} is not recorded symmetrically: {sides}")
 
+project_key = issues[0]["key"].rsplit("-", 1)[0] if issues else "PROJ"
+project_name = rec.get("project", {}).get("name", project_key)
 print(f"Recording: {pages} search pages, {len(issues)} issues, {len(link_seen)} Blocks links; custom fields {fid}")
 with tempfile.TemporaryDirectory() as td:
     tmp = Path(td) / "plan.json"
-    tmp.write_text(json.dumps({"format": "factory-jira-plan/1", "project": {"key": "LF", "name": "LeaveFlow"},
+    tmp.write_text(json.dumps({"format": "factory-jira-plan/1", "project": {"key": project_key, "name": project_name},
                                "issues": plan}), encoding="utf-8")
     r = subprocess.run([sys.executable, "-I", str(Path(__file__).resolve().parent / "plan_rules.py"), str(pack), str(tmp)],
                        capture_output=True, text=True)
