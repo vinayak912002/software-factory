@@ -2,14 +2,40 @@
 
 | Epic | Status | Tasks done |
 |---|---|---|
-| E0 | In progress | 1 of 13 |
+| E0 | In progress | 2 of 13 |
 | E1 | Not started | 0 of 15 |
 | E2 | Not started | 0 of 11 |
 | E3 | Not started | 0 of 13 |
 | E4 | Not started | 0 of 10 |
 | E5 | Not started | 0 of 5 |
 
-Next task: E0-S2-T1
+Next task: E0-S3-T1
+
+---
+
+## 2026-11-13 · E0-S2-T1 · Load factory.yaml and environment variables · Done
+
+- Commit: 5acbe56
+- Files changed: src/factory/config.py, tests/unit/test_config.py, docs/build-plan.md (subtasks ticked)
+- Checks:
+  - `uv run pytest tests/unit/test_config.py` → `43 passed in 0.70s`
+  - `uv run ruff check src/ tests/` → `All checks passed!`; `uv run ruff format --check src/ tests/` → `14 files already formatted`
+  - `uv run mypy src/` (strict) → `Success: no issues found in 13 source files`
+- Done-when coverage: missing `LLM_PROXY_URL` / `LLM_PROXY_ADMIN_KEY` → `ConfigError` (test_missing_required_env_var); `ANTHROPIC_API_KEY` is never read (test_anthropic_api_key_never_required_or_read); §6 template loads with `reminder_hours: 0.5`, `task_budget_usd: 2.00`, `max_turns` 20/40/60 (test_template_loads_with_decision_0013_values); workspace_root resolution (test_workspace_root_*); `model_for("critic")` is strong; unknown tier → `ConfigError` (test_role_mapped_to_unknown_tier).
+- Decisions: none new. Choices made inside the task (owner may want to confirm):
+  - Required env vars: `LLM_PROXY_URL`, `LLM_PROXY_ADMIN_KEY`, `DATABASE_URL` always; `GITHUB_TOKEN` only when `github.dry_run: false`. Langfuse, Sentry, and `NOTIFY_WEBHOOK_URL` are optional (read when set).
+  - Relative `pack_path` and `jira.recording_dir` are resolved against the config file's folder, the same as `workspace_root`.
+  - Unknown keys in `factory.yaml` are rejected (catches typos). `models.roles` must name exactly the 11 §7.6 roles.
+- Issues found: none
+- Open questions: none
+- Notes for the next task:
+  - API: `load_config(path, environ=None)` and `get_config()` (cached by `functools.cache`; tests call `get_config.cache_clear()`). Path from `FACTORY_CONFIG`, default `factory.yaml` in the current folder.
+  - `ConfigError.problems` is the list of every problem; env and file problems are reported together.
+  - Env values live on `config.env` (`EnvConfig`); secrets are `SecretStr`, so `config.env.database_url.get_secret_value()` gives the URL.
+  - `.env` is NOT auto-loaded (no python-dotenv dependency). Use `uv run --env-file .env ...` or export the variables.
+  - Path helpers (`runs_dir`, `worktrees_dir`, `bundles_dir`, `rpi_dir`, `jira_dir`, `holdout_dir`, `verifier_dir`) reject IDs containing `/`, `\`, `..`, or empty, with `ValueError`.
+  - `model_for(role, replan=False)` returns a `ModelTier` (model, effort, max_turns, price_per_mtok.input/output); unknown role → `ConfigError`.
+  - Tests use `factory.yaml.example` directly as the valid fixture; keep it in sync with §6.
 
 ---
 
