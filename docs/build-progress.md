@@ -2,14 +2,42 @@
 
 | Epic | Status | Tasks done |
 |---|---|---|
-| E0 | In progress | 3 of 13 |
+| E0 | In progress | 4 of 13 |
 | E1 | Not started | 0 of 15 |
 | E2 | Not started | 0 of 11 |
 | E3 | Not started | 0 of 13 |
 | E4 | Not started | 0 of 10 |
 | E5 | Not started | 0 of 5 |
 
-Next task: E0-S3-T2
+Next task: E0-S4-T1
+
+---
+
+## 2026-11-13 · E0-S3-T2 · Alembic setup and initial migration · Done
+
+- Commit: 64c38c4
+- Files changed: src/factory/db/models.py, src/factory/db/session.py, src/factory/db/alembic.ini, src/factory/db/env.py, src/factory/db/script.py.mako, src/factory/db/migrations/versions/0001_init.py, tests/unit/test_db_models.py, tests/unit/test_db_session.py, tests/integration/test_migrations.py, CLAUDE.md (commands), docs/build-plan.md (subtasks ticked)
+- Checks:
+  - `uv run alembic -c src/factory/db/alembic.ini upgrade head` against local PostgreSQL 17.6 → `Running upgrade  -> 0001`; 10 factory tables in `public`
+  - `uv run alembic -c src/factory/db/alembic.ini downgrade -1` → `Running downgrade 0001 -> `; 0 factory tables left (only the empty `alembic_version`)
+  - `uv run alembic -c src/factory/db/alembic.ini check` after upgrade → `No new upgrade operations detected.`
+  - `pg_dump --schema-only` of the migrated schema vs. `metadata.create_all()`: identical (252 lines each), 12 `ON DELETE RESTRICT` FKs
+  - `FACTORY_TEST_DATABASE_URL=... uv run pytest tests/integration` → `1 passed`
+  - `uv run pytest` → `75 passed, 1 skipped` (the skip is the opt-in PostgreSQL test)
+  - `uv run mypy src/` (strict) → `Success: no issues found in 17 source files`
+  - `uv run ruff check src/ tests/` → `All checks passed!`; `uv run ruff format --check src/ tests/` → `21 files already formatted`
+- Decisions: none new. Decision 0014 applied: `_audit_fk()` in `models.py` gives `ON DELETE RESTRICT` on the 12 FKs from `events`/`costs`/`escalations`/`session_records` to `runs`/`stories`/`tasks`; all others stay `CASCADE` (`costs.session_record_id`, `decisions.*` included). Choices made inside the task:
+  - **Index naming convention** changed before the freeze from `ix_%(column_0_N_label)s` to `ix_%(table_name)s_%(column_0_N_name)s`. Single-column names are unchanged (`ix_tasks_story_id`); composite names shrink, e.g. `ix_attempts_task_id_attempts_check_name_attempts_fingerprint` (60 chars, near PostgreSQL's 63 limit) → `ix_attempts_task_id_check_name_fingerprint`.
+  - **`DATABASE_URL` fallback:** `factory.db.session.database_url()` reads the environment first, else only the `DATABASE_URL` line of `./.env`, so the done-when command works without exporting it. No dotenv dependency; nothing else is loaded into the environment.
+  - **Alembic layout:** `script_location` is `src/factory/db` itself (holds `env.py`, `script.py.mako`); `version_locations = migrations/versions`. Revision IDs are explicit (`--rev-id 0001`).
+  - **PostgreSQL migration test is opt-in** via `FACTORY_TEST_DATABASE_URL` and refuses to run if factory tables already exist, so `uv run pytest` never drops tables in a real database.
+- Issues found: none in the code. A first schema comparison used a malformed grep that compared two empty files and printed "identical"; it was redone correctly with a Python filter (result above).
+- Open questions: none
+- Notes for the next task:
+  - E0-S4-T1 (Docker Compose) adds a `postgres:17` container on port 5432, and the owner's Windows service `postgresql-x64-17` already listens on 5432. The two will clash. Either publish the container on another host port (e.g. `127.0.0.1:5433`) and say so in `.env.example`, or have the owner stop the Windows service. Ask the owner which one.
+  - The owner's local `factory` database is left migrated down (no factory tables, empty `alembic_version`). Run `upgrade head` before any task that needs the tables.
+  - Later tasks get sessions through `factory.db.session.get_session_factory()`. `get_engine()` is cached per URL. Unit tests keep using in-memory SQLite (see `tests/unit/test_db_models.py`).
+  - New migrations: see the CLAUDE.md "Commands" section.
 
 ---
 
