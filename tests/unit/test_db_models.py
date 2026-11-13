@@ -21,6 +21,7 @@ from factory.db.models import (
     CostMethod,
     Escalation,
     EscalationKind,
+    Event,
     PlanReview,
     Reviewer,
     Risk,
@@ -217,11 +218,87 @@ def test_session_record_and_cost(session: Session) -> None:
     assert session.scalars(select(SessionRecord)).one().verified["commit"] == "abc"
 
 
-def test_deleting_run_cascades(session: Session) -> None:
+def test_deleting_run_without_audit_rows_cascades(session: Session) -> None:
     task = _task(session)
     session.add(Attempt(task=task, check_name="lint", fingerprint="b" * 64))
+    session.add(PlanReview(task=task, round=1, reviewer=Reviewer.CRITIC, verdict=Verdict.PASS))
     session.commit()
     session.delete(session.scalars(select(Run)).one())
     session.commit()
+    assert session.scalars(select(Story)).all() == []
     assert session.scalars(select(Task)).all() == []
     assert session.scalars(select(Attempt)).all() == []
+    assert session.scalars(select(PlanReview)).all() == []
+
+
+AUDIT_TABLES = ("events", "costs", "escalations", "session_records")
+
+
+def _audit_row(table: str, task: Task, level: str) -> object:
+    """An audit row in ``table`` whose deepest parent link is ``level`` (run/story/task)."""
+    ids: dict[str, uuid.UUID | None] = {
+        "run_id": task.story.run_id,
+        "story_id": task.story_id if level in {"story", "task"} else None,
+        "task_id": task.id if level == "task" else None,
+    }
+    if table == "events":
+        return Event(kind="state_change", **ids)
+    if table == "costs":
+        return Cost(
+            **ids,
+            role=Role.RESEARCHER,
+            tier="cheap",
+            model="m",
+            cost_usd=Decimal(0),
+            cost_method=CostMethod.COMPUTED,
+        )
+    if table == "escalations":
+        return Escalation(**ids, kind=EscalationKind.ESCALATION, stop_code=StopCode.CONFLICT)
+    # session_records.story_id is required, so its shallowest level is the story.
+    ids["story_id"] = task.story_id
+    return SessionRecord(
+        **ids,
+        role=Role.TEST_WRITER,
+        attempt=1,
+        session=f"s/{level}",
+        status=SessionStatus.DONE,
+    )
+
+
+def _parent(session: Session, level: str) -> object:
+    model = {"run": Run, "story": Story, "task": Task}[level]
+    return session.scalars(select(model)).one()
+
+
+@pytest.mark.parametrize("level", ["run", "story", "task"])
+@pytest.mark.parametrize("table", AUDIT_TABLES)
+def test_deleting_parent_with_audit_rows_is_restricted(
+    engine: Engine, session: Session, table: str, level: str
+) -> None:
+    """Decision 0014: audit rows block deletion of the run, story, or task they point at."""
+    task = _task(session)
+    session.add(_audit_row(table, task, level))
+    session.commit()
+    session.delete(_parent(session, level))
+    with pytest.raises(IntegrityError):
+        session.commit()
+    session.rollback()
+    with engine.connect() as conn:
+        assert conn.exec_driver_sql(f"SELECT count(*) FROM {table}").scalar() == 1
+        assert conn.exec_driver_sql("SELECT count(*) FROM tasks").scalar() == 1
+
+
+def test_audit_fks_restrict_and_other_fks_cascade() -> None:
+    parents = {"runs", "stories", "tasks"}
+    for table in metadata.tables.values():
+        for fk in table.foreign_keys:
+            restricted = table.name in AUDIT_TABLES and fk.column.table.name in parents
+            expected = "RESTRICT" if restricted else "CASCADE"
+            assert fk.ondelete == expected, f"{table.name}.{fk.parent.name} -> {fk.target_fullname}"
+
+
+def test_postgres_ddl_audit_fk_restrict() -> None:
+    ddl = str(CreateTable(metadata.tables["events"]).compile(dialect=postgresql.dialect()))
+    assert "REFERENCES runs (id) ON DELETE RESTRICT" in ddl
+    assert "REFERENCES stories (id) ON DELETE RESTRICT" in ddl
+    assert "REFERENCES tasks (id) ON DELETE RESTRICT" in ddl

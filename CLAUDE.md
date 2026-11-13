@@ -17,6 +17,9 @@ This file is loaded automatically at the start of every session. Follow the inst
 - Lint: `uv run ruff check src/` (format check: `uv run ruff format --check src/`)
 - Type check (strict): `uv run mypy src/`
 - Tests: `uv run pytest`
+- Migrations: `uv run alembic -c src/factory/db/alembic.ini upgrade head` (or `downgrade -1`, `check`); reads `DATABASE_URL` from the environment, else from `./.env`
+- New migration: `uv run alembic -c src/factory/db/alembic.ini revision --autogenerate --rev-id NNNN -m <slug>`, then remove the autogen comments and run `ruff format`
+- PostgreSQL migration test (opt-in; creates and drops the tables, refuses if they exist): set `FACTORY_TEST_DATABASE_URL`, then `uv run pytest tests/integration`
 - Check a Jira recording against a pack (interim, until `factory check`): `python -I tools/jira_mock/check_recording.py <pack-dir> <recording-dir>`
 
 ## Conventions

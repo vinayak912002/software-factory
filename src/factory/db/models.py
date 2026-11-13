@@ -10,6 +10,9 @@ Conventions:
   (``native_enum=False``), holding the enum's *value*. This keeps later
   migrations simple: adding a value changes a constraint, not a PostgreSQL type.
 - JSON columns are ``JSONB`` on PostgreSQL and plain ``JSON`` elsewhere.
+- Foreign keys are ``ON DELETE CASCADE``, except those from the audit tables
+  (``events``, ``costs``, ``escalations``, ``session_records``) to ``runs``,
+  ``stories``, and ``tasks``, which are ``ON DELETE RESTRICT`` (decision 0014).
 """
 
 from __future__ import annotations
@@ -42,7 +45,7 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 #: Constraint and index names, so Alembic migrations are stable and readable.
 NAMING_CONVENTION: dict[str, str] = {
-    "ix": "ix_%(column_0_N_label)s",
+    "ix": "ix_%(table_name)s_%(column_0_N_name)s",
     "uq": "uq_%(table_name)s_%(column_0_N_name)s",
     "ck": "ck_%(table_name)s_%(constraint_name)s",
     "fk": "fk_%(table_name)s_%(column_0_name)s_%(referred_table_name)s",
@@ -204,6 +207,17 @@ def _fk(target: str, *, nullable: bool = False) -> Mapped[Any]:
     )
 
 
+def _audit_fk(target: str, *, nullable: bool = False) -> Mapped[Any]:
+    """A foreign key from an audit table to ``runs``/``stories``/``tasks`` (decision 0014).
+
+    ``ON DELETE RESTRICT``: a run, story, or task cannot be deleted while audit rows
+    (``events``, ``costs``, ``escalations``, ``session_records``) still point at it.
+    """
+    return mapped_column(
+        Uuid, ForeignKey(target, ondelete="RESTRICT"), nullable=nullable, index=True
+    )
+
+
 # --------------------------------------------------------------------------- tables
 
 
@@ -313,9 +327,9 @@ class Event(Base):
     _repr_fields = ("kind", "message")
 
     id: Mapped[uuid.UUID] = _uuid_pk()
-    run_id: Mapped[uuid.UUID] = _fk("runs.id")
-    story_id: Mapped[uuid.UUID | None] = _fk("stories.id", nullable=True)
-    task_id: Mapped[uuid.UUID | None] = _fk("tasks.id", nullable=True)
+    run_id: Mapped[uuid.UUID] = _audit_fk("runs.id")
+    story_id: Mapped[uuid.UUID | None] = _audit_fk("stories.id", nullable=True)
+    task_id: Mapped[uuid.UUID | None] = _audit_fk("tasks.id", nullable=True)
     kind: Mapped[str] = mapped_column(String(64), nullable=False)
     message: Mapped[str] = mapped_column(Text, nullable=False, default="")
     data: Mapped[dict[str, Any]] = mapped_column(JsonType, default=dict, nullable=False)
@@ -330,10 +344,10 @@ class SessionRecord(Base):
     _repr_fields = ("session", "status")
 
     id: Mapped[uuid.UUID] = _uuid_pk()
-    run_id: Mapped[uuid.UUID] = _fk("runs.id")
-    story_id: Mapped[uuid.UUID] = _fk("stories.id")
+    run_id: Mapped[uuid.UUID] = _audit_fk("runs.id")
+    story_id: Mapped[uuid.UUID] = _audit_fk("stories.id")
     #: Null for story-level sessions (test writer, test reviewer).
-    task_id: Mapped[uuid.UUID | None] = _fk("tasks.id", nullable=True)
+    task_id: Mapped[uuid.UUID | None] = _audit_fk("tasks.id", nullable=True)
     role: Mapped[Role] = mapped_column(_enum(Role, "session_role"), nullable=False)
     attempt: Mapped[int] = mapped_column(Integer, nullable=False)
     #: ``<run>/<story>/<task>/<role>/<attempt>``.
@@ -362,9 +376,9 @@ class Escalation(Base):
     _repr_fields = ("kind", "stop_code", "status")
 
     id: Mapped[uuid.UUID] = _uuid_pk()
-    run_id: Mapped[uuid.UUID] = _fk("runs.id")
-    story_id: Mapped[uuid.UUID | None] = _fk("stories.id", nullable=True)
-    task_id: Mapped[uuid.UUID | None] = _fk("tasks.id", nullable=True)
+    run_id: Mapped[uuid.UUID] = _audit_fk("runs.id")
+    story_id: Mapped[uuid.UUID | None] = _audit_fk("stories.id", nullable=True)
+    task_id: Mapped[uuid.UUID | None] = _audit_fk("tasks.id", nullable=True)
     kind: Mapped[EscalationKind] = mapped_column(
         _enum(EscalationKind, "escalation_kind"), default=EscalationKind.ESCALATION, nullable=False
     )
@@ -408,9 +422,9 @@ class Cost(Base):
     _repr_fields = ("role", "model", "cost_usd")
 
     id: Mapped[uuid.UUID] = _uuid_pk()
-    run_id: Mapped[uuid.UUID] = _fk("runs.id")
-    story_id: Mapped[uuid.UUID | None] = _fk("stories.id", nullable=True)
-    task_id: Mapped[uuid.UUID | None] = _fk("tasks.id", nullable=True)
+    run_id: Mapped[uuid.UUID] = _audit_fk("runs.id")
+    story_id: Mapped[uuid.UUID | None] = _audit_fk("stories.id", nullable=True)
+    task_id: Mapped[uuid.UUID | None] = _audit_fk("tasks.id", nullable=True)
     session_record_id: Mapped[uuid.UUID | None] = _fk("session_records.id", nullable=True)
     role: Mapped[Role] = mapped_column(_enum(Role, "cost_role"), nullable=False)
     tier: Mapped[str] = mapped_column(String(32), nullable=False)
