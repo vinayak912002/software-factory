@@ -1,3 +1,37 @@
 # Local inputs (decision 0006) — not committed
 examples/
 __pycache__/
+
+# Runtime output (brief §7.13) — never committed
+runs/
+.factory-workspace/
+
+# Local config and secrets
+.env
+factory.yaml
+
+# Python
+*.py[cod]
+*.egg-info/
+build/
+dist/
+
+# uv / virtualenvs
+.venv/
+
+# Tool caches
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Docker
+docker-compose.override.yml
+
+# Editors and OS
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db

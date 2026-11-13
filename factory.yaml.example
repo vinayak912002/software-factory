@@ -1,0 +1,62 @@
+# Copy to factory.yaml and fill in the <placeholders>. Template from brief §6.
+# Secrets never go here; they live in environment variables (see .env.example).
+pack_path: examples/<pack-name>/<pack-name>  # path to the pack's build-input/ parent
+app_repo: <owner>/<repo>          # the target app repository (new or migrated-to)
+# source_repo: <owner>/<repo>     # optional: existing codebase being migrated from (migration packs only)
+app_default_branch: main
+workspace_root: ./.factory-workspace   # local default, ignored by git; see section 7.13
+runtime:
+  orchestrator: host               # host (default) | container; see section 4 and decision 0008
+jira:
+  mode: file                       # file = replay a recording of Jira Cloud REST v3 responses; live HTTP is out of MVP scope
+  recording_dir: examples/<pack-name>-jira   # decision 0010
+  project_key: <KEY>
+  custom_fields:                   # matched by name in GET /rest/api/3/field
+    layer: Factory layer
+    risk: Factory risk
+    files: Factory files
+    ac_ids: Acceptance criteria
+    br_ids: Business rules
+    test_ids: Factory test IDs
+limits:
+  attempts_per_check: 3
+  stories_in_progress: 3
+  story_minutes: 120
+  task_target_minutes: 45          # sizing guideline, never a stop; an over-target task gets a warning event (decision 0012)
+  run_hours: 24                    # factory working time; waiting for the owner does not count (decision 0013)
+  budget_usd: 150
+  budget_stop_ratio: 0.9
+  task_budget_usd: 2.00            # per task, all sessions together (section 7.16, decision 0013)
+  stall_minutes: 30
+models:                            # section 7.16
+  tiers:
+    strong:   { model: claude-opus-5-5,   effort: high,   max_turns: 20, price_per_mtok: { input: 4.00, output: 20.00 } }
+    moderate: { model: claude-sonnet-5-5, effort: medium, max_turns: 40, price_per_mtok: { input: 2.00, output: 10.00 } }
+    cheap:    { model: claude-haiku-5-5,  effort: medium, max_turns: 60, price_per_mtok: { input: 0.10, output: 0.50 } }
+  roles:
+    critic: strong
+    test_reviewer: strong
+    researcher: moderate
+    planner: moderate
+    test_writer: moderate
+    holdout_test_writer: moderate
+    code_reviewer: moderate
+    diagnosis: moderate
+    retro: moderate
+    implementer: cheap
+    fix: cheap
+  implementer_replan_tier: moderate  # used on the re-plan attempt (section 7.15)
+plan_checks:                       # section 7.4, decision 0011
+  allowed_root_files: []           # globs for project files outside the pack's code structure, e.g. package.json, Dockerfile, .github/workflows/*.yml
+critique:
+  high_risk_paths: []              # globs; a plan touching any of these needs the owner's approval
+llm_proxy:                         # section 7.17
+  url_for_containers: http://llm-proxy:4000   # address on the builder network
+  session_key_ttl_minutes: 180
+escalation:
+  owner: <github-username>
+  release_approver: <github-username>
+  poll_seconds: 120
+  reminder_hours: 0.5         # remind every 30 minutes on an unanswered issue (decision 0013)
+github:
+  dry_run: true               # write issues and PRs to local files instead of GitHub

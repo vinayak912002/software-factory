@@ -1,0 +1,64 @@
+[project]
+name = "factory"
+version = "0.1.0"
+description = "Software factory: builds an app from a spec pack with Claude agent sessions under code-enforced control."
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    # Orchestrator and saved run state (brief §4)
+    "langgraph==1.2.21",
+    "langgraph-checkpoint-postgres==3.2.0",
+    # Agent workers: OpenHands Software Agent SDK 1.x (decision 0003)
+    "openhands-sdk==1.62.0",
+    "openhands-tools==1.62.0",
+    "openhands-workspace==1.62.0",
+    # Spec tool
+    "mcp==2.3.0",
+    # Validation and configuration
+    "pydantic==2.14.3",
+    "pyyaml==6.0.3",
+    # Database
+    "sqlalchemy==2.1.8",
+    "psycopg[binary]==3.3.9",
+    "alembic==1.20.1",
+    # GitHub
+    "pygithub==2.10.0",
+    # CLI
+    "typer==0.29.1",
+    # Tracing (exported to Langfuse over OTLP) and factory errors
+    "opentelemetry-sdk==1.45.2",
+    "opentelemetry-exporter-otlp-proto-http==1.45.2",
+    "sentry-sdk==2.75.0",
+]
+
+[dependency-groups]
+dev = [
+    "ruff==0.17.5",
+    "mypy==2.4.1",
+    "pytest==9.2.0",
+    "types-pyyaml==6.0.12.20261111",
+]
+
+[build-system]
+requires = ["uv_build>=0.9.7,<0.10"]
+build-backend = "uv_build"
+
+[tool.uv]
+default-groups = ["dev"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "PTH", "N"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+files = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
