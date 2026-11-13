@@ -2,14 +2,42 @@
 
 | Epic | Status | Tasks done |
 |---|---|---|
-| E0 | In progress | 2 of 13 |
+| E0 | In progress | 3 of 13 |
 | E1 | Not started | 0 of 15 |
 | E2 | Not started | 0 of 11 |
 | E3 | Not started | 0 of 13 |
 | E4 | Not started | 0 of 10 |
 | E5 | Not started | 0 of 5 |
 
-Next task: E0-S3-T1
+Next task: E0-S3-T2
+
+---
+
+## 2026-11-13 · E0-S3-T1 · SQLAlchemy models for all factory tables · Done
+
+- Commit: 57b73ce
+- Files changed: src/factory/db/models.py, src/factory/db/__init__.py, tests/unit/test_db_models.py, docs/build-plan.md (subtasks ticked)
+- Checks:
+  - `uv run python -c "from factory.db.models import Run, Story, Task; print('ok')"` → `ok`
+  - `uv run mypy src/` (strict) → `Success: no issues found in 14 source files`
+  - `uv run pytest tests/unit/test_db_models.py` → `12 passed in 0.91s`; full suite `55 passed in 1.65s`
+  - `uv run ruff check src/ tests/` → `All checks passed!`; `uv run ruff format --check src/ tests/` → `16 files already formatted`
+- Decisions: none new. Schema choices made inside the task, since §7.2 names only the tables (owner may want to confirm before E0-S3-T2 freezes them in `0001_init`):
+  - Enums are `VARCHAR` + named `CHECK` constraints (`native_enum=False`), storing values (`"high"`, `"STUCK-CONFLICT"`), so adding a value later only changes a constraint.
+  - `tasks` stores `files`, `test_ids`, `linked_ids`, `depends_on` (Jira keys), `subtasks` as JSON lists; `layer`, `commit_sha`.
+  - `escalations` tracks all three GitHub-issue flows via `kind` (`escalation`, `plan_approval`, `release`); `stop_code` is required only for `kind='escalation'`. Holds `ids`, `question`, `options`, `issue_ref` (URL or dry-run path), `answer`, `status` (`open`/`resolved`).
+  - `plan_reviews`: unique (`task_id`, `round`, `reviewer`); `stop_code` only on `block`; a critic `block` must name MISSING-INFO, CONFLICT, POLICY, or SAFETY (§7.10); adds a `reason` column.
+  - `costs` has `role`, `tier`, `model`, tokens, `cost_usd` `Numeric(12,6)`, `cost_method` (`sdk`/`computed`), `proxy_cost_usd` for proxy reconciliation (§7.17).
+  - `session_records`: `session` path is unique; `task_id` nullable for story-level roles; `verified`/`agent_notes` JSON; `trimmed` flag.
+  - All FKs are `ON DELETE CASCADE`; `events`, `costs`, `escalations`, `session_records` carry `run_id` plus nullable `story_id`/`task_id`.
+- Issues found: none
+- Open questions: none
+- Notes for the next task:
+  - Use `factory.db.metadata` (= `Base.metadata`) as Alembic `target_metadata`. Naming convention is in `NAMING_CONVENTION` (e.g. `pk_tasks`, `uq_tasks_story_id_jira_key`, `ck_tasks_task_risk`, `fk_tasks_story_id_stories`); autogenerate will produce these names.
+  - JSON columns use `JSON().with_variant(JSONB(), "postgresql")` → JSONB on PostgreSQL.
+  - Timestamps use `server_default=func.now()`; `updated_at` also has Python-side `onupdate`.
+  - `StopCode`, `Role`, `Risk`, `Verdict` etc. live in `factory.db.models`. E2-S1-T2 should import `StopCode` from here rather than defining a second enum. A test asserts `Role` values equal `config.ROLES`.
+  - Unit tests run on in-memory SQLite with `PRAGMA foreign_keys=ON`; real PostgreSQL is first needed in E0-S3-T2.
 
 ---
 
