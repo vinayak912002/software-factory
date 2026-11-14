@@ -247,12 +247,12 @@ This plan covers all six epics for building the software factory. Each task is s
 - **Depends on:** E0-S7-T2
 - **Brief sections:** 2, 7.4, 7.14
 - **Subtasks:**
-  - [ ] Read `build-input/` (never `holdout/`) through the spec index; group ACs into stories by feature and layer
-  - [ ] Write each task as a Jira sub-task with the custom fields (layer, risk, files ≤8 inside the pack's code structure, AC IDs, BR IDs, test IDs), `Blocks` links on both issues, and its checklist in the ADF description
-  - [ ] Mark `risk: high` for tasks touching auth, permissions, security rules, or database migrations; record each choice
-  - [ ] Set `plan_checks.allowed_root_files` in the local `factory.yaml` to match the pack's stack
-  - [ ] Run `factory check` until `READY`; fix the recording, never the pack
-  - [ ] Record the files' hashes and counts in a decision record, because the recording itself is not committed
+  - [x] Read `build-input/` (never `holdout/`) through the spec index; group ACs into stories by feature and layer
+  - [x] Write each task as a Jira sub-task with the custom fields (layer, risk, files ≤8 inside the pack's code structure, AC IDs, BR IDs, test IDs), `Blocks` links on both issues, and its checklist in the ADF description
+  - [x] Mark `risk: high` for tasks touching auth, permissions, security rules, or database migrations; record each choice
+  - [x] Set `plan_checks.allowed_root_files` in the local `factory.yaml` to match the pack's stack
+  - [x] Run `factory check` until `READY`; fix the recording, never the pack
+  - [x] Record the files' hashes and counts in a decision record, because the recording itself is not committed
 
 ---
 

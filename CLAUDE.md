@@ -24,6 +24,7 @@ This file is loaded automatically at the start of every session. Follow the inst
 - In Git Bash, prefix `docker run` commands that take container paths with `MSYS_NO_PATHCONV=1`, or Git Bash rewrites `/app/...` into a Windows path
 - Readiness check (pack + Jira plan): `uv run --env-file .env factory check [<pack-dir>] [--config factory.yaml] [--jira <recording-dir>]`. Prints `READY` (exit 0) or `NOT READY` plus problems (exit 1); config error exits 2. Drift findings (`STUCK-MISSING-INFO`) are listed after the verdict and do not fail it. The pack defaults to `pack_path`, the config to `FACTORY_CONFIG` or `./factory.yaml`, the recording to `jira.recording_dir`
 - `tools/jira_mock/` is retired; use `factory check`
+- Real pack: the local `factory.yaml` points at `examples/tldr-py-to-rust/tldr-py-to-rust` and its recording `examples/tldr-py-to-rust-jira` (both git-ignored; generator `examples/tldr-py-to-rust-jira.gen.py`). `uv run --env-file .env factory check` must print only `READY`. Decision 0022 has the recording's SHA-256s
 
 ## Conventions
 
