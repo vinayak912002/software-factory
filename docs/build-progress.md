@@ -2,14 +2,41 @@
 
 | Epic | Status | Tasks done |
 |---|---|---|
-| E0 | In progress | 8 of 13 |
+| E0 | In progress | 9 of 13 |
 | E1 | Not started | 0 of 15 |
 | E2 | Not started | 0 of 11 |
 | E3 | Not started | 0 of 13 |
 | E4 | Not started | 0 of 10 |
 | E5 | Not started | 0 of 5 |
 
-Next task: E0-S6-T2
+Next task: E0-S6-T3
+
+---
+
+## 2026-11-14 · E0-S6-T2 · Spec index builder · Done
+
+- Commit: 89d728f
+- Files changed: src/factory/spec/index.py (new), src/factory/spec/__init__.py (exports), tests/unit/test_spec_index.py (new), docs/build-plan.md (subtasks ticked), docs/build-progress.md
+- API: `SpecIndex.from_docs(docs)` and `build_spec_index(pack_path)` (calls `parse_pack`). Also `SpecLookupError`, `SpecIndexError`, `SearchHit`.
+  - `get_by_id(id) -> ParsedEntry`: the whole entry (exact `.text`, file, heading, `linked_ids`, line), not just the text, because `get_rule`/`get_criteria` (§7.3) need text and links. Unknown ID raises `SpecLookupError` (a `KeyError` subclass, `.key` holds the ID).
+  - `get_section(file, heading) -> str`: exact section text. The heading is normalised like the parser does. Unknown section raises `SpecLookupError`.
+  - `search(query) -> list[SearchHit(id, file, section_heading, line)]`: no text. Case-insensitive; every word of the query must appear in the entry's text. Searches ID entries and sections, in file then line order. An empty query returns `[]`.
+  - `all_ids()`: BRs then ACs, each by number.
+- Rules:
+  - Build time raises `SpecIndexError` (`.problems` lists all) when an ID is defined more than once, or when any entry or section links to an ID that is not defined.
+  - Repeated headings in one file are all indexed. `get_section` raises `SpecLookupError` ("Ambiguous section ... lines X, Y") rather than guessing. The real pack has no repeated headings.
+- Interpretations (flag if wrong):
+  - The done-when example `get_section("02-business-rules.md", "Balance")` is from the old pack, so the test uses a synthetic `02-business-rules.md` with a `Balance` heading.
+  - Links in plain sections count too, so a section mentioning an undefined ID fails the build.
+- Checks:
+  - `uv run pytest tests/unit/test_spec_index.py` → 12 passed. `uv run pytest` → 130 passed, 1 skipped (PostgreSQL opt-in).
+  - `ruff check`, `ruff format --check` and `mypy src/` (strict) are clean.
+  - Real pack (scratch run): builds with no errors, 80 IDs (31 BRs, 49 ACs); `get_section("02-business-rules.md", "Cache")` returns the section.
+- Issues found: none
+- Open questions: none
+- Notes for the next task (E0-S6-T3):
+  - `build_spec_index(config.pack_path)` already raises on any dangling BR cited by an AC, so the test can assert it builds, then check each AC's `linked_ids` against `all_ids()`.
+  - For the holdout check, patch `open` (and `Path.read_text`/`Path.open`, which `parse_pack` uses) and assert no path under `holdout/`.
 
 ---
 
