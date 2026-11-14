@@ -2,14 +2,44 @@
 
 | Epic | Status | Tasks done |
 |---|---|---|
-| E0 | In progress | 7 of 13 |
+| E0 | In progress | 8 of 13 |
 | E1 | Not started | 0 of 15 |
 | E2 | Not started | 0 of 11 |
 | E3 | Not started | 0 of 13 |
 | E4 | Not started | 0 of 10 |
 | E5 | Not started | 0 of 5 |
 
-Next task: E0-S6-T1
+Next task: E0-S6-T2
+
+---
+
+## 2026-11-14 · E0-S6-T1 · Pack parser — extract IDs and sections · Done
+
+- Commit: 403ff7e
+- Files changed: src/factory/spec/parser.py (new), src/factory/spec/__init__.py (exports), tests/unit/test_parser.py (new), docs/build-plan.md (subtasks ticked), docs/build-progress.md
+- API: `parse_pack(pack_path) -> list[ParsedDoc]`, sorted by file. Also `parse_text(file, text)`, `normalize_heading(text)`, and `PackParseError` (raised when `build-input/` is missing, or when it resolves inside `holdout/`).
+  - `ParsedDoc(file, entries, sections)` with `.ids()`.
+  - `ParsedEntry(id, text, file, section_heading, linked_ids, line)`. `id` is `None` for a section. `file` is relative to `build-input/` with `/` separators.
+- Rules:
+  - A BR or AC is *defined* where the ID starts a line in bold, starts a heading, or fills a table row's first cell. This is the same rule as `checks/readiness.py`. The pattern is duplicated, not shared.
+  - Entry text is the exact source text. For a bold definition it is the paragraph, up to a blank line, heading, `---`, table row or the next definition. For a heading definition it is the whole section. For a table definition it is the row.
+  - Every heading gives a section entry. A section runs to the next heading of the same or higher level, so it includes its subsections, and its text starts with the heading line. Headings are normalised (stripped, whitespace collapsed, closing `#`s dropped).
+  - `linked_ids` are the other BR or AC IDs in the entry text, deduplicated, in order of first mention. Lines inside fenced code blocks are never headings or definitions.
+- Interpretations (flag if wrong):
+  - The plan names `02-business-rules.md` and `03-acceptance-criteria.md`. Neither name is hard-coded: any `build-input/` file can define IDs. This matches the pack-agnostic rule from E0-S5-T1.
+  - "Reads all `build-input/` files" means every `*.md` file under `build-input/`, recursively. Other file types are skipped.
+  - The parser reports duplicates and does not reject them. E0-S6-T2 decides whether to raise at build time.
+- Checks:
+  - `uv run pytest tests/unit/test_parser.py` → 14 passed. The symlink test skips itself if it can't create a symlink.
+  - `uv run pytest` → 118 passed, 1 skipped (PostgreSQL opt-in).
+  - `ruff check`, `ruff format --check` and `mypy src/` (strict) are clean.
+  - Real pack (scratch script with a spy on `open`): 11 docs, 31 BRs and 49 ACs (all unique), 11 files opened, 0 opens under `holdout/`.
+- Issues found: the real pack defines `BR-01`…`BR-31`, but its manifest row and the intro line of `02-business-rules.md` say "BR-01 – BR-30". This is wording inside the pack, so it was left as is. The owner may want to fix the pack.
+- Open questions: none
+- Notes for the next task (E0-S6-T2):
+  - Build `SpecIndex` from `parse_pack()`. Key sections by `(doc.file, section_heading)`. Headings may repeat within a file, so decide what to do with duplicates.
+  - The done-when example `get_section("02-business-rules.md", "Balance")` comes from the old pack. The real pack's BR headings are things like `Cache` and `Network`.
+  - Section text includes its subsections and the heading line itself.
 
 ---
 
