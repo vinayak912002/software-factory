@@ -3,13 +3,46 @@
 | Epic | Status | Tasks done |
 |---|---|---|
 | E0 | Done | 13 of 13 |
-| E1 | In progress | 1 of 15 |
+| E1 | In progress | 2 of 15 |
 | E2 | Not started | 0 of 11 |
 | E3 | Not started | 0 of 13 |
 | E4 | Not started | 0 of 10 |
 | E5 | Not started | 0 of 5 |
 
-Next task: E1-S1-T2
+Next task: E1-S2-T1
+
+---
+
+## 2026-11-14 · E1-S1-T2 · PostgreSQL checkpointer and resume · Done
+
+- Commit: 55013a3
+- Files changed:
+  - New: src/factory/graph/checkpointer.py, tests/integration/test_checkpointer.py, tests/integration/checkpoint_worker.py (child process for the kill test), docs/decisions/0024-checkpointer-api.md.
+  - Changed: src/factory/graph/builder.py (optional `nodes` mapping on `build_graph`/`compile_graph`), CLAUDE.md (command note, layout line), docs/build-plan.md (subtasks ticked).
+- API:
+  - `open_checkpointer(url=None)` is an async context manager. It defaults to `DATABASE_URL` and calls `setup()` on every open.
+  - `run_graph(graph, run_id)` starts, resumes, or no-ops a run. `saved_state(graph, run_id)` gives the last saved state.
+  - `run_config(run_id)` uses the run ID as `thread_id`. `checkpoint_conninfo(url)` strips `+psycopg`.
+  - `run_async(coro)` runs a coroutine on a `SelectorEventLoop`.
+- Checks:
+  - `FACTORY_TEST_DATABASE_URL=postgresql+psycopg://factory:factory@localhost:5432/factory uv run pytest tests/integration/test_checkpointer.py` → `12 passed in 8.92s`.
+  - The kill test: a worker process blocks inside node 3 (`jira_import`) and is killed hard (`Popen.kill`). The last checkpoint is `stage=spec_index` with `next=('jira_import',)`. A new process then runs `jira_import` … `close`, and nodes 0 to 2 are not rerun. The end state equals that of an uninterrupted run.
+  - Mutation check: with `run_graph` changed to always start fresh, the kill test and the no-op test both fail. The code was then restored.
+  - Same URL, `uv run pytest tests/integration` → `27 passed` (migration test included, with the checkpoint tables present).
+  - `uv run pytest` → `347 passed, 5 skipped` (the 4 checkpointer DB tests and the migration test are opt-in), up from 339.
+  - `uv run mypy src/` (strict) → `Success: no issues found in 29 source files`. `ruff check src/ tests/` → `All checks passed!`. `ruff format --check src/ tests/` → `57 files already formatted`.
+  - `alembic upgrade head` → `alembic check` → `No new upgrade operations detected.` (checkpoint tables are ignored) → `downgrade -1`.
+- Decisions: 0024 (flag if wrong):
+  - The checkpoint tables live in the factory database. They are made by `setup()`, not by Alembic.
+  - `durability="sync"`: each node's checkpoint is committed before the next node starts. LangGraph's default is to save in the background.
+  - A finished run (including `stopped`) is a no-op for `run_graph`. Continuing after an escalation is E2's work.
+- Issues found:
+  - psycopg's async mode raises `InterfaceError` on Windows' default `ProactorEventLoop`, so `run_async` was added. A first probe on the default loop hung, with no output, until it was stopped. The cause was not investigated.
+- Local state: the owner's `factory` database now holds the four empty `checkpoint*` tables (0 rows after the tests). The factory tables are still migrated down, as before.
+- Open questions: none
+- Notes for the next task (E1-S2-T1):
+  - Not related to the checkpointer. Later graph tests that need durable runs should use `compile_graph(saver, nodes)` inside `run_async(...)` with `open_checkpointer(...)`.
+  - Node callables passed in `nodes` must match the `Node` protocol: a parameter named `state`, returning the update dict.
 
 ---
 
