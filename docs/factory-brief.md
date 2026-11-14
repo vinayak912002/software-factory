@@ -198,6 +198,9 @@ plan_checks:                       # section 7.4, decision 0011
   allowed_root_files: []           # globs for project files outside the pack's code structure, e.g. package.json, Dockerfile, .github/workflows/*.yml
 critique:
   high_risk_paths: []              # globs; a plan touching any of these needs the owner's approval
+bundles:                           # section 7.5, decision 0030
+  design_docs: []                  # build-input/ files whose sections naming a task's files or IDs go into its bundles, e.g. 06-technical-design.md
+  engineering_rules: []            # "<file>#<heading>" sections given to the critic, e.g. "10-autonomy-policy.md#Rules"
 llm_proxy:                         # section 7.17
   url_for_containers: http://llm-proxy:4000   # address on the builder network
   session_key_ttl_minutes: 180
@@ -288,6 +291,8 @@ Each RPI step gets its own bundle, built by code from the base bundle:
 | Plan | The research note, with every cited ID and section replaced by its exact text from the index |
 | Critique | The plan and the pack's engineering rules; not the research session's notes or chat |
 | Implement | The approved plan, and the critic's findings if any |
+
+Which pack documents count as design documents, and which sections are the engineering rules, is set per pack in `factory.yaml` `bundles` (decision 0030); a design section is included when it names one of the task's files or linked IDs.
 
 Bundles never include other stories, the full pack, hidden scenarios, or earlier chat history. Agents cite IDs and code quotes the text, so no agent works from another agent's paraphrase. Record each bundle path in the trace.
 

@@ -357,13 +357,13 @@ This plan covers all six epics for building the software factory. Each task is s
 - **Depends on:** E0-S6-T2, E1-S2-T1, E0-S2-T1, E0-S7-T1
 - **Brief sections:** 7.5, 7.13, 7.14, 7.15
 - **Subtasks:**
-  - [ ] Define `BundleSpec`: Jira key, task goal, subtasks, done criteria, linked_ids, files, dependency_task_ids, test_log_path
-  - [ ] Assemble base bundle: task block, quoted spec text, API/data/backend sections, file list, prior handoff records, latest test log
-  - [ ] Build step bundles per the §7.5 table: research (base), plan (+ research note with cited IDs resolved to exact text), critique (+ plan + engineering rules, no research notes), implement (+ approved plan + critic findings)
-  - [ ] Write bundles to `config.bundles_dir(run_id, story_id) / f"{task_id}.{step}.json"` (under `<workspace_root>/runs/<run-id>/bundles/<story-id>/`) per §7.13
-  - [ ] Bundle never references paths outside `<workspace_root>` or the pack snapshot; never references `holdout/`
-  - [ ] Research and plan bundles include the task's earlier questions from its questions directory (`read_question_file`), with the owner's answer once one is recorded, so a resumed research session starts from them (decision 0029)
-  - [ ] Unit tests: linked IDs present, unlinked IDs absent, holdout path never referenced, bundle path under workspace_root, earlier questions included
+  - [x] Define `BundleSpec`: Jira key, task goal, subtasks, done criteria, linked_ids, files, dependency_task_ids, test_log_path
+  - [x] Assemble base bundle: task block, quoted spec text, API/data/backend sections, file list, prior handoff records, latest test log
+  - [x] Build step bundles per the §7.5 table: research (base), plan (+ research note with cited IDs resolved to exact text), critique (+ plan + engineering rules, no research notes), implement (+ approved plan + critic findings)
+  - [x] Write bundles to `config.bundles_dir(run_id, story_id) / f"{task_id}.{step}.json"` (under `<workspace_root>/runs/<run-id>/bundles/<story-id>/`) per §7.13
+  - [x] Bundle never references paths outside `<workspace_root>` or the pack snapshot; never references `holdout/`
+  - [x] Research and plan bundles include the task's earlier questions from its questions directory (`read_question_file`), with the owner's answer once one is recorded, so a resumed research session starts from them (decision 0029)
+  - [x] Unit tests: linked IDs present, unlinked IDs absent, holdout path never referenced, bundle path under workspace_root, earlier questions included
 
 ---
 

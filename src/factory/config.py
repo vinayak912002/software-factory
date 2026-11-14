@@ -144,6 +144,54 @@ class CritiqueConfig(_Section):
     high_risk_paths: list[str] = Field(default_factory=list)
 
 
+def _check_pack_file(value: str, what: str) -> str:
+    """A file name relative to the pack's ``build-input/``, with ``/`` separators."""
+    parts = value.split("/")
+    if (
+        not value
+        or value != value.strip()
+        or "\\" in value
+        or value.startswith("/")
+        or ":" in parts[0]
+        or any(part in {"", ".", ".."} for part in parts)
+    ):
+        raise ValueError(f"{what} {value!r} must be a file relative to build-input/")
+    return value
+
+
+class BundlesConfig(_Section):
+    """Which pack text goes into context bundles (§7.5, decision 0030).
+
+    ``design_docs`` are files (relative to ``build-input/``) whose sections are quoted in a
+    task's base bundle when they name one of the task's files or linked IDs.
+    ``engineering_rules`` are ``"<file>#<heading>"`` sections quoted in critique bundles.
+    """
+
+    design_docs: list[str] = Field(default_factory=list)
+    engineering_rules: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _check_entries(self) -> BundlesConfig:
+        for doc in self.design_docs:
+            _check_pack_file(doc, "bundles.design_docs entry")
+        for rule in self.engineering_rules:
+            file, sep, heading = rule.partition("#")
+            if not sep or not heading.strip():
+                raise ValueError(
+                    f"bundles.engineering_rules entry {rule!r} must be '<file>#<heading>'"
+                )
+            _check_pack_file(file, "bundles.engineering_rules file")
+        return self
+
+    def rule_sections(self) -> list[tuple[str, str]]:
+        """``engineering_rules`` as ``(file, heading)`` pairs, in order."""
+        pairs = []
+        for rule in self.engineering_rules:
+            file, _, heading = rule.partition("#")
+            pairs.append((file, heading))
+        return pairs
+
+
 class LlmProxyConfig(_Section):
     url_for_containers: str = Field(min_length=1)
     session_key_ttl_minutes: int = Field(gt=0)
@@ -186,6 +234,7 @@ class FactoryConfig(_Section):
     models: ModelsConfig
     plan_checks: PlanChecksConfig = Field(default_factory=PlanChecksConfig)
     critique: CritiqueConfig = Field(default_factory=CritiqueConfig)
+    bundles: BundlesConfig = Field(default_factory=BundlesConfig)
     llm_proxy: LlmProxyConfig
     escalation: EscalationConfig
     github: GithubConfig

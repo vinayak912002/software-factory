@@ -150,6 +150,14 @@ class SpecIndex:
             )
         return found[0].text
 
+    def sections_in(self, file: str) -> tuple[ParsedEntry, ...]:
+        """Every section of ``file``, in line order. Empty if the file is not indexed.
+
+        A section's text includes its subsections, as in :meth:`get_section`.
+        """
+        found = [s for (f, _), group in self._sections.items() if f == file for s in group]
+        return tuple(sorted(found, key=lambda s: s.line))
+
     def search(self, query: str) -> list[SearchHit]:
         """Locations of entries and sections whose text contains every word of ``query``.
 

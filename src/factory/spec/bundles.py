@@ -1,0 +1,437 @@
+"""Context bundles: what each RPI session is given to read (brief §7.5, decision 0030).
+
+A task's **base bundle** holds only:
+
+- the Jira task block: key, story, goal, subtasks, done criteria, files, dependencies;
+- the text of its linked AC and BR IDs, quoted exactly from the spec index;
+- the sections of the design documents (``bundles.design_docs``) that name one of the
+  task's files or linked IDs, quoted exactly;
+- the handoff records the caller looked up for the story and the task's dependencies;
+- the latest test-runner log, when one is given.
+
+Each step bundle adds to a copy of the base bundle, as in the §7.5 table:
+
+============  ===================================================================
+research      the task's earlier questions (and answers once recorded)
+plan          earlier questions, plus the research note with every cited ID and
+              section replaced by its exact index text
+critique      the plan and the engineering rules (``bundles.engineering_rules``);
+              never the research note or the questions
+implement     the approved plan and the critic's findings
+============  ===================================================================
+
+Bundles are written to ``config.bundles_dir(run_id, story_key) / "<task>.<step>.json"``.
+They hold no absolute paths: spec files are relative to ``build-input/``, task files to
+the app repository's root, and the test log to ``workspace_root``. Nothing from
+``holdout/`` or ``verifier/`` is ever read into a bundle.
+
+Pack text, Jira text, notes, and logs are data, copied as they are; nothing is rewritten.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import uuid
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from enum import StrEnum
+from pathlib import Path
+from typing import Any
+
+from factory.config import FactoryConfig
+from factory.escalation.questions import QuestionError, questions_dir, read_question_file
+from factory.jira.plan_loader import Task
+from factory.spec.index import SpecIndex, SpecLookupError
+from factory.spec.parser import ID_PREFIXES, ParsedEntry, normalize_heading
+
+#: Format marker written into every bundle.
+BUNDLE_SCHEMA = "factory-bundle/1"
+
+#: Keys of a research note that cite pack text (E1-S6-T2's ``ResearchNote`` uses them):
+#: ``ids`` is a list of BR/AC IDs, ``sections`` a list of ``{"file", "heading"}``.
+NOTE_IDS_KEY = "ids"
+NOTE_SECTIONS_KEY = "sections"
+
+#: Top-level folders of ``workspace_root`` a bundle may never read from.
+_FORBIDDEN_WORKSPACE_DIRS = frozenset({"holdout", "verifier"})
+
+_ID_MENTION = re.compile(rf"\b(?:{'|'.join(ID_PREFIXES)})-\d+\b")
+
+JsonObject = dict[str, Any]
+
+
+class Step(StrEnum):
+    RESEARCH = "research"
+    PLAN = "plan"
+    CRITIQUE = "critique"
+    IMPLEMENT = "implement"
+
+
+class BundleError(Exception):
+    """A bundle cannot be built. ``problems`` lists every problem found."""
+
+    def __init__(self, problems: list[str]) -> None:
+        super().__init__("Cannot build context bundle:\n" + "\n".join(f"- {p}" for p in problems))
+        self.problems = problems
+
+
+def _dedupe(values: Sequence[str]) -> tuple[str, ...]:
+    return tuple(dict.fromkeys(values))
+
+
+@dataclass(frozen=True)
+class BundleSpec:
+    """What a task's bundles are built from. Sequences are stored as tuples.
+
+    ``done_criteria`` are the task's locked test IDs: the task is done when they pass
+    (§7.15 step 7). ``dependency_task_ids`` are the Jira keys of the tasks it is blocked
+    by. ``handoff_records`` are §7.8 records (plain JSON objects) the caller found by
+    exact lookup on story and task keys. ``test_log_path`` must be under
+    ``workspace_root``.
+    """
+
+    jira_key: str
+    story_key: str
+    goal: str
+    subtasks: Sequence[str]
+    done_criteria: Sequence[str]
+    linked_ids: Sequence[str]
+    files: Sequence[str]
+    dependency_task_ids: Sequence[str] = ()
+    test_log_path: Path | None = None
+    handoff_records: Sequence[Mapping[str, Any]] = ()
+
+    def __post_init__(self) -> None:
+        for name in ("subtasks", "done_criteria", "files", "dependency_task_ids"):
+            object.__setattr__(self, name, tuple(getattr(self, name)))
+        object.__setattr__(self, "linked_ids", _dedupe(list(self.linked_ids)))
+        object.__setattr__(self, "handoff_records", tuple(self.handoff_records))
+
+    @classmethod
+    def from_task(
+        cls,
+        task: Task,
+        *,
+        test_log_path: Path | None = None,
+        handoff_records: Sequence[Mapping[str, Any]] = (),
+    ) -> BundleSpec:
+        """A spec from a loaded Jira task: its ACs then BRs, checklist, and test IDs."""
+        return cls(
+            jira_key=task.key,
+            story_key=task.story_key,
+            goal=task.summary,
+            subtasks=tuple(item.text for item in task.checklist),
+            done_criteria=tuple(str(t) for t in task.test_ids),
+            linked_ids=task.ac_ids + task.br_ids,
+            files=task.files,
+            dependency_task_ids=task.depends_on,
+            test_log_path=test_log_path,
+            handoff_records=handoff_records,
+        )
+
+
+def _app_path_problem(path: str) -> str | None:
+    parts = path.split("/")
+    if (
+        not path
+        or "\\" in path
+        or path.startswith("/")
+        or ":" in parts[0]
+        or any(p in {"", ".", ".."} for p in parts)
+    ):
+        return f"task file {path!r} is not a relative path inside the app repository"
+    if parts[0] == "holdout":
+        return f"task file {path!r} is under holdout/"
+    return None
+
+
+def _json_copy(value: Any, what: str, problems: list[str]) -> Any:
+    """A deep copy of ``value`` made of plain JSON values, or ``None`` with a problem."""
+    try:
+        return json.loads(json.dumps(value, ensure_ascii=False, allow_nan=False))
+    except (TypeError, ValueError) as exc:
+        problems.append(f"{what} is not plain JSON ({exc})")
+        return None
+
+
+def _quote(entry: ParsedEntry) -> JsonObject:
+    return {
+        "id": entry.id,
+        "file": entry.file,
+        "heading": entry.section_heading,
+        "text": entry.text,
+    }
+
+
+def _own_text(section: ParsedEntry, end: int, sections: Sequence[ParsedEntry]) -> str:
+    """The section's text before its first subsection."""
+    own_end = next((s.line for s in sections if section.line < s.line < end), end)
+    return "\n".join(section.text.splitlines()[: own_end - section.line])
+
+
+class BundleBuilder:
+    """Builds and writes the step bundles of one run's tasks.
+
+    ``answers`` maps an escalation ID to the owner's recorded answer (E2-S4); questions
+    without one get ``"answer": null``.
+    """
+
+    def __init__(
+        self,
+        config: FactoryConfig,
+        index: SpecIndex,
+        run_id: str,
+        *,
+        answers: Mapping[uuid.UUID, str] | None = None,
+    ) -> None:
+        self._config = config
+        self._index = index
+        self._run_id = run_id
+        self._answers = dict(answers or {})
+
+    # --- paths --------------------------------------------------------------------
+
+    def bundle_path(self, spec: BundleSpec, step: Step) -> Path:
+        """``bundles_dir(run, story) / "<task>.<step>.json"``. Unsafe keys are a BundleError."""
+        try:
+            self._config.rpi_dir(self._run_id, spec.story_key, spec.jira_key)  # checks keys
+            folder = self._config.bundles_dir(self._run_id, spec.story_key)
+        except ValueError as exc:
+            raise BundleError([str(exc)]) from None
+        return folder / f"{spec.jira_key}.{Step(step).value}.json"
+
+    # --- step bundles -------------------------------------------------------------
+
+    def research(self, spec: BundleSpec) -> Path:
+        bundle = self.base(spec)
+        bundle["questions"] = self._questions(spec)
+        return self._write(spec, Step.RESEARCH, bundle)
+
+    def plan(self, spec: BundleSpec, research_note: Mapping[str, Any]) -> Path:
+        bundle = self.base(spec)
+        bundle["questions"] = self._questions(spec)
+        problems: list[str] = []
+        bundle["research_note"] = self._resolve_note(research_note, problems)
+        if problems:
+            raise BundleError(problems)
+        return self._write(spec, Step.PLAN, bundle)
+
+    def critique(self, spec: BundleSpec, plan: Mapping[str, Any]) -> Path:
+        bundle = self.base(spec)
+        problems: list[str] = []
+        bundle["plan"] = _json_copy(plan, "the plan", problems)
+        bundle["engineering_rules"] = self._engineering_rules(problems)
+        if problems:
+            raise BundleError(problems)
+        return self._write(spec, Step.CRITIQUE, bundle)
+
+    def implement(
+        self,
+        spec: BundleSpec,
+        approved_plan: Mapping[str, Any],
+        critic_findings: Sequence[Mapping[str, Any]] = (),
+    ) -> Path:
+        bundle = self.base(spec)
+        problems: list[str] = []
+        bundle["approved_plan"] = _json_copy(approved_plan, "the approved plan", problems)
+        bundle["critic_findings"] = _json_copy(list(critic_findings), "critic findings", problems)
+        if problems:
+            raise BundleError(problems)
+        return self._write(spec, Step.IMPLEMENT, bundle)
+
+    # --- base bundle --------------------------------------------------------------
+
+    def base(self, spec: BundleSpec) -> JsonObject:
+        """The base bundle as a JSON object. Raises :class:`BundleError` listing all problems."""
+        self.bundle_path(spec, Step.RESEARCH)  # unsafe run, story, or task keys raise here
+        problems: list[str] = []
+        for path in spec.files:
+            problem = _app_path_problem(path)
+            if problem:
+                problems.append(problem)
+
+        quotes = []
+        for ident in spec.linked_ids:
+            try:
+                quotes.append(_quote(self._index.get_by_id(ident)))
+            except SpecLookupError as exc:
+                problems.append(f"linked ID: {exc}")
+
+        records = [
+            _json_copy(r, f"handoff record {i}", problems)
+            for i, r in enumerate(spec.handoff_records, 1)
+        ]
+        design = self._design_sections(spec, problems)
+        test_log = self._test_log(spec.test_log_path, problems)
+        if problems:
+            raise BundleError(problems)
+        return {
+            "schema": BUNDLE_SCHEMA,
+            "run_id": self._run_id,
+            "task": {
+                "key": spec.jira_key,
+                "story_key": spec.story_key,
+                "goal": spec.goal,
+                "subtasks": list(spec.subtasks),
+                "done_criteria": list(spec.done_criteria),
+                "files": list(spec.files),
+                "dependency_task_ids": list(spec.dependency_task_ids),
+            },
+            "spec": quotes,
+            "design_sections": design,
+            "handoff_records": records,
+            "test_log": test_log,
+        }
+
+    def _design_sections(self, spec: BundleSpec, problems: list[str]) -> list[JsonObject]:
+        """Design sections whose own text names a task file or linked ID (decision 0030).
+
+        A section is matched on its text before its first subsection, and quoted whole.
+        A section inside one already quoted is not quoted again.
+        """
+        file_patterns = [re.compile(rf"(?<![\w./-]){re.escape(f)}(?![\w/-])") for f in spec.files]
+        linked = set(spec.linked_ids)
+
+        def mentions(text: str) -> bool:
+            if linked.intersection(_ID_MENTION.findall(text)):
+                return True
+            return any(p.search(text) for p in file_patterns)
+
+        quoted: list[JsonObject] = []
+        for doc in self._config.bundles.design_docs:
+            sections = self._index.sections_in(doc)
+            if not sections:
+                problems.append(f"bundles.design_docs: {doc} has no sections in the spec index")
+                continue
+            chosen: list[tuple[int, int]] = []
+            for section in sections:
+                end = section.line + len(section.text.splitlines())
+                if any(start <= section.line < stop for start, stop in chosen):
+                    continue
+                if mentions(_own_text(section, end, sections)):
+                    chosen.append((section.line, end))
+                    quoted.append(
+                        {"file": doc, "heading": section.section_heading, "text": section.text}
+                    )
+        return quoted
+
+    def _test_log(self, path: Path | None, problems: list[str]) -> JsonObject | None:
+        if path is None:
+            return None
+        root = self._config.workspace_root.resolve()
+        resolved = Path(path).resolve()
+        if not resolved.is_relative_to(root):
+            problems.append(f"test log {path} is outside workspace_root")
+            return None
+        relative = resolved.relative_to(root)
+        if relative.parts[:1] and relative.parts[0] in _FORBIDDEN_WORKSPACE_DIRS:
+            problems.append(f"test log {path} is under {relative.parts[0]}/")
+            return None
+        if not resolved.is_file():
+            problems.append(f"test log {path} does not exist")
+            return None
+        text = resolved.read_text(encoding="utf-8", errors="replace")
+        return {"path": relative.as_posix(), "text": text}
+
+    # --- step additions -----------------------------------------------------------
+
+    def _questions(self, spec: BundleSpec) -> list[JsonObject]:
+        """The task's earlier questions, oldest first. Invalid or linked files are skipped.
+
+        :func:`~factory.escalation.questions.import_questions` reports invalid files; a
+        bundle only leaves them out.
+        """
+        directory = questions_dir(self._config.rpi_dir(self._run_id, spec.story_key, spec.jira_key))
+        if not directory.is_dir() or directory.is_symlink():
+            return []
+        real_dir = directory.resolve()
+        candidates = [
+            p
+            for p in directory.glob("*.json")
+            if not p.is_symlink() and p.is_file() and p.resolve().parent == real_dir
+        ]
+        candidates.sort(key=lambda p: (p.stat().st_mtime_ns, p.name))
+        found = []
+        for path in candidates:
+            try:
+                raised = read_question_file(path)
+            except QuestionError:
+                continue
+            found.append(
+                {
+                    "escalation_id": str(raised.escalation_id),
+                    "code": raised.question.code.value,
+                    "ids": list(raised.question.ids),
+                    "question": raised.question.question,
+                    "options": list(raised.question.options),
+                    "answer": self._answers.get(raised.escalation_id),
+                }
+            )
+        return found
+
+    def _resolve_note(self, note: Mapping[str, Any], problems: list[str]) -> JsonObject | None:
+        """A copy of the research note with cited IDs and sections replaced by exact text."""
+        copied = _json_copy(note, "the research note", problems)
+        if copied is None:
+            return None
+        if not isinstance(copied, dict):
+            problems.append("the research note must be a JSON object")
+            return None
+        ids = copied.get(NOTE_IDS_KEY)
+        sections = copied.get(NOTE_SECTIONS_KEY)
+        if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
+            problems.append(f"research note: {NOTE_IDS_KEY!r} must be a list of IDs")
+            return None
+        if not isinstance(sections, list) or not all(
+            isinstance(s, dict)
+            and isinstance(s.get("file"), str)
+            and isinstance(s.get("heading"), str)
+            for s in sections
+        ):
+            problems.append(
+                f"research note: {NOTE_SECTIONS_KEY!r} must be a list of {{file, heading}} objects"
+            )
+            return None
+
+        resolved_ids = []
+        for ident in _dedupe(ids):
+            try:
+                resolved_ids.append(_quote(self._index.get_by_id(ident)))
+            except SpecLookupError as exc:
+                problems.append(f"research note: {exc}")
+        resolved_sections = []
+        for cited in sections:
+            try:
+                text = self._index.get_section(cited["file"], cited["heading"])
+            except SpecLookupError as exc:
+                problems.append(f"research note: {exc}")
+                continue
+            heading = normalize_heading(cited["heading"])
+            resolved_sections.append({"file": cited["file"], "heading": heading, "text": text})
+        copied[NOTE_IDS_KEY] = resolved_ids
+        copied[NOTE_SECTIONS_KEY] = resolved_sections
+        return copied
+
+    def _engineering_rules(self, problems: list[str]) -> list[JsonObject]:
+        rules = []
+        for file, heading in self._config.bundles.rule_sections():
+            try:
+                text = self._index.get_section(file, heading)
+            except SpecLookupError as exc:
+                problems.append(f"bundles.engineering_rules: {exc}")
+                continue
+            rules.append({"file": file, "heading": normalize_heading(heading), "text": text})
+        return rules
+
+    # --- writing ------------------------------------------------------------------
+
+    def _write(self, spec: BundleSpec, step: Step, bundle: JsonObject) -> Path:
+        bundle = {"schema": bundle.pop("schema"), "step": step.value, **bundle}
+        target = self.bundle_path(spec, step)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        temp = target.with_name(f".{target.name}.tmp")
+        text = json.dumps(bundle, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
+        temp.write_text(text, encoding="utf-8", newline="\n")
+        temp.replace(target)
+        return target
