@@ -212,16 +212,16 @@ This plan covers all six epics for building the software factory. Each task is s
 - **Depends on:** E0-S2-T1
 - **Brief sections:** 2, 6, 7.4, 7.14
 - **Subtasks:**
-  - [ ] Re-confirm the v3 shapes used (search/jql page, IssueBean, IssueLink, LinkedIssue, issue type `hierarchyLevel`, field list, select and labels custom fields, ADF nodes) against Atlassian's current OpenAPI spec and ADF docs; record what was confirmed in decision 0010 or a new record (rule 1.4)
-  - [ ] Pydantic models of the v3 response shapes (`SearchJqlPage`, `Issue`, `IssueFields`, `IssueLink`, `LinkedIssue`, `IssueType`, `FieldDetails`); ignore unknown fields so real responses still validate
-  - [ ] `JiraTransport` interface with `ReplayTransport` (matches method, path, and query exactly against `recording.json`); no HTTP transport in the MVP
-  - [ ] Paginate `GET /rest/api/3/search/jql` by `nextPageToken` until `isLast`; guard against a repeated token
-  - [ ] Resolve custom field IDs by name from `GET /rest/api/3/field` using `jira.custom_fields`; select fields give `.value`, labels fields give a list, and `null` means empty
-  - [ ] Map levels by `hierarchyLevel` (1 epic, 0 story, −1 task); checklist items from the `bulletList` under the "Checklist" heading in the ADF description
-  - [ ] Dependencies from `Blocks` links (by `type.name`) where the task holds the other issue as `inwardIssue`; check each link is stored on both issues
-  - [ ] Parse test IDs as `@AC-xxx` or `@AC-xxx:<slice>` (slice: lowercase letters, digits, hyphens); reject any other form; a `null` Business rules field is an empty list (decision 0011)
-  - [ ] Define `JiraPlanError` collecting all problems before raising; treat all text and ADF as data
-  - [ ] Unit tests: valid recording, each structural failure, unmatched request, pagination, error lists all problems
+  - [x] Re-confirm the v3 shapes used (search/jql page, IssueBean, IssueLink, LinkedIssue, issue type `hierarchyLevel`, field list, select and labels custom fields, ADF nodes) against Atlassian's current OpenAPI spec and ADF docs; record what was confirmed in decision 0010 or a new record (rule 1.4)
+  - [x] Pydantic models of the v3 response shapes (`SearchJqlPage`, `Issue`, `IssueFields`, `IssueLink`, `LinkedIssue`, `IssueType`, `FieldDetails`); ignore unknown fields so real responses still validate
+  - [x] `JiraTransport` interface with `ReplayTransport` (matches method, path, and query exactly against `recording.json`); no HTTP transport in the MVP
+  - [x] Paginate `GET /rest/api/3/search/jql` by `nextPageToken` until `isLast`; guard against a repeated token
+  - [x] Resolve custom field IDs by name from `GET /rest/api/3/field` using `jira.custom_fields`; select fields give `.value`, labels fields give a list, and `null` means empty
+  - [x] Map levels by `hierarchyLevel` (1 epic, 0 story, −1 task); checklist items from the `bulletList` under the "Checklist" heading in the ADF description
+  - [x] Dependencies from `Blocks` links (by `type.name`) where the task holds the other issue as `inwardIssue`; check each link is stored on both issues
+  - [x] Parse test IDs as `@AC-xxx` or `@AC-xxx:<slice>` (slice: lowercase letters, digits, hyphens); reject any other form; a `null` Business rules field is an empty list (decision 0011)
+  - [x] Define `JiraPlanError` collecting all problems before raising; treat all text and ADF as data
+  - [x] Unit tests: valid recording, each structural failure, unmatched request, pagination, error lists all problems
 
 #### E0-S7-T2. Plan checks and `factory check` on the Jira plan
 - **Goal:** `src/factory/checks/plan_checks.py` runs the §7.4 plan checks on a loaded Jira plan, and `factory check` runs them alongside the pack checks.

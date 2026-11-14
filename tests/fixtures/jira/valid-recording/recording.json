@@ -1,0 +1,46 @@
+{
+  "format": "factory-jira-recording/1",
+  "baseUrl": "https://example.atlassian.net",
+  "apiVersion": "3",
+  "exchanges": [
+    {
+      "method": "GET",
+      "path": "/rest/api/3/field",
+      "query": {},
+      "status": 200,
+      "body": "field.json"
+    },
+    {
+      "method": "GET",
+      "path": "/rest/api/3/issueLinkType",
+      "query": {},
+      "status": 200,
+      "body": "issueLinkType.json"
+    },
+    {
+      "method": "GET",
+      "path": "/rest/api/3/search/jql",
+      "query": {
+        "jql": "project = PROJ ORDER BY key ASC",
+        "fields": "summary,issuetype,parent,description,issuelinks,status,priority,customfield_10100,customfield_10101,customfield_10102,customfield_10103,customfield_10104,customfield_10105",
+        "expand": "names",
+        "maxResults": "50"
+      },
+      "status": 200,
+      "body": "search-jql-page-1.json"
+    },
+    {
+      "method": "GET",
+      "path": "/rest/api/3/search/jql",
+      "query": {
+        "jql": "project = PROJ ORDER BY key ASC",
+        "fields": "summary,issuetype,parent,description,issuelinks,status,priority,customfield_10100,customfield_10101,customfield_10102,customfield_10103,customfield_10104,customfield_10105",
+        "expand": "names",
+        "maxResults": "50",
+        "nextPageToken": "CAEaAggD"
+      },
+      "status": 200,
+      "body": "search-jql-page-2.json"
+    }
+  ]
+}

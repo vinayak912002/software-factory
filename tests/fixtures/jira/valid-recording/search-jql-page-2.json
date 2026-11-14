@@ -1,0 +1,476 @@
+{
+  "issues": [
+    {
+      "expand": "operations,versionedRepresentations,editmeta,changelog,renderedFields",
+      "id": "10004",
+      "self": "https://example.atlassian.net/rest/api/3/issue/10004",
+      "key": "PROJ-4",
+      "fields": {
+        "summary": "Open-account API route",
+        "issuetype": {
+          "self": "https://example.atlassian.net/rest/api/3/issuetype/10002",
+          "id": "10002",
+          "description": "A small piece of work that's part of a larger task.",
+          "iconUrl": "https://example.atlassian.net/images/icons/subtask.svg",
+          "name": "Subtask",
+          "subtask": true,
+          "avatarId": 10316,
+          "hierarchyLevel": -1
+        },
+        "parent": {
+          "id": "10002",
+          "key": "PROJ-2",
+          "self": "https://example.atlassian.net/rest/api/3/issue/10002",
+          "fields": {
+            "summary": "Open an account",
+            "status": {
+              "self": "https://example.atlassian.net/rest/api/3/status/10000",
+              "description": "",
+              "iconUrl": "https://example.atlassian.net/",
+              "name": "To Do",
+              "id": "10000",
+              "statusCategory": {
+                "self": "https://example.atlassian.net/rest/api/3/statuscategory/2",
+                "id": 2,
+                "key": "new",
+                "colorName": "blue-gray",
+                "name": "To Do"
+              }
+            },
+            "priority": {
+              "self": "https://example.atlassian.net/rest/api/3/priority/3",
+              "iconUrl": "https://example.atlassian.net/images/icons/priorities/medium.svg",
+              "name": "Medium",
+              "id": "3"
+            },
+            "issuetype": {
+              "self": "https://example.atlassian.net/rest/api/3/issuetype/10001",
+              "id": "10001",
+              "description": "Functionality or a feature expressed as a user goal.",
+              "iconUrl": "https://example.atlassian.net/images/icons/story.svg",
+              "name": "Story",
+              "subtask": false,
+              "avatarId": 10315,
+              "hierarchyLevel": 0
+            }
+          }
+        },
+        "description": {
+          "type": "doc",
+          "version": 1,
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Open-account API route."
+                }
+              ]
+            },
+            {
+              "type": "heading",
+              "attrs": {
+                "level": 3
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Checklist"
+                }
+              ]
+            },
+            {
+              "type": "bulletList",
+              "content": [
+                {
+                  "type": "listItem",
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Add the POST route"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "listItem",
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Return 201 with the account ID"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "issuelinks": [
+          {
+            "id": "20001",
+            "self": "https://example.atlassian.net/rest/api/3/issueLink/20001",
+            "type": {
+              "id": "10000",
+              "name": "Blocks",
+              "inward": "Blocked by",
+              "outward": "Blocks",
+              "self": "https://example.atlassian.net/rest/api/3/issueLinkType/10000"
+            },
+            "inwardIssue": {
+              "id": "10003",
+              "key": "PROJ-3",
+              "self": "https://example.atlassian.net/rest/api/3/issue/10003",
+              "fields": {
+                "summary": "Account model and repository",
+                "status": {
+                  "self": "https://example.atlassian.net/rest/api/3/status/10000",
+                  "description": "",
+                  "iconUrl": "https://example.atlassian.net/",
+                  "name": "To Do",
+                  "id": "10000",
+                  "statusCategory": {
+                    "self": "https://example.atlassian.net/rest/api/3/statuscategory/2",
+                    "id": 2,
+                    "key": "new",
+                    "colorName": "blue-gray",
+                    "name": "To Do"
+                  }
+                },
+                "priority": {
+                  "self": "https://example.atlassian.net/rest/api/3/priority/3",
+                  "iconUrl": "https://example.atlassian.net/images/icons/priorities/medium.svg",
+                  "name": "Medium",
+                  "id": "3"
+                },
+                "issuetype": {
+                  "self": "https://example.atlassian.net/rest/api/3/issuetype/10002",
+                  "id": "10002",
+                  "description": "A small piece of work that's part of a larger task.",
+                  "iconUrl": "https://example.atlassian.net/images/icons/subtask.svg",
+                  "name": "Subtask",
+                  "subtask": true,
+                  "avatarId": 10316,
+                  "hierarchyLevel": -1
+                }
+              }
+            }
+          }
+        ],
+        "status": {
+          "self": "https://example.atlassian.net/rest/api/3/status/10000",
+          "description": "",
+          "iconUrl": "https://example.atlassian.net/",
+          "name": "To Do",
+          "id": "10000",
+          "statusCategory": {
+            "self": "https://example.atlassian.net/rest/api/3/statuscategory/2",
+            "id": 2,
+            "key": "new",
+            "colorName": "blue-gray",
+            "name": "To Do"
+          }
+        },
+        "priority": {
+          "self": "https://example.atlassian.net/rest/api/3/priority/3",
+          "iconUrl": "https://example.atlassian.net/images/icons/priorities/medium.svg",
+          "name": "Medium",
+          "id": "3"
+        },
+        "customfield_10100": {
+          "self": "https://example.atlassian.net/rest/api/3/customFieldOption/10200",
+          "value": "api",
+          "id": "10200"
+        },
+        "customfield_10101": {
+          "self": "https://example.atlassian.net/rest/api/3/customFieldOption/10300",
+          "value": "medium",
+          "id": "10300"
+        },
+        "customfield_10102": [
+          "src/accounts/api.py"
+        ],
+        "customfield_10103": [
+          "AC-001",
+          "AC-002"
+        ],
+        "customfield_10104": [
+          "BR-01",
+          "BR-02"
+        ],
+        "customfield_10105": [
+          "@AC-001",
+          "@AC-002"
+        ]
+      }
+    },
+    {
+      "expand": "operations,versionedRepresentations,editmeta,changelog,renderedFields",
+      "id": "10005",
+      "self": "https://example.atlassian.net/rest/api/3/issue/10005",
+      "key": "PROJ-5",
+      "fields": {
+        "summary": "Health check",
+        "issuetype": {
+          "self": "https://example.atlassian.net/rest/api/3/issuetype/10001",
+          "id": "10001",
+          "description": "Functionality or a feature expressed as a user goal.",
+          "iconUrl": "https://example.atlassian.net/images/icons/story.svg",
+          "name": "Story",
+          "subtask": false,
+          "avatarId": 10315,
+          "hierarchyLevel": 0
+        },
+        "parent": {
+          "id": "10001",
+          "key": "PROJ-1",
+          "self": "https://example.atlassian.net/rest/api/3/issue/10001",
+          "fields": {
+            "summary": "Accounts",
+            "status": {
+              "self": "https://example.atlassian.net/rest/api/3/status/10000",
+              "description": "",
+              "iconUrl": "https://example.atlassian.net/",
+              "name": "To Do",
+              "id": "10000",
+              "statusCategory": {
+                "self": "https://example.atlassian.net/rest/api/3/statuscategory/2",
+                "id": 2,
+                "key": "new",
+                "colorName": "blue-gray",
+                "name": "To Do"
+              }
+            },
+            "priority": {
+              "self": "https://example.atlassian.net/rest/api/3/priority/3",
+              "iconUrl": "https://example.atlassian.net/images/icons/priorities/medium.svg",
+              "name": "Medium",
+              "id": "3"
+            },
+            "issuetype": {
+              "self": "https://example.atlassian.net/rest/api/3/issuetype/10000",
+              "id": "10000",
+              "description": "A big user story that needs to be broken down.",
+              "iconUrl": "https://example.atlassian.net/images/icons/epic.svg",
+              "name": "Epic",
+              "subtask": false,
+              "avatarId": 10307,
+              "hierarchyLevel": 1
+            }
+          }
+        },
+        "description": {
+          "type": "doc",
+          "version": 1,
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Health check."
+                }
+              ]
+            }
+          ]
+        },
+        "issuelinks": [],
+        "status": {
+          "self": "https://example.atlassian.net/rest/api/3/status/10000",
+          "description": "",
+          "iconUrl": "https://example.atlassian.net/",
+          "name": "To Do",
+          "id": "10000",
+          "statusCategory": {
+            "self": "https://example.atlassian.net/rest/api/3/statuscategory/2",
+            "id": 2,
+            "key": "new",
+            "colorName": "blue-gray",
+            "name": "To Do"
+          }
+        },
+        "priority": {
+          "self": "https://example.atlassian.net/rest/api/3/priority/3",
+          "iconUrl": "https://example.atlassian.net/images/icons/priorities/medium.svg",
+          "name": "Medium",
+          "id": "3"
+        },
+        "customfield_10100": null,
+        "customfield_10101": null,
+        "customfield_10102": null,
+        "customfield_10103": null,
+        "customfield_10104": null,
+        "customfield_10105": null
+      }
+    },
+    {
+      "expand": "operations,versionedRepresentations,editmeta,changelog,renderedFields",
+      "id": "10006",
+      "self": "https://example.atlassian.net/rest/api/3/issue/10006",
+      "key": "PROJ-6",
+      "fields": {
+        "summary": "Health route",
+        "issuetype": {
+          "self": "https://example.atlassian.net/rest/api/3/issuetype/10002",
+          "id": "10002",
+          "description": "A small piece of work that's part of a larger task.",
+          "iconUrl": "https://example.atlassian.net/images/icons/subtask.svg",
+          "name": "Subtask",
+          "subtask": true,
+          "avatarId": 10316,
+          "hierarchyLevel": -1
+        },
+        "parent": {
+          "id": "10005",
+          "key": "PROJ-5",
+          "self": "https://example.atlassian.net/rest/api/3/issue/10005",
+          "fields": {
+            "summary": "Health check",
+            "status": {
+              "self": "https://example.atlassian.net/rest/api/3/status/10000",
+              "description": "",
+              "iconUrl": "https://example.atlassian.net/",
+              "name": "To Do",
+              "id": "10000",
+              "statusCategory": {
+                "self": "https://example.atlassian.net/rest/api/3/statuscategory/2",
+                "id": 2,
+                "key": "new",
+                "colorName": "blue-gray",
+                "name": "To Do"
+              }
+            },
+            "priority": {
+              "self": "https://example.atlassian.net/rest/api/3/priority/3",
+              "iconUrl": "https://example.atlassian.net/images/icons/priorities/medium.svg",
+              "name": "Medium",
+              "id": "3"
+            },
+            "issuetype": {
+              "self": "https://example.atlassian.net/rest/api/3/issuetype/10001",
+              "id": "10001",
+              "description": "Functionality or a feature expressed as a user goal.",
+              "iconUrl": "https://example.atlassian.net/images/icons/story.svg",
+              "name": "Story",
+              "subtask": false,
+              "avatarId": 10315,
+              "hierarchyLevel": 0
+            }
+          }
+        },
+        "description": {
+          "type": "doc",
+          "version": 1,
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Health route."
+                }
+              ]
+            },
+            {
+              "type": "heading",
+              "attrs": {
+                "level": 3
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Checklist"
+                }
+              ]
+            },
+            {
+              "type": "bulletList",
+              "content": [
+                {
+                  "type": "listItem",
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Add GET /healthz"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "issuelinks": [],
+        "status": {
+          "self": "https://example.atlassian.net/rest/api/3/status/10000",
+          "description": "",
+          "iconUrl": "https://example.atlassian.net/",
+          "name": "To Do",
+          "id": "10000",
+          "statusCategory": {
+            "self": "https://example.atlassian.net/rest/api/3/statuscategory/2",
+            "id": 2,
+            "key": "new",
+            "colorName": "blue-gray",
+            "name": "To Do"
+          }
+        },
+        "priority": {
+          "self": "https://example.atlassian.net/rest/api/3/priority/3",
+          "iconUrl": "https://example.atlassian.net/images/icons/priorities/medium.svg",
+          "name": "Medium",
+          "id": "3"
+        },
+        "customfield_10100": {
+          "self": "https://example.atlassian.net/rest/api/3/customFieldOption/10200",
+          "value": "infra",
+          "id": "10200"
+        },
+        "customfield_10101": {
+          "self": "https://example.atlassian.net/rest/api/3/customFieldOption/10300",
+          "value": "low",
+          "id": "10300"
+        },
+        "customfield_10102": [
+          "src/app/health.py"
+        ],
+        "customfield_10103": [
+          "AC-003"
+        ],
+        "customfield_10104": null,
+        "customfield_10105": [
+          "@AC-003"
+        ]
+      }
+    }
+  ],
+  "isLast": true,
+  "names": {
+    "summary": "Summary",
+    "issuetype": "Issue Type",
+    "parent": "Parent",
+    "description": "Description",
+    "issuelinks": "Linked Issues",
+    "status": "Status",
+    "priority": "Priority",
+    "customfield_10100": "Factory layer",
+    "customfield_10101": "Factory risk",
+    "customfield_10102": "Factory files",
+    "customfield_10103": "Acceptance criteria",
+    "customfield_10104": "Business rules",
+    "customfield_10105": "Factory test IDs"
+  }
+}
