@@ -362,7 +362,8 @@ This plan covers all six epics for building the software factory. Each task is s
   - [ ] Build step bundles per the §7.5 table: research (base), plan (+ research note with cited IDs resolved to exact text), critique (+ plan + engineering rules, no research notes), implement (+ approved plan + critic findings)
   - [ ] Write bundles to `config.bundles_dir(run_id, story_id) / f"{task_id}.{step}.json"` (under `<workspace_root>/runs/<run-id>/bundles/<story-id>/`) per §7.13
   - [ ] Bundle never references paths outside `<workspace_root>` or the pack snapshot; never references `holdout/`
-  - [ ] Unit tests: linked IDs present, unlinked IDs absent, holdout path never referenced, bundle path under workspace_root
+  - [ ] Research and plan bundles include the task's earlier questions from its questions directory (`read_question_file`), with the owner's answer once one is recorded, so a resumed research session starts from them (decision 0029)
+  - [ ] Unit tests: linked IDs present, unlinked IDs absent, holdout path never referenced, bundle path under workspace_root, earlier questions included
 
 ---
 
@@ -378,7 +379,8 @@ This plan covers all six epics for building the software factory. Each task is s
   - [ ] Base on the OpenHands agent-server image if E1-S2-T2 confirms the Docker-workspace route (preliminary finding in docs/decisions/0003), otherwise `python:3.12-slim`; add Node.js 24 LTS from NodeSource; resolve Q8 first
   - [ ] Install `uv`; install the OpenHands agent runtime as the non-root user, as recorded in E1-S2-T2's decision record
   - [ ] Copy `hooks/` directory; set `WORKDIR /workspace` (the app worktree mount point per §7.13)
-  - [ ] Declare three mount points: `/workspace` (story worktree, read-write), `/pack` (pack snapshot, read-only), `/bundle` (task bundle, read-only)
+  - [ ] Declare four mount points: `/workspace` (story worktree, read-write), `/pack` (pack snapshot, read-only), `/bundle` (task bundle, read-only), `/questions` (the task's `questions_dir(config.rpi_dir(...))`, read-write; decision 0029 adds this fourth mount to §7.13)
+  - [ ] Launch the spec server with `spec_mcp_config("/pack", python=<container python>, questions_dir="/questions")`; no `DATABASE_URL` in the container (decision 0029)
   - [ ] Add a non-root user `builder`; run all subsequent commands as that user
   - [ ] Document in a comment that `/workspace` is the app repo root, so pack paths like `src/domain/` resolve to `/workspace/src/domain/`
   - [ ] Verify python, node, and OpenHands runtime versions; verify USER is not root
@@ -519,7 +521,7 @@ This plan covers all six epics for building the software factory. Each task is s
 - **Brief sections:** 7.10
 - **Subtasks:**
   - [ ] Define `StopCode` enum: MISSING_INFO, CONFLICT, RETRY_LIMIT, LIMIT, PERMISSION, POLICY, SAFETY
-  - [ ] Implement detection for each: attempt count ≥ 3 → RETRY_LIMIT; raise_question → MISSING_INFO/CONFLICT; hook block → POLICY; infra check → PERMISSION; agent flag → SAFETY; timer → LIMIT; budget → LIMIT
+  - [ ] Implement detection for each: attempt count ≥ 3 → RETRY_LIMIT; raise_question → after every session run `import_questions(questions_dir(config.rpi_dir(...)), ...)` with the index's IDs, then any imported row → its code, and any invalid question file → SAFETY (decision 0029); hook block → POLICY; infra check → PERMISSION; agent flag → SAFETY; timer → LIMIT; budget → LIMIT
   - [ ] Add the §7.10 critique rows: 3 `revise` verdicts → RETRY_LIMIT; `block` → the code in the verdict; Jira drift findings (E0-S7-T2) → MISSING_INFO; task budget → LIMIT
   - [ ] Add conditional edge: `should_escalate(state) -> bool` routing to escalation node
   - [ ] Unit tests with FakeAgentRunner scripted to trigger each stop code and each critique verdict; assert correct code and routing

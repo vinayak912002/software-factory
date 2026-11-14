@@ -8,8 +8,9 @@ This module serves five tools. The first four read from a
 - ``get_section(file, heading)``: the exact text of one section;
 - ``search_spec(query)``: IDs and locations only, never text, so the agent must then
   fetch the exact text with one of the tools above;
-- ``raise_question(code, ids, question, options)``: records a blocking question as an
-  open ``escalations`` row and returns a stop signal (decision 0028).
+- ``raise_question(code, ids, question, options)``: records a blocking question and
+  returns a stop signal (decision 0028). In the builder container it writes a question
+  file, which the factory imports into ``escalations`` after the session (decision 0029).
 
 A lookup that finds nothing returns ``{"error": "ID not found: BR-99"}`` instead of
 raising, so the agent sees a plain answer it can act on (decision 0027). Text is
@@ -24,7 +25,6 @@ from __future__ import annotations
 
 import argparse
 import sys
-import uuid
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -33,10 +33,9 @@ from mcp.server.mcpserver import MCPServer
 
 from factory.escalation.questions import (
     QUESTION_STOP_CODES,
-    QuestionContext,
     QuestionError,
     QuestionRecorder,
-    database_recorder,
+    file_recorder,
     validate_question,
 )
 from factory.spec.index import SpecIndex, SpecLookupError, build_spec_index
@@ -166,8 +165,8 @@ def raise_question(
     """
     if recorder is None:
         return {
-            "error": "raise_question is not connected to a run on this server; stop and put "
-            "the question in your final message"
+            "error": "raise_question has nowhere to record questions on this server; stop "
+            "and put the question in your final message"
         }
     try:
         checked = validate_question(code, ids, question, options)
@@ -191,9 +190,9 @@ def raise_question(
 def create_spec_server(index: SpecIndex, recorder: QuestionRecorder | None = None) -> MCPServer:
     """Build the MCP server for ``index``.
 
-    ``recorder`` stores what ``raise_question`` receives (normally
-    :func:`~factory.escalation.questions.database_recorder` for one run and task). Without
-    one, ``raise_question`` is still listed but answers with an error.
+    ``recorder`` stores what ``raise_question`` receives: in the builder container
+    :func:`~factory.escalation.questions.file_recorder` (decision 0029). Without one,
+    ``raise_question`` is still listed but answers with an error.
     """
     server: MCPServer = MCPServer(
         name=SERVER_NAME,
@@ -235,8 +234,7 @@ def spec_mcp_config(
     pack_path: Path | str,
     *,
     python: str = sys.executable,
-    context: QuestionContext | None = None,
-    env: dict[str, str] | None = None,
+    questions_dir: Path | str | None = None,
 ) -> dict[str, dict[str, Any]]:
     """The ``mcp_config`` that makes an OpenHands agent launch this server over stdio.
 
@@ -244,43 +242,29 @@ def spec_mcp_config(
     the place the agent runs (inside the builder container, its own Python), and
     ``pack_path`` is the pack as that place sees it (``/pack`` in the container).
 
-    ``context`` connects ``raise_question`` to a run, story and task. The server then
-    needs ``DATABASE_URL``. A stdio server inherits only a few safe variables, so pass
-    it in ``env`` (decision 0028).
+    ``questions_dir`` is where ``raise_question`` writes question files, as that place
+    sees it. The factory imports them into ``escalations`` after the session with
+    :func:`~factory.escalation.questions.import_questions` (decision 0029).
     """
     args = ["-m", "factory.spec.mcp_server", "--pack", str(pack_path)]
-    if context is not None:
-        args += ["--run-id", str(context.run_id)]
-        if context.story_id is not None:
-            args += ["--story-id", str(context.story_id)]
-        if context.task_id is not None:
-            args += ["--task-id", str(context.task_id)]
-    entry: dict[str, Any] = {"command": python, "args": args}
-    if env:
-        entry["env"] = dict(env)
-    return {SERVER_NAME: entry}
+    if questions_dir is not None:
+        args += ["--questions-dir", str(questions_dir)]
+    return {SERVER_NAME: {"command": python, "args": args}}
 
 
 def main(argv: Sequence[str] | None = None) -> None:
     """Build the index for ``--pack`` and serve it over stdio until the client closes.
 
-    With ``--run-id`` (and optionally ``--story-id`` and ``--task-id``), ``raise_question``
-    writes to the database at ``DATABASE_URL``.
+    With ``--questions-dir``, ``raise_question`` writes one JSON file per question there.
+    Without it, ``raise_question`` answers with an error.
     """
     parser = argparse.ArgumentParser(prog="python -m factory.spec.mcp_server")
     parser.add_argument("--pack", required=True, help="Pack directory (holds build-input/)")
-    parser.add_argument("--run-id", type=uuid.UUID, help="Run that raised questions belong to")
-    parser.add_argument("--story-id", type=uuid.UUID, help="Story of the task, if any")
-    parser.add_argument("--task-id", type=uuid.UUID, help="Task the session works on, if any")
+    parser.add_argument(
+        "--questions-dir", type=Path, help="Directory raise_question writes question files to"
+    )
     args = parser.parse_args(argv)
-    if args.run_id is None and (args.story_id is not None or args.task_id is not None):
-        parser.error("--story-id and --task-id need --run-id")
-    recorder: QuestionRecorder | None = None
-    if args.run_id is not None:
-        from factory.db.session import get_session_factory
-
-        context = QuestionContext(args.run_id, args.story_id, args.task_id)
-        recorder = database_recorder(get_session_factory(), context)
+    recorder = file_recorder(args.questions_dir) if args.questions_dir is not None else None
     create_spec_server(build_spec_index(args.pack), recorder).run("stdio")
 
 

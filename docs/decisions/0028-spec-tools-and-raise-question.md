@@ -1,7 +1,7 @@
 # 0028 · `get_section`, `search_spec`, and `raise_question` on the spec server
 
 - Date: 2026-11-14
-- Status: Accepted (interpretations; the owner may overturn any of them)
+- Status: Accepted (interpretations; the owner may overturn any of them). Item 6 and the open question are superseded by decision 0029 (owner chose option (b))
 - Brief sections: 7.3, 7.10
 - Builds on: decision 0027 (MCP SDK API, error results), decision 0014 (`escalations` table)
 - Task: E1-S3-T2

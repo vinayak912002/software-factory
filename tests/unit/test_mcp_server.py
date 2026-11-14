@@ -36,13 +36,19 @@ from factory.db.models import (
 from factory.db.session import get_session_factory
 from factory.escalation.questions import (
     QUESTION_STOP_CODES,
+    ImportResult,
     QuestionContext,
     QuestionError,
+    QuestionRecorder,
     database_recorder,
+    file_recorder,
+    import_questions,
+    questions_dir,
     validate_question,
+    write_question_file,
 )
 from factory.spec import build_spec_index
-from factory.spec.mcp_server import STOP_KEY, create_spec_server, main, spec_mcp_config
+from factory.spec.mcp_server import STOP_KEY, create_spec_server, spec_mcp_config
 
 RULES = """# 02 Business Rules
 
@@ -391,12 +397,7 @@ def _escalations(engine: Engine) -> list[Escalation]:
         return list(session.scalars(select(Escalation)))
 
 
-def _ask(
-    pack: Path, engine: Engine | None, context: QuestionContext | None, args: dict[str, Any]
-) -> CallToolResult:
-    recorder = None
-    if engine is not None and context is not None:
-        recorder = database_recorder(get_session_factory(engine), context)
+def _ask(pack: Path, recorder: QuestionRecorder | None, args: dict[str, Any]) -> CallToolResult:
     server = create_spec_server(build_spec_index(pack), recorder)
 
     async def go() -> CallToolResult:
@@ -406,6 +407,16 @@ def _ask(
     return _run(go)
 
 
+def _import(
+    directory: Path, engine: Engine, context: QuestionContext, pack: Path | None = None
+) -> ImportResult:
+    known = None
+    if pack is not None:
+        index = build_spec_index(pack)
+        known = lambda ident: ident in index.all_ids()  # noqa: E731
+    return import_questions(directory, get_session_factory(engine), context, known)
+
+
 QUESTION: dict[str, Any] = {
     "code": "STUCK-CONFLICT",
     "ids": ["AC-001", "BR-01"],
@@ -413,15 +424,47 @@ QUESTION: dict[str, Any] = {
     "options": ["Stale after 7 full days", "Stale from day 7"],
 }
 
+ALLOWED = "STUCK-MISSING-INFO, STUCK-CONFLICT, STUCK-POLICY, STUCK-SAFETY"
 
-def test_raise_question_writes_an_open_escalation_row(
-    pack: Path, db_engine: Engine, context: QuestionContext
+
+def test_raise_question_writes_a_question_file_and_returns_a_stop_signal(
+    pack: Path, tmp_path: Path
 ) -> None:
-    result = _ask(pack, db_engine, context, QUESTION)
+    questions = tmp_path / "rpi" / "S-1" / "T-1" / "questions"
+    result = _ask(pack, file_recorder(questions), QUESTION)
 
-    rows = _escalations(db_engine)
-    assert len(rows) == 1
-    row = rows[0]
+    files = list(questions.iterdir())
+    assert len(files) == 1
+    assert result.is_error is False
+    assert result.structured_content is not None
+    assert result.structured_content[STOP_KEY] is True
+    assert result.structured_content["stop_code"] == "STUCK-CONFLICT"
+    assert "Stop work" in result.structured_content["message"]
+    escalation_id = result.structured_content["escalation_id"]
+    assert files[0].name == f"{escalation_id}.json"
+    assert json.loads(files[0].read_text(encoding="utf-8")) == {
+        "escalation_id": escalation_id,
+        "code": "STUCK-CONFLICT",
+        "ids": ["AC-001", "BR-01"],
+        "question": QUESTION["question"],
+        "options": QUESTION["options"],
+    }
+    assert json.loads(_text(result)) == result.structured_content
+
+
+def test_import_writes_an_open_escalation_row_with_the_file_id(
+    pack: Path, tmp_path: Path, db_engine: Engine, context: QuestionContext
+) -> None:
+    questions = tmp_path / "questions"
+    asked = _ask(pack, file_recorder(questions), QUESTION)
+    assert asked.structured_content is not None
+
+    result = _import(questions, db_engine, context, pack)
+
+    (row,) = _escalations(db_engine)
+    assert result.imported == [row.id]
+    assert result.invalid == []
+    assert str(row.id) == asked.structured_content["escalation_id"]
     assert (row.run_id, row.story_id, row.task_id) == (
         context.run_id,
         context.story_id,
@@ -436,22 +479,115 @@ def test_raise_question_writes_an_open_escalation_row(
     assert row.issue_ref is None
     assert row.answer is None
 
-    assert result.is_error is False
-    assert result.structured_content is not None
-    assert result.structured_content[STOP_KEY] is True
-    assert result.structured_content["escalation_id"] == str(row.id)
-    assert result.structured_content["stop_code"] == "STUCK-CONFLICT"
-    assert "Stop work" in result.structured_content["message"]
-    assert json.loads(_text(result)) == result.structured_content
+
+def test_import_twice_adds_nothing_the_second_time(
+    pack: Path, tmp_path: Path, db_engine: Engine, context: QuestionContext
+) -> None:
+    questions = tmp_path / "questions"
+    _ask(pack, file_recorder(questions), QUESTION)
+    _ask(pack, file_recorder(questions), {**QUESTION, "code": "STUCK-MISSING-INFO"})
+
+    first = _import(questions, db_engine, context)
+    second = _import(questions, db_engine, context)
+
+    assert len(first.imported) == 2
+    assert second.imported == []
+    assert sorted(second.already_imported) == sorted(first.imported)
+    assert len(_escalations(db_engine)) == 2
 
 
-def test_raise_question_cleans_ids_and_options(
+def test_import_of_a_missing_directory_imports_nothing(
+    tmp_path: Path, db_engine: Engine, context: QuestionContext
+) -> None:
+    result = _import(tmp_path / "nope", db_engine, context)
+
+    assert result == ImportResult()
+
+
+def _good_file(directory: Path) -> tuple[Path, dict[str, Any]]:
+    raised = write_question_file(
+        directory, validate_question("STUCK-MISSING-INFO", ["BR-02"], "Which directory?", [])
+    )
+    path = directory / f"{raised.escalation_id}.json"
+    return path, json.loads(path.read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize(
+    ("tamper", "problem"),
+    [
+        (lambda p, d: p.rename(p.with_name("question.json")), "file name is not"),
+        (lambda p, d: p.write_text("{not json", encoding="utf-8"), "unreadable question file"),
+        (lambda p, d: p.write_text(json.dumps([1]), encoding="utf-8"), "keys must be exactly"),
+        (
+            lambda p, d: p.write_text(json.dumps({**d, "run_id": "x"}), encoding="utf-8"),
+            "keys must be exactly",
+        ),
+        (
+            lambda p, d: p.write_text(
+                json.dumps({**d, "escalation_id": str(uuid.uuid4())}), encoding="utf-8"
+            ),
+            "escalation_id does not match the file name",
+        ),
+        (
+            lambda p, d: p.write_text(json.dumps({**d, "code": "STUCK-LIMIT"}), encoding="utf-8"),
+            "STUCK-LIMIT is detected by the factory",
+        ),
+        (
+            lambda p, d: p.write_text(json.dumps({**d, "ids": "BR-02"}), encoding="utf-8"),
+            "ids must be a list of strings",
+        ),
+        (
+            lambda p, d: p.write_text(json.dumps({**d, "ids": ["BR-77"]}), encoding="utf-8"),
+            "ID not found: BR-77",
+        ),
+    ],
+)
+def test_import_reports_tampered_files_and_imports_none(
+    pack: Path,
+    tmp_path: Path,
+    db_engine: Engine,
+    context: QuestionContext,
+    tamper: Callable[[Path, dict[str, Any]], object],
+    problem: str,
+) -> None:
+    questions = tmp_path / "questions"
+    path, data = _good_file(questions)
+    tamper(path, data)
+
+    result = _import(questions, db_engine, context, pack)
+
+    assert result.imported == []
+    assert len(result.invalid) == 1
+    assert problem in result.invalid[0][1]
+    assert _escalations(db_engine) == []
+
+
+def test_import_ignores_temporary_files(
+    tmp_path: Path, db_engine: Engine, context: QuestionContext
+) -> None:
+    questions = tmp_path / "questions"
+    questions.mkdir()
+    (questions / f".{uuid.uuid4()}.json.tmp").write_text("{", encoding="utf-8")
+
+    assert _import(questions, db_engine, context) == ImportResult()
+
+
+def test_database_recorder_writes_the_row_directly(
     pack: Path, db_engine: Engine, context: QuestionContext
 ) -> None:
+    result = _ask(pack, database_recorder(get_session_factory(db_engine), context), QUESTION)
+
+    (row,) = _escalations(db_engine)
+    assert result.structured_content is not None
+    assert result.structured_content["escalation_id"] == str(row.id)
+    assert row.task_id == context.task_id
+
+
+def test_raise_question_cleans_ids_and_options(pack: Path, tmp_path: Path) -> None:
+    questions = tmp_path / "questions"
     _ask(
         pack,
-        db_engine,
-        context,
+        file_recorder(questions),
         {
             "code": " STUCK-MISSING-INFO ",
             "ids": [" BR-02", "BR-02 "],
@@ -460,14 +596,12 @@ def test_raise_question_cleans_ids_and_options(
         },
     )
 
-    (row,) = _escalations(db_engine)
-    assert row.stop_code is StopCode.MISSING_INFO
-    assert row.ids == ["BR-02"]
-    assert row.question == "Which cache directory on Windows?"
-    assert row.options == []
-
-
-ALLOWED = "STUCK-MISSING-INFO, STUCK-CONFLICT, STUCK-POLICY, STUCK-SAFETY"
+    (path,) = questions.iterdir()
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert data["code"] == "STUCK-MISSING-INFO"
+    assert data["ids"] == ["BR-02"]
+    assert data["question"] == "Which cache directory on Windows?"
+    assert data["options"] == []
 
 
 @pytest.mark.parametrize(
@@ -487,24 +621,21 @@ ALLOWED = "STUCK-MISSING-INFO, STUCK-CONFLICT, STUCK-POLICY, STUCK-SAFETY"
     ],
 )
 def test_invalid_question_returns_error_and_writes_nothing(
-    pack: Path,
-    db_engine: Engine,
-    context: QuestionContext,
-    changes: dict[str, Any],
-    error: str,
+    pack: Path, tmp_path: Path, changes: dict[str, Any], error: str
 ) -> None:
-    result = _ask(pack, db_engine, context, {**QUESTION, **changes})
+    questions = tmp_path / "questions"
+    result = _ask(pack, file_recorder(questions), {**QUESTION, **changes})
 
     assert result.is_error is False
     assert result.structured_content == {"error": error}
-    assert _escalations(db_engine) == []
+    assert not questions.exists()
 
 
 def test_raise_question_without_a_recorder_returns_error(pack: Path) -> None:
-    result = _ask(pack, None, None, QUESTION)
+    result = _ask(pack, None, QUESTION)
 
     assert result.structured_content is not None
-    assert "not connected to a run" in result.structured_content["error"]
+    assert "nowhere to record questions" in result.structured_content["error"]
     assert STOP_KEY not in result.structured_content
 
 
@@ -522,55 +653,48 @@ def test_question_stop_codes_are_the_person_decisions() -> None:
     }
 
 
-def test_spec_mcp_config_passes_context_and_env(pack: Path) -> None:
-    run_id, story_id, task_id = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
-    config = spec_mcp_config(
-        pack,
-        python="python",
-        context=QuestionContext(run_id, story_id, task_id),
-        env={"DATABASE_URL": "postgresql+psycopg://x@db/factory"},
-    )
+def test_questions_dir_is_inside_the_task_rpi_dir(tmp_path: Path) -> None:
+    rpi = tmp_path / "runs" / "R" / "rpi" / "S" / "T"
 
-    assert config["spec"]["args"] == [
-        "-m",
-        "factory.spec.mcp_server",
-        "--pack",
-        str(pack),
-        "--run-id",
-        str(run_id),
-        "--story-id",
-        str(story_id),
-        "--task-id",
-        str(task_id),
-    ]
-    assert config["spec"]["env"] == {"DATABASE_URL": "postgresql+psycopg://x@db/factory"}
-    run_only = spec_mcp_config(pack, python="python", context=QuestionContext(run_id))
-    assert run_only["spec"]["args"][-2:] == ["--run-id", str(run_id)]
-    assert "env" not in run_only["spec"]
+    assert questions_dir(rpi) == rpi / "questions"
 
 
-def test_main_rejects_task_id_without_run_id(pack: Path) -> None:
-    with pytest.raises(SystemExit) as exc:
-        main(["--pack", str(pack), "--task-id", str(uuid.uuid4())])
-    assert exc.value.code == 2
+def test_spec_mcp_config_passes_the_questions_dir(pack: Path) -> None:
+    config = spec_mcp_config(pack, python="python", questions_dir="/questions")
+
+    assert config == {
+        "spec": {
+            "command": "python",
+            "args": [
+                "-m",
+                "factory.spec.mcp_server",
+                "--pack",
+                str(pack),
+                "--questions-dir",
+                "/questions",
+            ],
+        }
+    }
 
 
-def test_raise_question_over_stdio_writes_to_the_database(
-    pack: Path, db_engine: Engine, context: QuestionContext
+def test_raise_question_over_stdio_then_import(
+    pack: Path, tmp_path: Path, db_engine: Engine, context: QuestionContext
 ) -> None:
-    url = db_engine.url.render_as_string(hide_password=False)
-    entry = spec_mcp_config(
-        pack, python=sys.executable, context=context, env={"DATABASE_URL": url}
-    )["spec"]
-    params = StdioServerParameters(command=entry["command"], args=entry["args"], env=entry["env"])
+    # The way a builder session runs: the server writes the file, the factory imports it.
+    questions = tmp_path / "questions"
+    entry = spec_mcp_config(pack, python=sys.executable, questions_dir=questions)["spec"]
+    params = StdioServerParameters(command=entry["command"], args=entry["args"])
 
     async def go() -> CallToolResult:
         async with Client(params) as client:
             return await client.call_tool("raise_question", QUESTION)
 
-    result = _run(go)
+    asked = _run(go)
+    result = _import(questions, db_engine, context, pack)
+
     (row,) = _escalations(db_engine)
-    assert result.structured_content is not None
-    assert result.structured_content[STOP_KEY] is True
-    assert result.structured_content["escalation_id"] == str(row.id)
+    assert asked.structured_content is not None
+    assert asked.structured_content[STOP_KEY] is True
+    assert asked.structured_content["escalation_id"] == str(row.id)
+    assert result.imported == [row.id]
     assert row.task_id == context.task_id
