@@ -1,0 +1,531 @@
+"""Real agent sessions on the OpenHands SDK (brief §7.6, §7.16, §7.17; decision 0026).
+
+:class:`OpenHandsAgentRunner` satisfies :class:`~factory.agents.runner.AgentRunner`. For each
+session it:
+
+1. caps the spend at what is left of the task budget and the run budget;
+2. issues a proxy session key allowed only the session's tier model (§7.17);
+3. hands an :class:`ExecutionRequest` to a :class:`SessionExecutor`, whose ``LLM`` uses the
+   proxy as ``base_url`` and the session key as ``api_key``;
+4. reads the proxy's spend for the key, then revokes the key, on success, failure, and
+   timeout alike;
+5. prices the session from the SDK's metrics, or from token usage times the tier's
+   ``price_per_mtok`` when the SDK did not price every call, and logs a ``cost_mismatch``
+   event when that differs from the proxy's spend.
+
+Where the agent loop runs is the executor's job. :class:`InProcessExecutor` runs it in the
+current process (this is what runs inside the builder container); the orchestrator-side
+:class:`BuilderContainerExecutor` that starts that container is stubbed until the builder
+image exists (E1-S5-T1, E1-S6-T1).
+
+SDK API used (``openhands-sdk`` 1.62.0, confirmed from the installed source; decision 0026):
+``LLM(model="litellm_proxy/<model>", base_url, api_key, reasoning_effort, usage_id)``;
+``Agent(llm, tools=[Tool(name="FinishTool", params={"response_schema": M})],
+include_default_tools=[], mcp_config)``; ``Conversation(agent, workspace,
+max_iteration_per_run, max_budget_per_run, hook_config, visualizer=None)``;
+``send_message`` then ``run``; ``conversation_stats.get_combined_metrics()``.
+
+The SDK is imported lazily, so importing :mod:`factory` does not load it. The factory never
+reads ``ANTHROPIC_API_KEY``.
+"""
+
+from __future__ import annotations
+
+import concurrent.futures
+import logging
+from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Protocol
+
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError
+
+from factory.agents.proxy_keys import ProxyAdminClient, ProxyError, SessionKey
+from factory.agents.runner import ModelSpec, SessionResult
+from factory.config import FactoryConfig, Prices
+from factory.db.models import CostMethod, Role, SessionStatus, StopCode
+
+if TYPE_CHECKING:
+    from openhands.sdk import LLM, Agent, LocalConversation, Tool
+    from openhands.sdk.hooks import HookConfig
+
+logger = logging.getLogger(__name__)
+
+#: Role system prompts, one ``<role>.md`` per role (§7.6), added by each role's own task.
+PROMPTS_DIR = Path(__file__).parent / "prompts"
+#: LiteLLM's provider prefix for a model served by a LiteLLM proxy (decision 0026).
+PROXY_MODEL_PREFIX = "litellm_proxy/"
+#: ``ConversationErrorEvent.code`` values the SDK emits when a run hits a limit.
+LIMIT_ERROR_CODES = frozenset({"MaxIterationsReached", "MaxBudgetReached"})
+#: The name the SDK gives ``FinishTool`` (class name in snake case, minus ``_tool``).
+FINISH_TOOL_NAME = "finish"
+
+#: ``(kind, message, data)``; persisted to ``events`` by the caller.
+EventSink = Callable[[str, str, dict[str, Any]], None]
+
+
+def _log_event(kind: str, message: str, data: dict[str, Any]) -> None:
+    logger.warning("%s: %s %s", kind, message, data)
+
+
+class BudgetExhaustedError(Exception):
+    """No budget is left for another session (§7.16)."""
+
+    stop_code = StopCode.LIMIT
+
+
+class BudgetView(Protocol):
+    """What is left to spend; the orchestrator computes it from the ``costs`` table."""
+
+    def task_remaining_usd(self, task_id: str) -> float: ...
+
+    def run_remaining_usd(self) -> float: ...
+
+
+# --------------------------------------------------------------------------- requests
+
+
+class LlmSettings(BaseModel):
+    """Everything the SDK's ``LLM`` is built from. Only the proxy is ever the ``base_url``."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    model: str = Field(min_length=1)
+    base_url: str = Field(min_length=1)
+    api_key: SecretStr
+    effort: str = Field(min_length=1)
+    usage_id: str = Field(min_length=1)
+
+
+class ExecutionRequest(BaseModel):
+    """One session, ready to run."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, arbitrary_types_allowed=True)
+
+    role: Role
+    task_id: str
+    instruction: str
+    llm: LlmSettings
+    max_turns: int = Field(gt=0)
+    max_budget_usd: float = Field(gt=0)
+    output_schema: type[BaseModel] | None = None
+    mcp_config: dict[str, Any] = Field(default_factory=dict)
+    #: An ``openhands.sdk.hooks.HookConfig``; the guards are built in E1-S5-T2.
+    hook_config: Any = None
+
+
+class ExecutionOutcome(BaseModel):
+    """What the executor saw; the runner turns it into a :class:`SessionResult`."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    status: SessionStatus
+    structured_output: dict[str, Any] | None = None
+    #: Model calls made, and how many of them the SDK priced.
+    llm_calls: int = Field(default=0, ge=0)
+    priced_calls: int = Field(default=0, ge=0)
+    sdk_cost_usd: float = Field(default=0.0, ge=0)
+    input_tokens: int = Field(default=0, ge=0)
+    output_tokens: int = Field(default=0, ge=0)
+    error_code: str | None = None
+    error_detail: str | None = None
+
+
+class SessionExecutor(Protocol):
+    """Runs an :class:`ExecutionRequest` somewhere and reports the outcome."""
+
+    #: The proxy address the agent loop reaches; the runner checks it is a configured one.
+    proxy_base_url: str
+
+    def bundle_path_for_agent(self, bundle_path: Path) -> str:
+        """The bundle's path as the agent sees it."""
+        ...
+
+    def execute(self, request: ExecutionRequest) -> ExecutionOutcome: ...
+
+
+# --------------------------------------------------------------------------- SDK wiring
+
+
+def sdk_model_name(spec: ModelSpec) -> str:
+    """The SDK model string for a tier model served by the proxy."""
+    return PROXY_MODEL_PREFIX + spec.model
+
+
+def build_llm(settings: LlmSettings) -> LLM:
+    """The SDK ``LLM``: proxy ``base_url``, session-key ``api_key``, the tier's effort."""
+    from openhands.sdk import LLM
+
+    return LLM(
+        model=settings.model,
+        base_url=settings.base_url,
+        api_key=settings.api_key,
+        reasoning_effort=settings.effort,
+        usage_id=settings.usage_id,
+    )
+
+
+def build_agent(
+    llm: LLM,
+    output_schema: type[BaseModel] | None,
+    mcp_config: Mapping[str, Any] | None = None,
+    tools: Sequence[Tool] = (),
+) -> Agent:
+    """An agent whose ``finish`` tool carries ``output_schema`` when one is given."""
+    from openhands.sdk import Agent, Tool
+
+    specs = list(tools)
+    if output_schema is not None:
+        specs.append(Tool(name="FinishTool", params={"response_schema": output_schema}))
+        defaults: list[str] = []
+    else:
+        defaults = ["FinishTool"]
+    return Agent(
+        llm=llm,
+        tools=specs,
+        include_default_tools=defaults,
+        mcp_config=dict(mcp_config or {}),
+    )
+
+
+def map_status(
+    execution_status: str, error_code: str | None, missing_output: bool
+) -> SessionStatus:
+    """SDK end state to handoff status: a hit limit stops, an error or stuck loop fails."""
+    if error_code in LIMIT_ERROR_CODES:
+        return SessionStatus.STOPPED
+    if execution_status == "finished":
+        return SessionStatus.FAILED if missing_output else SessionStatus.DONE
+    if execution_status in {"error", "stuck"}:
+        return SessionStatus.FAILED
+    return SessionStatus.STOPPED
+
+
+def _structured_output(
+    conversation: LocalConversation, output_schema: type[BaseModel], events: Sequence[Any]
+) -> dict[str, Any] | None:
+    try:
+        finish = conversation.agent.tools_map[FINISH_TOOL_NAME]
+        parsed = finish.parse_last_response(events)
+    except (RuntimeError, KeyError, ValueError, ValidationError):
+        return None
+    if parsed is None:
+        return None
+    raw = parsed.model_dump(mode="json") if isinstance(parsed, BaseModel) else parsed
+    try:
+        return output_schema.model_validate(raw).model_dump(mode="json")
+    except ValidationError:
+        return None
+
+
+def outcome_from_conversation(
+    conversation: LocalConversation,
+    output_schema: type[BaseModel] | None,
+    run_error: BaseException | None = None,
+) -> ExecutionOutcome:
+    """Read status, structured output, cost, and tokens from a finished conversation."""
+    from openhands.sdk.event.conversation_error import ConversationErrorEvent
+
+    events = list(conversation.state.events)
+    last_error = next((e for e in reversed(events) if isinstance(e, ConversationErrorEvent)), None)
+    structured = _structured_output(conversation, output_schema, events) if output_schema else None
+    metrics = conversation.conversation_stats.get_combined_metrics()
+    usage = metrics.accumulated_token_usage
+    error_code = last_error.code if last_error else None
+    error_detail = last_error.detail if last_error else None
+    if run_error is not None and error_code is None:
+        error_code, error_detail = type(run_error).__name__, str(run_error)
+    status = map_status(
+        str(conversation.state.execution_status.value),
+        error_code,
+        missing_output=output_schema is not None and structured is None,
+    )
+    return ExecutionOutcome(
+        status=status,
+        structured_output=structured,
+        llm_calls=len(metrics.token_usages),
+        priced_calls=len(metrics.costs),
+        sdk_cost_usd=metrics.accumulated_cost,
+        input_tokens=usage.prompt_tokens if usage else 0,
+        output_tokens=usage.completion_tokens if usage else 0,
+        error_code=error_code,
+        error_detail=error_detail,
+    )
+
+
+def run_conversation(
+    request: ExecutionRequest, workspace: Path, tools: Sequence[Tool] = ()
+) -> ExecutionOutcome:
+    """Run one session in this process, with ``workspace`` as the agent's working directory."""
+    from openhands.sdk import Conversation
+    from openhands.sdk.conversation.exceptions import ConversationRunError
+
+    agent = build_agent(build_llm(request.llm), request.output_schema, request.mcp_config, tools)
+    hook_config: HookConfig | None = request.hook_config
+    conversation = Conversation(
+        agent=agent,
+        workspace=str(workspace),
+        max_iteration_per_run=request.max_turns,
+        max_budget_per_run=request.max_budget_usd,
+        hook_config=hook_config,
+        visualizer=None,
+    )
+    # The SDK's ``@observe`` decorator erases these two methods' types (P is inferred as
+    # Never when no formatter is passed), so call them untyped.
+    runnable: Any = conversation
+    run_error: BaseException | None = None
+    try:
+        runnable.send_message(request.instruction)
+        runnable.run()
+    except ConversationRunError as error:
+        run_error = error
+    try:
+        return outcome_from_conversation(conversation, request.output_schema, run_error)
+    finally:
+        conversation.close()
+
+
+class InProcessExecutor:
+    """Runs the agent loop in this process. Used inside the builder container (decision 0026).
+
+    Agent tools act on ``workspace``, so never point this at a host directory without the
+    builder container's isolation and guards.
+    """
+
+    def __init__(
+        self,
+        proxy_base_url: str,
+        workspace: Path,
+        tools_for_role: Callable[[Role], Sequence[Tool]] | None = None,
+    ) -> None:
+        self.proxy_base_url = proxy_base_url
+        self.workspace = workspace
+        self._tools_for_role = tools_for_role
+
+    def bundle_path_for_agent(self, bundle_path: Path) -> str:
+        return str(bundle_path)
+
+    def execute(self, request: ExecutionRequest) -> ExecutionOutcome:
+        tools = self._tools_for_role(request.role) if self._tools_for_role else ()
+        return run_conversation(request, self.workspace, tools)
+
+
+class BuilderContainerExecutor:
+    """Starts the builder container that runs :class:`InProcessExecutor` (decision 0026).
+
+    Not built yet: it needs the builder image (E1-S5-T1) and the workspace mounts
+    (E1-S6-T1). The agent sees the bundle at ``/bundle`` (§7.13).
+    """
+
+    def __init__(self, proxy_base_url: str) -> None:
+        self.proxy_base_url = proxy_base_url
+
+    def bundle_path_for_agent(self, bundle_path: Path) -> str:
+        return f"/bundle/{bundle_path.name}"
+
+    def execute(self, request: ExecutionRequest) -> ExecutionOutcome:
+        raise NotImplementedError(
+            "BuilderContainerExecutor needs the builder image (E1-S5-T1) and the "
+            "workspace mounts (E1-S6-T1); see decision 0026"
+        )
+
+
+# --------------------------------------------------------------------------- cost
+
+
+def computed_cost(input_tokens: int, output_tokens: int, prices: Prices) -> float:
+    """Token usage times the tier's prices (USD per million tokens)."""
+    return (input_tokens * prices.input + output_tokens * prices.output) / 1_000_000
+
+
+def session_cost(outcome: ExecutionOutcome, prices: Prices) -> tuple[float, CostMethod]:
+    """The SDK's cost when it priced every call; otherwise computed from tokens (§7.11)."""
+    if outcome.priced_calls >= outcome.llm_calls:
+        return outcome.sdk_cost_usd, CostMethod.SDK
+    return computed_cost(outcome.input_tokens, outcome.output_tokens, prices), CostMethod.COMPUTED
+
+
+def costs_match(
+    factory_cost: float, proxy_cost: float, abs_tolerance: float, rel_tolerance: float
+) -> bool:
+    """True when the two numbers differ by no more than the larger tolerance."""
+    allowed = max(abs_tolerance, rel_tolerance * max(factory_cost, proxy_cost))
+    return abs(factory_cost - proxy_cost) <= allowed
+
+
+# --------------------------------------------------------------------------- runner
+
+
+class OpenHandsAgentRunner:
+    """:class:`~factory.agents.runner.AgentRunner` backed by the OpenHands SDK and the proxy."""
+
+    def __init__(
+        self,
+        config: FactoryConfig,
+        run_id: str,
+        proxy: ProxyAdminClient,
+        executor: SessionExecutor,
+        budget: BudgetView,
+        *,
+        on_event: EventSink | None = None,
+        prompts_dir: Path = PROMPTS_DIR,
+        mcp_config: Mapping[str, Any] | None = None,
+        hook_config: HookConfig | None = None,
+        timeout_seconds: float | None = None,
+        cost_abs_tolerance_usd: float = 1e-6,
+        cost_rel_tolerance: float = 0.01,
+    ) -> None:
+        allowed = {
+            config.env.llm_proxy_url.rstrip("/"),
+            config.llm_proxy.url_for_containers.rstrip("/"),
+        }
+        if executor.proxy_base_url.rstrip("/") not in allowed:
+            raise ValueError(
+                f"executor proxy URL {executor.proxy_base_url!r} is not a configured "
+                "LLM proxy address (LLM_PROXY_URL or llm_proxy.url_for_containers)"
+            )
+        self.config = config
+        self.run_id = run_id
+        self.proxy = proxy
+        self.executor = executor
+        self.budget = budget
+        self._on_event = on_event or _log_event
+        self.prompts_dir = prompts_dir
+        self.mcp_config = dict(mcp_config or {})
+        self.hook_config = hook_config
+        ttl_minutes = config.llm_proxy.session_key_ttl_minutes
+        self.timeout_seconds = timeout_seconds if timeout_seconds is not None else ttl_minutes * 60
+        self._abs_tol = cost_abs_tolerance_usd
+        self._rel_tol = cost_rel_tolerance
+        self._attempts: dict[tuple[str, Role], int] = {}
+
+    # --- helpers ----------------------------------------------------------------------
+
+    def _instruction(self, role: Role, task_id: str, bundle_path: Path) -> str:
+        prompt_file = self.prompts_dir / f"{role.value}.md"
+        if not prompt_file.is_file():
+            raise NotImplementedError(
+                f"no system prompt for role {role.value!r} at {prompt_file}; "
+                "each role's prompt is added by that role's own task (brief §7.6)"
+            )
+        prompt = prompt_file.read_text(encoding="utf-8")
+        bundle = self.executor.bundle_path_for_agent(bundle_path)
+        return f"{prompt.rstrip()}\n\nTask: {task_id}\nContext bundle: {bundle}\n"
+
+    def _session_budget(self, task_id: str) -> float:
+        budget = min(self.budget.task_remaining_usd(task_id), self.budget.run_remaining_usd())
+        if budget <= 0:
+            raise BudgetExhaustedError(f"no budget left for a session on task {task_id}")
+        return budget
+
+    def _execute_with_timeout(self, request: ExecutionRequest) -> ExecutionOutcome | None:
+        """The outcome, or ``None`` on timeout. Revoking the key then stops the agent's calls."""
+        pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+        future = pool.submit(self.executor.execute, request)
+        try:
+            return future.result(timeout=self.timeout_seconds)
+        except concurrent.futures.TimeoutError:
+            return None
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
+
+    def _revoke_failed(self, key: SessionKey, error: ProxyError) -> None:
+        self._on_event(
+            "session_key_revoke_failed",
+            f"could not revoke session key {key.alias}; it expires after {key.ttl_minutes} min",
+            {"session": key.alias, "error": str(error)},
+        )
+
+    def _proxy_spend(self, key: SessionKey) -> float | None:
+        try:
+            return self.proxy.key_spend(key)
+        except ProxyError as error:
+            self._on_event(
+                "proxy_spend_unavailable",
+                f"could not read proxy spend for {key.alias}",
+                {"session": key.alias, "error": str(error)},
+            )
+            return None
+
+    # --- AgentRunner ------------------------------------------------------------------
+
+    def run_session(
+        self,
+        role: Role,
+        context_bundle_path: Path,
+        task_id: str,
+        model: ModelSpec,
+        output_schema: type[BaseModel] | None,
+    ) -> SessionResult:
+        attempt = self._attempts.get((task_id, role), 0) + 1
+        self._attempts[(task_id, role)] = attempt
+        session = f"factory/{self.run_id}/{task_id}/{role.value}/{attempt}"
+        budget = self._session_budget(task_id)
+        instruction = self._instruction(role, task_id, context_bundle_path)
+
+        with self.proxy.session_key(
+            session,
+            budget_usd=budget,
+            models=[model.model],
+            ttl_minutes=self.config.llm_proxy.session_key_ttl_minutes,
+            metadata={"run_id": self.run_id, "task_id": task_id, "role": role.value},
+            on_revoke_error=self._revoke_failed,
+        ) as key:
+            request = ExecutionRequest(
+                role=role,
+                task_id=task_id,
+                instruction=instruction,
+                llm=LlmSettings(
+                    model=sdk_model_name(model),
+                    base_url=self.executor.proxy_base_url,
+                    api_key=key.key,
+                    effort=model.effort,
+                    usage_id=session,
+                ),
+                max_turns=model.max_turns,
+                max_budget_usd=budget,
+                output_schema=output_schema,
+                mcp_config=self.mcp_config,
+                hook_config=self.hook_config,
+            )
+            outcome = self._execute_with_timeout(request)
+            proxy_cost = self._proxy_spend(key)
+
+        if outcome is None:
+            self._on_event(
+                "session_timeout",
+                f"session {session} ran past {self.timeout_seconds:.0f}s; key revoked",
+                {"session": session, "timeout_seconds": self.timeout_seconds},
+            )
+            # The SDK's metrics are out of reach, so the proxy's spend is the best number.
+            return SessionResult(
+                status=SessionStatus.STOPPED,
+                cost_usd=proxy_cost or 0.0,
+                cost_method=CostMethod.COMPUTED,
+                proxy_cost_usd=proxy_cost,
+                model=model.model,
+            )
+
+        cost, method = session_cost(outcome, model.price_per_mtok)
+        if proxy_cost is not None and not costs_match(
+            cost, proxy_cost, self._abs_tol, self._rel_tol
+        ):
+            self._on_event(
+                "cost_mismatch",
+                f"session {session}: factory cost {cost:.6f} USD, proxy spend {proxy_cost:.6f} USD",
+                {
+                    "session": session,
+                    "factory_cost_usd": cost,
+                    "cost_method": method.value,
+                    "proxy_cost_usd": proxy_cost,
+                },
+            )
+        return SessionResult(
+            status=outcome.status,
+            cost_usd=cost,
+            cost_method=method,
+            proxy_cost_usd=proxy_cost,
+            input_tokens=outcome.input_tokens,
+            output_tokens=outcome.output_tokens,
+            model=model.model,
+            structured_output=outcome.structured_output,
+        )

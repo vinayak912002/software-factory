@@ -1,7 +1,7 @@
 # 0003 · All agents run on the OpenHands Software Agent SDK
 
 - Date: 2026-11-12
-- Status: Accepted (owner); API details to be confirmed in E1-S2-T2
+- Status: Accepted (owner); API confirmed for 1.62.0 in decision 0026, which also replaces the Docker-workspace route below with agents running inside our builder container
 - Brief sections: 4, 7.6, 7.7, 7.11
 
 ## Decision

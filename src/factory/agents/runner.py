@@ -57,6 +57,8 @@ class SessionResult(BaseModel):
     checks: dict[str, str] = Field(default_factory=dict)
     cost_usd: float = Field(default=0.0, ge=0)
     cost_method: CostMethod = CostMethod.SDK
+    #: Spend the LLM proxy recorded for the session key (§7.17); ``None`` if not read.
+    proxy_cost_usd: float | None = Field(default=None, ge=0)
     input_tokens: int = Field(default=0, ge=0)
     output_tokens: int = Field(default=0, ge=0)
     #: The model ID the session actually ran on.

@@ -310,12 +310,12 @@ This plan covers all six epics for building the software factory. Each task is s
 - **Depends on:** E1-S2-T1, E0-S4-T1
 - **Brief sections:** 4, 7.6, 7.7, 7.11, 7.16, 7.17
 - **Subtasks:**
-  - [ ] Read the pinned `openhands-sdk` installed source and official docs to confirm: starting a conversation/session, configuring an Anthropic model by ID, passing effort, setting a turn limit, getting structured output, reported cost and token usage, prompt caching, connecting an MCP server, and the action-check mechanisms (security analyzer, confirmation policy, hooks); record each in the decision record
-  - [ ] Confirm whether to run agents inside our builder container or through the SDK's Docker workspace, keeping the §7.13 mounts exactly; record the choice
-  - [ ] Implement `issue_session_key(session, budget_usd, models)` and `revoke_session_key(key)` against the proxy admin API confirmed in E0-S4-T1; revoke in a `finally` block
-  - [ ] Implement `OpenHandsAgentRunner.run_session()` using the confirmed API and `ModelSpec` from config, with `base_url` = proxy and `api_key` = session key; never read `ANTHROPIC_API_KEY`
-  - [ ] Parse cost from the SDK; fall back to token usage × the tier's `price_per_mtok`; record the method per session; reconcile with the proxy's spend for the session key and log any mismatch as an event
-  - [ ] Add `NotImplementedError` stub for any unconfirmed SDK feature; never guess
+  - [x] Read the pinned `openhands-sdk` installed source and official docs to confirm: starting a conversation/session, configuring an Anthropic model by ID, passing effort, setting a turn limit, getting structured output, reported cost and token usage, prompt caching, connecting an MCP server, and the action-check mechanisms (security analyzer, confirmation policy, hooks); record each in the decision record
+  - [x] Confirm whether to run agents inside our builder container or through the SDK's Docker workspace, keeping the §7.13 mounts exactly; record the choice
+  - [x] Implement `issue_session_key(session, budget_usd, models)` and `revoke_session_key(key)` against the proxy admin API confirmed in E0-S4-T1; revoke in a `finally` block
+  - [x] Implement `OpenHandsAgentRunner.run_session()` using the confirmed API and `ModelSpec` from config, with `base_url` = proxy and `api_key` = session key; never read `ANTHROPIC_API_KEY`
+  - [x] Parse cost from the SDK; fall back to token usage × the tier's `price_per_mtok`; record the method per session; reconcile with the proxy's spend for the session key and log any mismatch as an event
+  - [x] Add `NotImplementedError` stub for any unconfirmed SDK feature; never guess
 
 ---
 

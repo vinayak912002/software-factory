@@ -1,0 +1,332 @@
+"""Unit tests for OpenHandsAgentRunner's SDK wiring, status, and cost (brief §7.11, §7.16, §7.17).
+
+No model is called: the SDK objects are built and inspected offline, and sessions run on a
+scripted executor against the local fake proxy.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+from fake_proxy import (
+    ADMIN_KEY,
+    Budget,
+    FakeProxyState,
+    ScriptedExecutor,
+    fake_proxy,
+    make_config,
+    make_runner,
+)
+from pydantic import BaseModel, SecretStr
+
+from factory.agents.openhands_runner import (
+    BuilderContainerExecutor,
+    ExecutionOutcome,
+    ExecutionRequest,
+    InProcessExecutor,
+    LlmSettings,
+    OpenHandsAgentRunner,
+    build_agent,
+    build_llm,
+    computed_cost,
+    costs_match,
+    map_status,
+    outcome_from_conversation,
+    sdk_model_name,
+    session_cost,
+)
+from factory.agents.proxy_keys import ProxyAdminClient
+from factory.agents.runner import AgentRunner, ModelSpec
+from factory.config import Prices
+from factory.db.models import CostMethod, Role, SessionStatus
+
+PRICES = Prices(input=2.0, output=10.0)
+
+
+class Verdict(BaseModel):
+    verdict: str
+    reasons: list[str]
+
+
+@pytest.fixture
+def proxy() -> Iterator[tuple[str, FakeProxyState]]:
+    with fake_proxy() as served:
+        yield served
+
+
+@pytest.fixture
+def prompts(tmp_path: Path) -> Path:
+    folder = tmp_path / "prompts"
+    folder.mkdir()
+    for role in Role:
+        (folder / f"{role.value}.md").write_text(f"You are the {role.value}.", encoding="utf-8")
+    return folder
+
+
+def _settings(base_url: str = "http://llm-proxy:4000") -> LlmSettings:
+    return LlmSettings(
+        model="litellm_proxy/claude-haiku-5-5",
+        base_url=base_url,
+        api_key=SecretStr("sk-session-9"),
+        effort="medium",
+        usage_id="factory/run1/T1/implementer/1",
+    )
+
+
+# --- SDK wiring -------------------------------------------------------------------
+
+
+def test_llm_uses_proxy_base_url_session_key_model_and_effort(
+    monkeypatch: pytest.MonkeyPatch, proxy: tuple[str, FakeProxyState]
+) -> None:
+    url, _ = proxy
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-must-not-be-used")
+    llm = build_llm(_settings(url))
+    assert llm.base_url == url
+    assert isinstance(llm.api_key, SecretStr)
+    assert llm.api_key.get_secret_value() == "sk-session-9"
+    assert llm.model == "litellm_proxy/claude-haiku-5-5"
+    assert llm.reasoning_effort == "medium"
+    assert llm.usage_id == "factory/run1/T1/implementer/1"
+
+
+def test_sdk_model_name_prefixes_the_tier_model() -> None:
+    spec = ModelSpec(
+        tier="cheap", model="claude-haiku-5-5", effort="medium", max_turns=60, price_per_mtok=PRICES
+    )
+    assert sdk_model_name(spec) == "litellm_proxy/claude-haiku-5-5"
+
+
+def test_finish_tool_carries_the_output_schema(
+    tmp_path: Path, proxy: tuple[str, FakeProxyState]
+) -> None:
+    url, _ = proxy
+    from openhands.sdk import Conversation
+
+    agent = build_agent(build_llm(_settings(url)), Verdict)
+    assert agent.include_default_tools == []
+    conversation = Conversation(agent=agent, workspace=str(tmp_path), visualizer=None)
+    try:
+        conversation._ensure_agent_ready()  # private: initialises tools without a model call
+        finish = conversation.agent.tools_map["finish"]
+        assert finish.response_schema is Verdict
+        action = finish.action_from_arguments(
+            {"message": "done", "verdict": "approve", "reasons": ["AC-001"]}
+        )
+        assert action.structured_output == {"verdict": "approve", "reasons": ["AC-001"]}
+    finally:
+        conversation.close()
+
+
+def test_without_schema_the_default_finish_tool_is_kept(proxy: tuple[str, FakeProxyState]) -> None:
+    agent = build_agent(build_llm(_settings(proxy[0])), None)
+    assert agent.include_default_tools == ["FinishTool"]
+    assert agent.tools == []
+
+
+def test_outcome_of_a_conversation_that_never_ran(
+    tmp_path: Path, proxy: tuple[str, FakeProxyState]
+) -> None:
+    url, _ = proxy
+    from openhands.sdk import Conversation
+
+    agent = build_agent(build_llm(_settings(url)), Verdict)
+    conversation = Conversation(agent=agent, workspace=str(tmp_path), visualizer=None)
+    try:
+        outcome = outcome_from_conversation(conversation, Verdict)
+    finally:
+        conversation.close()
+    assert outcome.status == SessionStatus.STOPPED  # idle, never finished
+    assert outcome.structured_output is None
+    assert (outcome.llm_calls, outcome.priced_calls, outcome.sdk_cost_usd) == (0, 0, 0.0)
+
+
+@pytest.mark.parametrize(
+    ("status", "code", "missing", "expected"),
+    [
+        ("finished", None, False, SessionStatus.DONE),
+        ("finished", None, True, SessionStatus.FAILED),  # schema asked, nothing valid returned
+        ("error", "MaxIterationsReached", False, SessionStatus.STOPPED),
+        ("error", "MaxBudgetReached", False, SessionStatus.STOPPED),
+        ("error", "LLMAuthenticationError", False, SessionStatus.FAILED),
+        ("stuck", None, False, SessionStatus.FAILED),
+        ("paused", None, False, SessionStatus.STOPPED),
+        ("waiting_for_confirmation", None, False, SessionStatus.STOPPED),
+    ],
+)
+def test_map_status(status: str, code: str | None, missing: bool, expected: SessionStatus) -> None:
+    assert map_status(status, code, missing) == expected
+
+
+# --- executors --------------------------------------------------------------------
+
+
+def test_runner_rejects_an_executor_not_pointed_at_the_proxy(
+    proxy: tuple[str, FakeProxyState], prompts: Path
+) -> None:
+    url, _ = proxy
+    with pytest.raises(ValueError, match="not a configured LLM proxy address"):
+        OpenHandsAgentRunner(
+            make_config(url),
+            "run1",
+            ProxyAdminClient(url, SecretStr(ADMIN_KEY)),
+            ScriptedExecutor("https://api.anthropic.com"),
+            Budget(1.0, 1.0),
+            prompts_dir=prompts,
+        )
+
+
+def test_container_proxy_address_is_accepted(
+    proxy: tuple[str, FakeProxyState], prompts: Path
+) -> None:
+    url, _ = proxy
+    config = make_config(url)
+    runner: AgentRunner = OpenHandsAgentRunner(
+        config,
+        "run1",
+        ProxyAdminClient(url, SecretStr(ADMIN_KEY)),
+        BuilderContainerExecutor(config.llm_proxy.url_for_containers),
+        Budget(1.0, 1.0),
+        prompts_dir=prompts,
+    )
+    assert isinstance(runner, OpenHandsAgentRunner)
+
+
+def test_every_request_llm_uses_the_executor_proxy_url_and_session_key(
+    proxy: tuple[str, FakeProxyState], prompts: Path
+) -> None:
+    url, _ = proxy
+    executor = ScriptedExecutor(url)
+    runner = make_runner(url, executor, prompts)
+    spec = ModelSpec.for_role(runner.config, Role.IMPLEMENTER)
+    runner.run_session(Role.IMPLEMENTER, Path("bundles/S1/T1.json"), "T1", spec, None)
+    (request,) = executor.requests
+    assert request.llm.base_url == url
+    assert request.llm.api_key.get_secret_value() == "sk-session-1"
+    assert request.llm.model == "litellm_proxy/claude-haiku-5-5"
+    assert request.llm.effort == spec.effort
+    assert request.max_turns == spec.max_turns
+    assert "You are the implementer." in request.instruction
+    assert "/bundle/T1.json" in request.instruction
+
+
+def test_missing_role_prompt_stops_before_any_key_is_issued(
+    proxy: tuple[str, FakeProxyState], tmp_path: Path
+) -> None:
+    url, state = proxy
+    runner = make_runner(url, ScriptedExecutor(url), tmp_path / "empty")
+    with pytest.raises(NotImplementedError, match="no system prompt"):
+        runner.run_session(
+            Role.PLANNER,
+            Path("b/T1.json"),
+            "T1",
+            ModelSpec.for_role(runner.config, Role.PLANNER),
+            None,
+        )
+    assert state.requests == []
+
+
+def test_builder_container_executor_is_a_stub() -> None:
+    executor = BuilderContainerExecutor("http://llm-proxy:4000")
+    assert executor.bundle_path_for_agent(Path("x/y/T7.json")) == "/bundle/T7.json"
+    request = ExecutionRequest(
+        role=Role.FIX, task_id="T7", instruction="x", llm=_settings(), max_turns=1, max_budget_usd=1
+    )
+    with pytest.raises(NotImplementedError, match="E1-S5-T1"):
+        executor.execute(request)
+
+
+def test_in_process_executor_shows_the_host_bundle_path(tmp_path: Path) -> None:
+    executor = InProcessExecutor("http://localhost:4000", tmp_path)
+    assert executor.bundle_path_for_agent(tmp_path / "T1.json") == str(tmp_path / "T1.json")
+
+
+# --- cost -------------------------------------------------------------------------
+
+
+def test_sdk_cost_used_when_every_call_was_priced() -> None:
+    outcome = ExecutionOutcome(
+        status=SessionStatus.DONE,
+        llm_calls=3,
+        priced_calls=3,
+        sdk_cost_usd=0.0123,
+        input_tokens=1000,
+        output_tokens=100,
+    )
+    assert session_cost(outcome, PRICES) == (0.0123, CostMethod.SDK)
+
+
+def test_cost_computed_from_tokens_when_a_call_was_unpriced() -> None:
+    outcome = ExecutionOutcome(
+        status=SessionStatus.DONE,
+        llm_calls=2,
+        priced_calls=1,
+        sdk_cost_usd=0.001,
+        input_tokens=1_000_000,
+        output_tokens=100_000,
+    )
+    cost, method = session_cost(outcome, PRICES)
+    assert method == CostMethod.COMPUTED
+    assert cost == pytest.approx(2.0 + 1.0)  # 1M in at $2/M + 0.1M out at $10/M
+
+
+def test_computed_cost() -> None:
+    assert computed_cost(500_000, 50_000, PRICES) == pytest.approx(1.5)
+
+
+@pytest.mark.parametrize(
+    ("a", "b", "same"),
+    [(0.0, 0.0, True), (1.0, 1.005, True), (1.0, 1.02, False), (0.0, 0.0000005, True)],
+)
+def test_costs_match(a: float, b: float, same: bool) -> None:
+    assert costs_match(a, b, abs_tolerance=1e-6, rel_tolerance=0.01) is same
+
+
+def _run_with_spend(
+    url: str, state: FakeProxyState, prompts: Path, outcome: ExecutionOutcome, spend: float
+) -> tuple[Any, list[tuple[str, str, dict[str, Any]]]]:
+    events: list[tuple[str, str, dict[str, Any]]] = []
+    runner = make_runner(url, ScriptedExecutor(url, outcome), prompts, events=events)
+    state.spend["sk-session-1"] = spend
+    spec = ModelSpec.for_role(runner.config, Role.IMPLEMENTER)
+    return runner.run_session(Role.IMPLEMENTER, Path("b/T1.json"), "T1", spec, None), events
+
+
+def test_matching_proxy_spend_logs_no_event(
+    proxy: tuple[str, FakeProxyState], prompts: Path
+) -> None:
+    url, state = proxy
+    outcome = ExecutionOutcome(
+        status=SessionStatus.DONE, llm_calls=1, priced_calls=1, sdk_cost_usd=0.05
+    )
+    result, events = _run_with_spend(url, state, prompts, outcome, spend=0.05)
+    assert result.cost_usd == 0.05
+    assert result.cost_method == CostMethod.SDK
+    assert result.proxy_cost_usd == 0.05
+    assert events == []
+
+
+def test_proxy_spend_mismatch_logs_event_with_both_numbers(
+    proxy: tuple[str, FakeProxyState], prompts: Path
+) -> None:
+    url, state = proxy
+    outcome = ExecutionOutcome(
+        status=SessionStatus.DONE,
+        llm_calls=1,
+        priced_calls=0,
+        input_tokens=100_000,
+        output_tokens=10_000,
+    )
+    result, events = _run_with_spend(url, state, prompts, outcome, spend=0.5)
+    # cheap tier in the template: $0.10/M in, $0.50/M out
+    assert result.cost_method == CostMethod.COMPUTED
+    assert result.cost_usd == pytest.approx(0.015)
+    ((kind, _, data),) = events
+    assert kind == "cost_mismatch"
+    assert data["factory_cost_usd"] == pytest.approx(0.015)
+    assert data["proxy_cost_usd"] == 0.5
+    assert data["cost_method"] == "computed"
+    assert "sk-session-1" not in str(events)
