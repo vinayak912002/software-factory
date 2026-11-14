@@ -3,13 +3,45 @@
 | Epic | Status | Tasks done |
 |---|---|---|
 | E0 | Done | 13 of 13 |
-| E1 | In progress | 2 of 15 |
+| E1 | In progress | 3 of 15 |
 | E2 | Not started | 0 of 11 |
 | E3 | Not started | 0 of 13 |
 | E4 | Not started | 0 of 10 |
 | E5 | Not started | 0 of 5 |
 
-Next task: E1-S2-T1
+Next task: E1-S2-T2
+
+---
+
+## 2026-11-14 · E1-S2-T1 · AgentRunner interface and FakeAgentRunner · Done
+
+- Commit: 2017551
+- Files changed:
+  - New: src/factory/agents/runner.py, src/factory/agents/fake_runner.py, tests/unit/test_fake_runner.py, docs/decisions/0025-agent-runner-interface.md.
+  - Changed: CLAUDE.md (layout line), docs/build-plan.md (subtasks ticked).
+- API:
+  - `AgentRunner.run_session(role, context_bundle_path, task_id, model, output_schema) -> SessionResult` (synchronous).
+  - `ModelSpec.for_role(config, role, replan=False)`: tier name plus model, effort, max_turns, price_per_mtok.
+  - `SessionResult`: status, files_changed, checks, cost_usd, cost_method, input_tokens, output_tokens, model, structured_output (validated JSON), agent_notes (JSON). It holds only plain JSON values.
+  - `FakeAgentRunner(scripts, workdir=None)`: scripts keyed by `(task_id, Role, attempt)` with values `SessionResult` or `FakeSession(result, edits)`. It also exposes `calls` and `unused_scripts()`.
+  - Errors: `ScriptMissingError` (a `ScriptError` and a `LookupError`), and `ScriptError` for structured output that does not match the schema and for edits outside `workdir`.
+- Checks:
+  - `uv run pytest tests/unit/test_fake_runner.py` → `24 passed in 0.96s`.
+  - Mutation check: with a missing script made to return a default result, `test_unscripted_session_raises` and `test_attempt_past_script_raises` fail (`2 failed, 22 passed`). The code was then restored (`24 passed`).
+  - `uv run pytest` → `371 passed, 5 skipped` (up from 347).
+  - `uv run mypy src/` (strict) → `Success: no issues found in 31 source files`. The test file also passes strict mypy.
+  - `ruff check src/ tests/` → `All checks passed!`. `ruff format --check src/ tests/` → `60 files already formatted`.
+- Decisions: 0025 (flag if wrong):
+  - The fake numbers attempts itself, per `(task_id, role)`, starting at 1. A new fake instance starts again at 1.
+  - `agent_notes` stays a plain dict until E1-S7-T1 adds its Pydantic model.
+  - Script mistakes raise instead of returning a result. A bad agent output is simulated with a `failed` result.
+- Issues found: none
+- Open questions: none
+- Notes for the next task (E1-S2-T2):
+  - `OpenHandsAgentRunner` must satisfy `AgentRunner` in `factory.agents.runner`.
+  - It should return `structured_output` as `schema.model_validate(...).model_dump(mode="json")`, or `None` on failure.
+  - It should set `cost_method=CostMethod.COMPUTED` when the SDK reports no cost, computing the cost from `ModelSpec.price_per_mtok` (USD per million tokens).
+  - `ModelSpec.tier` is the tier name, for the `costs` row and the session key's model allow-list.
 
 ---
 
