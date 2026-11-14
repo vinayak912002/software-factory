@@ -22,6 +22,7 @@ This file is loaded automatically at the start of every session. Follow the inst
 - PostgreSQL migration test (opt-in; creates and drops the tables, refuses if they exist): set `FACTORY_TEST_DATABASE_URL`, then `uv run pytest tests/integration`
 - Supporting services (Langfuse + LLM proxy; PostgreSQL is the Windows service, not in Compose): `docker compose up -d langfuse llm-proxy`, then `docker compose ps` (all healthy). UI `http://localhost:3000`, proxy `http://localhost:4000/health/readiness`. Values come from `.env` (see `.env.example`).
 - In Git Bash, prefix `docker run` commands that take container paths with `MSYS_NO_PATHCONV=1`, or Git Bash rewrites `/app/...` into a Windows path
+- Readiness check: `uv run --env-file .env factory check [<pack-dir>] [--config factory.yaml]`. Prints `READY` (exit 0) or `NOT READY` plus problems (exit 1); config error exits 2. The pack defaults to `pack_path`, the config to `FACTORY_CONFIG` or `./factory.yaml`
 - Check a Jira recording against a pack (interim, until `factory check`): `python -I tools/jira_mock/check_recording.py <pack-dir> <recording-dir>`
 
 ## Conventions

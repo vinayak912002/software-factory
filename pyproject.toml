@@ -31,6 +31,9 @@ dependencies = [
     "sentry-sdk==2.75.0",
 ]
 
+[project.scripts]
+factory = "factory.cli:app"
+
 [dependency-groups]
 dev = [
     "ruff==0.17.5",

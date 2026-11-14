@@ -154,10 +154,10 @@ This plan covers all six epics for building the software factory. Each task is s
 - **Depends on:** E0-S5-T1
 - **Brief sections:** 2, 5
 - **Subtasks:**
-  - [ ] Create `cli.py` with Typer app and `check` command
-  - [ ] Create `tests/fixtures/broken-pack/` by copying the smoke pack and removing one file
-  - [ ] Run integration test against the input pack (expect `READY`) and broken pack (expect `NOT READY`)
-  - [ ] Add `factory` entry point in `pyproject.toml`
+  - [x] Create `cli.py` with Typer app and `check` command
+  - [x] Create `tests/fixtures/broken-pack/` by copying the smoke pack and removing one file (the smoke pack doesn't exist yet, so this is a copy of the synthetic `tests/fixtures/ready-pack/`; owner, 2026-11-14)
+  - [x] Run integration test against the input pack (expect `READY`) and broken pack (expect `NOT READY`)
+  - [x] Add `factory` entry point in `pyproject.toml`
 
 ---
 
