@@ -3,15 +3,40 @@
 | Epic | Status | Tasks done |
 |---|---|---|
 | E0 | Done | 13 of 13 |
-| E1 | In progress | 11 of 15 |
+| E1 | In progress | 12 of 15 |
 | E2 | Not started | 0 of 11 |
 | E3 | Not started | 0 of 13 |
 | E4 | Not started | 0 of 10 |
 | E5 | Not started | 0 of 5 |
 
-Next task: E1-S6-T3
+Next task: E1-S7-T1
 
 ---
+
+## 2026-11-14 · E1-S6-T3 · Smoke pack and end-to-end run · Done
+
+- Commit: 733c4a4
+- Files changed:
+  - New: tests/fixtures/smoke-pack/ (build-input/ 00–07, holdout/hidden-scenarios.md, factory-tests/validate_pack.py, jira/ recording, make_recording.py, smoke-factory.yaml), tests/integration/test_e2e_smoke.py, docs/decisions/0035-smoke-pack-and-e2e-run.md.
+  - Changed: CLAUDE.md, docs/build-plan.md (subtasks ticked).
+- Checks:
+  - `uv run pytest tests/integration/test_e2e_smoke.py` → `11 passed, 1 skipped in 6.23s`. With `FACTORY_TEST_DATABASE_URL` set → `12 passed in 6.83s` (both graphs on the PostgreSQL checkpointer).
+  - `factory check tests/fixtures/smoke-pack --config tests/fixtures/smoke-pack/smoke-factory.yaml --jira tests/fixtures/smoke-pack/jira` → `READY`. `validate_pack.py` on the smoke pack → `READY`.
+  - The run goes through stages 0–5 on the real stage graph (it stops after `build`, and `verify_merge` is next). Both tasks reach `done`. The 10 sessions run on the expected tiers: SMOKE-3 has one revise round, and SMOKE-4 is high risk with the owner's approval. `plan_reviews`, `events`, `runs`, `stories`, and `tasks` rows are written on SQLite with foreign keys on. No real model or network call is made (both are guarded).
+  - Also covered: a kill during the build resumes without repeating any session; a second run of a finished run writes nothing new; a critic `block` on SMOKE-3 keeps SMOKE-4 from starting; a broken recording stops the run at readiness.
+  - Mutation checks (originals restored): no owner approval `4 failed`; no blocker ordering `1 failed`; blocked task not skipped `1 failed`; no per-task thread `1 failed`; no stop after stage 5 `3 failed`; done tasks rerun `1 failed`; readiness gate ignored `1 failed`.
+  - `uv run pytest` → `831 passed, 15 skipped in 59.22s`. `uv run mypy src/` → `Success: no issues found in 45 source files`; `mypy --strict` on the new test passes. `ruff check src/ tests/ hooks/` → `All checks passed!`; `ruff format --check` → `103 files already formatted`. Real-pack `factory check` → `READY`.
+- Decisions: 0035. Every item was decided inside the task, so flag any that are wrong. Notable ones:
+  - The wiring for stages 0–5 lives in the test (`SmokeFactory`), because the Files list names only the fixtures and the test. The real stage-3 and stage-4 nodes are E3-S1-T1 and E3-S2.
+  - Stage 4 passes through.
+  - The config is named `smoke-factory.yaml`, because `factory.yaml` is git-ignored.
+- Issues found:
+  - On Windows, a socket guard breaks asyncio's self-pipe, so the PostgreSQL variant uses only the model-call guard.
+  - In-memory SQLite needs `StaticPool`, because nodes run in worker threads under `ainvoke`.
+- Open questions:
+  - **New:** no task in the plan commits a task's code ("one commit per task" in §3; `commit_sha` is never set). Which task should own it?
+  - Carried over: the Rust toolchain in the builder image (decision 0033), the placeholder `app_repo`, and package downloads under `network: none`.
+- Notes for the next task: the smoke run is `tests/integration/test_e2e_smoke.py`. `SmokeFactory.scripts` can be replaced per test, and `make_factory(..., crash_on=N)` kills test run N once. The run ends after stage 5 with each task's chain on thread `<run-id>:<task-key>`.
 
 ## 2026-11-14 · E1-S6-T2 · RPI chain for one task with the critique gate · Done
 
