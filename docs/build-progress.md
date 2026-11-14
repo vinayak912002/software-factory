@@ -3,13 +3,63 @@
 | Epic | Status | Tasks done |
 |---|---|---|
 | E0 | Done | 13 of 13 |
-| E1 | In progress | 7 of 15 |
+| E1 | In progress | 8 of 15 |
 | E2 | Not started | 0 of 11 |
 | E3 | Not started | 0 of 13 |
 | E4 | Not started | 0 of 10 |
 | E5 | Not started | 0 of 5 |
 
-Next task: E1-S5-T1
+Next task: E1-S5-T2
+
+---
+
+## 2026-11-14 · E1-S5-T1 · Builder Dockerfile · Done
+
+- Commit: 8470d17
+- Owner decisions (asked this session, both recommended options chosen):
+  - The build context is the repo root: `docker build -f containers/builder/Dockerfile -t factory-builder .`. The done-when command in the plan was changed to match.
+  - The runtime is root-owned and read-only to the `builder` user, instead of "install as the non-root user".
+  - Both are recorded in decision 0031 and docs/build-plan.md (subtask wording, Files, Goal, Done when).
+- Files changed:
+  - New: containers/builder/Dockerfile.dockerignore (allow-list), hooks/README.md, src/factory/agents/builder_image.py, tests/unit/test_builder_image.py, tests/integration/test_builder_container.py, docs/decisions/0031-builder-image.md.
+  - Changed: containers/builder/Dockerfile (was a stub), docs/build-plan.md, CLAUDE.md (builder image command, layout lines for `builder_image.py` and `hooks/`).
+- Image:
+  - Bases: `python:3.12.12-slim-trixie` and `ghcr.io/astral-sh/uv:0.9.7`, both pinned by digest.
+  - Node.js comes from the NodeSource `node_24.x` apt repository, with a signed-by keyring. Also installed: git and tmux.
+  - `uv sync --frozen --no-dev --no-editable` installs into `/opt/factory/.venv` as root. Hooks go to `/opt/factory/hooks`.
+  - Runs as `USER builder` (uid 10001) with `WORKDIR /workspace`.
+  - `/workspace`, `/pack`, `/bundle`, and `/questions` are directories, not VOLUMEs. Only `/workspace` and `/questions` belong to `builder`.
+  - No ENTRYPOINT, and no secrets in the environment. Size 401,609,761 bytes.
+- API: `factory.agents.builder_image` holds `IMAGE`, `WORKSPACE`, `PACK`, `BUNDLE`, `QUESTIONS`, `PYTHON` (`/opt/factory/.venv/bin/python`), `HOOKS`, and `USER`, as plain strings. `spec_server_config()` returns `spec_mcp_config("/pack", python=PYTHON, questions_dir="/questions")`.
+- Checks:
+  - `docker build -f containers/builder/Dockerfile -t factory-builder .` → `naming to docker.io/library/factory-builder:latest done`.
+  - `docker run --rm factory-builder python --version` → `Python 3.12.12`. `node --version` → `v24.22.3`.
+  - In the container:
+    - `id` → `uid=10001(builder) gid=10001(builder)`, and `pwd` → `/workspace`.
+    - Tools: uv 0.9.7, git 2.47.3, tmux 3.5a, npm 11.19.1.
+    - Packages: `openhands-sdk 1.62.0`, `openhands-tools 1.62.0`, `mcp 2.3.0`, `factory 0.1.0`, imported from `/opt/factory/.venv/lib/python3.12/site-packages/factory/` (not editable).
+    - `touch` in `/opt/factory/hooks`, in site-packages, and in `/pack` → `Permission denied`. `/workspace` and `/questions` are writable.
+  - `docker image inspect` → `User=builder Workdir=/workspace Volumes=map[]`.
+  - `FACTORY_TEST_BUILDER_IMAGE=factory-builder uv run pytest tests/integration/test_builder_container.py tests/unit/test_builder_image.py` → `9 passed`. The 6 image tests, all `--network none`:
+    - versions; non-root `builder` in `/workspace`;
+    - the installed packages match the lock;
+    - the runtime, hooks, `/pack`, and `/bundle` are not writable;
+    - no `DATABASE_URL`, `ANTHROPIC_API_KEY`, or `LLM_PROXY_ADMIN_KEY` in the environment;
+    - the spec server runs in the container over stdio (`docker run -i`) from `spec_server_config()`. `get_rule("BR-01")` equals the host index's text for the same snapshot, and `raise_question` wrote a file to the mounted `/questions` that `read_question_file` reads back with the same escalation ID.
+  - Mutation check: an image derived with `chmod -R a+w /opt/factory/hooks` → `1 failed, 5 passed` (the read-only test). The mutant image was removed afterwards.
+  - On `builder-net`: `http://llm-proxy:4000/health/liveliness` → `200`, and `https://pypi.org/simple/` → `URLError` (no internet).
+  - The Dockerfile with CRLF line endings (as a Windows checkout gives) builds from the same cached layers, so line endings don't matter.
+  - `uv run pytest` → `523 passed, 11 skipped` (the 6 image tests skip without `FACTORY_TEST_BUILDER_IMAGE`). `uv run mypy src/` → `Success: no issues found in 37 source files`. Both test files pass `mypy --strict`. `ruff check src/ tests/` → `All checks passed!`. `ruff format --check` → `73 files already formatted`.
+- Decisions: 0031. Items 1 and 2 are the owner's. Items 3 to 7 were made inside the task (pinned bases, git and tmux, directories instead of VOLUMEs, string paths, no entrypoint yet); flag any that are wrong.
+- Issues found:
+  - Two test files named `test_builder_image.py` (one in unit, one in integration) broke pytest collection, so the integration one was renamed `test_builder_container.py`.
+  - §7.17 allows builder egress to "the package registries", but `builder-net` is internal and has no such route. This is left for the task that needs package installs.
+- Open questions: none for this task. The package-registry egress above is noted in decision 0031 as a Consequence.
+- Notes for the next task (E1-S5-T2):
+  - Put the guards in `hooks/`. The image copies them to `/opt/factory/hooks`, root-owned and read-only. Hook commands should be `/opt/factory/.venv/bin/python /opt/factory/hooks/<guard>.py`. Only exit code 2 blocks, so exit 2 on any internal error (decision 0003).
+  - Rebuild the image after changing `hooks/` or `src/`, then run the image test with `FACTORY_TEST_BUILDER_IMAGE=factory-builder`.
+  - Path guards resolve against `builder_image.WORKSPACE`.
+  - E1-S6-T1 should run the container with `--read-only` plus `--tmpfs` for `HOME` and `/tmp` (OpenHands and tmux write there) and the four mounts.
 
 ---
 
