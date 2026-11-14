@@ -13,6 +13,19 @@ Next task: E0-S5-T1
 
 ---
 
+## 2026-11-14 · LLM proxy serves every tier with Haiku for now · Plan change
+
+- Commit: the commit titled "Plan change: route all tiers to Haiku (decision 0019)"
+- Files changed: containers/llm-proxy/config.yaml (owner's edit plus a comment), tests/unit/test_llm_proxy_config.py (each backend must be a tier model, not an exact match), docs/decisions/0019-route-all-tiers-to-haiku.md (new), docs/build-progress.md
+- Decision: the owner routed `claude-opus-5-5`, `claude-sonnet-5-5` and `claude-haiku-5-5` all to `anthropic/claude-haiku-5-5` and wants it kept that way for now (decision 0019). `models.tiers` is unchanged.
+- Checks: `docker compose restart llm-proxy` → healthy. `GET /model/info` shows all three names → `anthropic/claude-haiku-5-5`. `uv run pytest` → 77 passed, 1 skipped. `ruff` is clean.
+- Notes for later tasks:
+  - Strong and moderate roles run on Haiku for now, so judge early output quality with that in mind.
+  - Cost reconciliation (§7.17, E1): check which model name the SDK prices by. Proxy spend is at Haiku prices.
+  - Separate servers for deployment: the owner raised it on 2026-11-14 and it's on hold, with nothing decided or changed. It conflicts with decision 0008 (local-first). Ask the owner before planning it.
+
+---
+
 ## 2026-11-14 · E0-S4-T1 · docker-compose.yml with Langfuse and the LLM proxy · Done
 
 - Commit: 040afb6

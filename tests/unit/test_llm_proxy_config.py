@@ -24,9 +24,13 @@ def test_proxy_model_list_matches_tier_models() -> None:
 
 def test_proxy_has_no_wildcard_and_reads_key_from_env() -> None:
     proxy = _load(ROOT / "containers" / "llm-proxy" / "config.yaml")
+    factory = _load(ROOT / "factory.yaml.example")
+    tier_backends = {f"anthropic/{tier['model']}" for tier in factory["models"]["tiers"].values()}
 
     for entry in proxy["model_list"]:
         assert "*" not in entry["model_name"]
         params = entry["litellm_params"]
-        assert params["model"] == f"anthropic/{entry['model_name']}"
+        # Any tier model may serve any tier name (decision 0019 routes all to Haiku for now),
+        # but never a model outside the tiers.
+        assert params["model"] in tier_backends
         assert params["api_key"] == "os.environ/ANTHROPIC_API_KEY"
