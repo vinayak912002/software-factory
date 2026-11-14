@@ -20,6 +20,8 @@ This file is loaded automatically at the start of every session. Follow the inst
 - Migrations: `uv run alembic -c src/factory/db/alembic.ini upgrade head` (or `downgrade -1`, `check`); reads `DATABASE_URL` from the environment, else from `./.env`
 - New migration: `uv run alembic -c src/factory/db/alembic.ini revision --autogenerate --rev-id NNNN -m <slug>`, then remove the autogen comments and run `ruff format`
 - PostgreSQL migration test (opt-in; creates and drops the tables, refuses if they exist): set `FACTORY_TEST_DATABASE_URL`, then `uv run pytest tests/integration`
+- Supporting services (Langfuse + LLM proxy; PostgreSQL is the Windows service, not in Compose): `docker compose up -d langfuse llm-proxy`, then `docker compose ps` (all healthy). UI `http://localhost:3000`, proxy `http://localhost:4000/health/readiness`. Values come from `.env` (see `.env.example`).
+- In Git Bash, prefix `docker run` commands that take container paths with `MSYS_NO_PATHCONV=1`, or Git Bash rewrites `/app/...` into a Windows path
 - Check a Jira recording against a pack (interim, until `factory check`): `python -I tools/jira_mock/check_recording.py <pack-dir> <recording-dir>`
 
 ## Conventions
@@ -30,6 +32,7 @@ _(Filled in as E0 builds them)_
 
 - `src/factory/` — the package; subpackages follow brief §5 (`graph`, `agents`, `jira`, `rpi`, `spec`, `checks`, `escalation`, `records`, `db`, `observability`, `release`)
 - `factory.yaml.example`, `.env.example` — config templates; real `factory.yaml` and `.env` are git-ignored
+- `docker-compose.yml`, `containers/` — supporting services; `containers/llm-proxy/config.yaml` is the proxy's model allow-list (must match `models.tiers`); `containers/{builder,verifier,factory}/Dockerfile` are stubs
 - `tools/jira_mock/` — interim Jira recording checker
 - `scripts/session_start.py` — session-start hook
 

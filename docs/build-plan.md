@@ -117,15 +117,15 @@ This plan covers all six epics for building the software factory. Each task is s
 - **Depends on:** E0-S1-T1
 - **Brief sections:** 4, 5, 6, 7.17
 - **Subtasks:**
-  - [ ] Ask the owner to create role and database `langfuse` on the Windows service; set `pg_hba.conf` (only `127.0.0.1/32`, `::1/128`, and the Docker Desktop subnet, `scram-sha-256`) and a Windows Firewall rule blocking inbound 5432 from elsewhere; find the source address Docker Desktop containers use and record it in the setup notes (decision 0015)
-  - [ ] Pin a Langfuse image version; confirm from its docs which stores it needs besides PostgreSQL (v3: ClickHouse, Redis, blob store) and add those as Compose services with no published ports
-  - [ ] Define `langfuse` service with correct env vars (read from `.env`); its `DATABASE_URL` points at `host.docker.internal:5432/langfuse`
-  - [ ] Pin a LiteLLM Proxy image version (approved 2026-11-12, decision 0007); confirm its config, health, admin-key, and per-key spend-limit APIs from its docs for that version; record in `docs/decisions/NNNN-litellm-proxy-api.md` (next free number)
-  - [ ] Define `llm-proxy` service: pinned image, model allow-list from `models.tiers`, `ANTHROPIC_API_KEY` passed to this service only; attach it to an internal `builder-net` network for builder and verifier containers
-  - [ ] Publish Langfuse and `llm-proxy` ports on `127.0.0.1` only (e.g. `127.0.0.1:4000:4000`), so a `host`-mode orchestrator reaches them on `localhost` and nothing is reachable from the network
-  - [ ] Define `factory` service (orchestrator, `container` mode) under the Compose profile `container`, pointing at Langfuse and the proxy by service name and at PostgreSQL by `host.docker.internal:5432` (decision 0015); it gets `LLM_PROXY_URL=http://llm-proxy:4000` and `LLM_PROXY_ADMIN_KEY`, never `ANTHROPIC_API_KEY`
-  - [ ] Add stub builder and verifier Dockerfiles with `FROM scratch` placeholders
-  - [ ] Test `docker compose up -d` and `docker compose ps`; test that a `builder-net` container cannot reach `host.docker.internal:5432`
+  - [x] Ask the owner to create role and database `langfuse` on the Windows service; set `pg_hba.conf` (only `127.0.0.1/32`, `::1/128`, and the Docker Desktop subnet, `scram-sha-256`) and a Windows Firewall rule blocking inbound 5432 from elsewhere; find the source address Docker Desktop containers use and record it in the setup notes (decision 0015) — done; containers arrive from `127.0.0.1`, so no subnet entry; owner dropped the firewall rule (decision 0018)
+  - [x] Pin a Langfuse image version; confirm from its docs which stores it needs besides PostgreSQL (v3: ClickHouse, Redis, blob store) and add those as Compose services with no published ports — Langfuse 4.70.1, same stores as v3 (decision 0016)
+  - [x] Define `langfuse` service with correct env vars (read from `.env`); its `DATABASE_URL` points at `host.docker.internal:5432/langfuse`
+  - [x] Pin a LiteLLM Proxy image version (approved 2026-11-12, decision 0007); confirm its config, health, admin-key, and per-key spend-limit APIs from its docs for that version; record in `docs/decisions/NNNN-litellm-proxy-api.md` (next free number) — v1.108.8-lts, decision 0017; LiteLLM's own `litellm` database on the Windows service (owner)
+  - [x] Define `llm-proxy` service: pinned image, model allow-list from `models.tiers`, `ANTHROPIC_API_KEY` passed to this service only; attach it to an internal `builder-net` network for builder and verifier containers
+  - [x] Publish Langfuse and `llm-proxy` ports on `127.0.0.1` only (e.g. `127.0.0.1:4000:4000`), so a `host`-mode orchestrator reaches them on `localhost` and nothing is reachable from the network
+  - [x] Define `factory` service (orchestrator, `container` mode) under the Compose profile `container`, pointing at Langfuse and the proxy by service name and at PostgreSQL by `host.docker.internal:5432` (decision 0015); it gets `LLM_PROXY_URL=http://llm-proxy:4000` and `LLM_PROXY_ADMIN_KEY`, never `ANTHROPIC_API_KEY`
+  - [x] Add stub builder and verifier Dockerfiles with `FROM scratch` placeholders
+  - [x] Test `docker compose up -d` and `docker compose ps`; test that a `builder-net` container cannot reach `host.docker.internal:5432`
 
 ---
 

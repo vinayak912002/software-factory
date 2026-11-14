@@ -4,6 +4,7 @@
 - Status: Accepted (owner)
 - Brief sections: 4, 6, 12 (E0 row)
 - Changes: decision 0008. PostgreSQL is no longer a Compose service; its address in `container` mode changes; its port can no longer be limited to `127.0.0.1`.
+- Changed by: decision 0018 (Docker Desktop connections arrive from `127.0.0.1`; no subnet entry and no firewall rule; `pg_hba.conf` loopback-only is the guard)
 
 ## Context
 

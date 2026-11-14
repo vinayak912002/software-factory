@@ -1,0 +1,22 @@
+# LiteLLM Proxy config (decision 0017). Mounted read-only into the llm-proxy service.
+#
+# Model allow-list: exactly the models named in `models.tiers` of factory.yaml (brief §7.17).
+# There is no wildcard entry, so a request for any other model is refused.
+# tests/unit/test_llm_proxy_config.py checks this list against factory.yaml.example.
+#
+# The master (admin) key, salt key and database URL come from the environment
+# (LITELLM_MASTER_KEY, LITELLM_SALT_KEY, DATABASE_URL), never from this file.
+
+model_list:
+  - model_name: claude-opus-5-5
+    litellm_params:
+      model: anthropic/claude-opus-5-5
+      api_key: os.environ/ANTHROPIC_API_KEY
+  - model_name: claude-sonnet-5-5
+    litellm_params:
+      model: anthropic/claude-sonnet-5-5
+      api_key: os.environ/ANTHROPIC_API_KEY
+  - model_name: claude-haiku-5-5
+    litellm_params:
+      model: anthropic/claude-haiku-5-5
+      api_key: os.environ/ANTHROPIC_API_KEY

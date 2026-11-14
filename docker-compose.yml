@@ -1,0 +1,212 @@
+# Supporting services for the software factory (brief §4, decisions 0007, 0008, 0015, 0016, 0017).
+#
+#   docker compose up -d langfuse llm-proxy      # host mode (default): factory runs with `uv run factory ...`
+#   docker compose --profile container up -d     # container mode (not supported until E1-S6-T1)
+#
+# PostgreSQL is NOT here: the factory, Langfuse and LiteLLM each use their own database on the
+# owner's Windows service postgresql-x64-17, reached from containers at host.docker.internal:5432.
+#
+# Rules:
+#   - Published ports bind to 127.0.0.1 only. Langfuse's stores publish no ports at all.
+#   - Values come from ./.env by interpolation only. No service uses `env_file: .env`, so each
+#     service gets only the variables listed for it. ANTHROPIC_API_KEY goes to llm-proxy alone.
+#   - builder-net is internal: containers on it reach llm-proxy and nothing else (no internet,
+#     no host, so no PostgreSQL). Builder and verifier containers join it in E1.
+
+name: software-factory
+
+x-langfuse-env: &langfuse-env
+  NEXTAUTH_URL: http://localhost:3000
+  DATABASE_URL: ${LANGFUSE_DATABASE_URL:?set LANGFUSE_DATABASE_URL in .env}
+  SALT: ${LANGFUSE_SALT:?set LANGFUSE_SALT in .env}
+  ENCRYPTION_KEY: ${LANGFUSE_ENCRYPTION_KEY:?set LANGFUSE_ENCRYPTION_KEY in .env}
+  TELEMETRY_ENABLED: "false"
+  LANGFUSE_ENABLE_EXPERIMENTAL_FEATURES: "false"
+  CLICKHOUSE_MIGRATION_URL: clickhouse://clickhouse:9000
+  CLICKHOUSE_URL: http://clickhouse:8123
+  CLICKHOUSE_USER: clickhouse
+  CLICKHOUSE_PASSWORD: ${LANGFUSE_CLICKHOUSE_PASSWORD:?set LANGFUSE_CLICKHOUSE_PASSWORD in .env}
+  CLICKHOUSE_CLUSTER_ENABLED: "false"
+  REDIS_HOST: redis
+  REDIS_PORT: "6379"
+  REDIS_AUTH: ${LANGFUSE_REDIS_AUTH:?set LANGFUSE_REDIS_AUTH in .env}
+  LANGFUSE_S3_EVENT_UPLOAD_BUCKET: langfuse
+  LANGFUSE_S3_EVENT_UPLOAD_REGION: auto
+  LANGFUSE_S3_EVENT_UPLOAD_ACCESS_KEY_ID: minio
+  LANGFUSE_S3_EVENT_UPLOAD_SECRET_ACCESS_KEY: ${LANGFUSE_MINIO_PASSWORD:?set LANGFUSE_MINIO_PASSWORD in .env}
+  LANGFUSE_S3_EVENT_UPLOAD_ENDPOINT: http://minio:9000
+  LANGFUSE_S3_EVENT_UPLOAD_FORCE_PATH_STYLE: "true"
+  LANGFUSE_S3_EVENT_UPLOAD_PREFIX: events/
+  # Media uploads use presigned URLs the browser must reach; MinIO publishes no port, so
+  # browser media upload is not available. The factory sends text traces only (decision 0016).
+  LANGFUSE_S3_MEDIA_UPLOAD_BUCKET: langfuse
+  LANGFUSE_S3_MEDIA_UPLOAD_REGION: auto
+  LANGFUSE_S3_MEDIA_UPLOAD_ACCESS_KEY_ID: minio
+  LANGFUSE_S3_MEDIA_UPLOAD_SECRET_ACCESS_KEY: ${LANGFUSE_MINIO_PASSWORD:?set LANGFUSE_MINIO_PASSWORD in .env}
+  LANGFUSE_S3_MEDIA_UPLOAD_ENDPOINT: http://minio:9000
+  LANGFUSE_S3_MEDIA_UPLOAD_FORCE_PATH_STYLE: "true"
+  LANGFUSE_S3_MEDIA_UPLOAD_PREFIX: media/
+  LANGFUSE_S3_BATCH_EXPORT_ENABLED: "false"
+
+services:
+  # ---------------------------------------------------------------- Langfuse (decision 0016)
+  langfuse:
+    image: docker.langfuse.com/langfuse/langfuse:4.70.1@sha256:71b04842ecff8fe0dd15c7bbb1acd6e0555735e393a8108c43feb4b8d0adf9e6
+    restart: unless-stopped
+    depends_on:
+      langfuse-worker: { condition: service_started }
+      clickhouse: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      minio: { condition: service_healthy }
+    environment:
+      <<: *langfuse-env
+      NEXTAUTH_SECRET: ${LANGFUSE_NEXTAUTH_SECRET:?set LANGFUSE_NEXTAUTH_SECRET in .env}
+      AUTH_DISABLE_SIGNUP: "true"
+      # Headless first start: one org, one project with the factory's API keys, one owner login.
+      LANGFUSE_INIT_ORG_ID: software-factory
+      LANGFUSE_INIT_ORG_NAME: Software Factory
+      LANGFUSE_INIT_PROJECT_ID: software-factory
+      LANGFUSE_INIT_PROJECT_NAME: software-factory
+      LANGFUSE_INIT_PROJECT_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:?set LANGFUSE_PUBLIC_KEY in .env}
+      LANGFUSE_INIT_PROJECT_SECRET_KEY: ${LANGFUSE_SECRET_KEY:?set LANGFUSE_SECRET_KEY in .env}
+      LANGFUSE_INIT_USER_EMAIL: ${LANGFUSE_INIT_USER_EMAIL:?set LANGFUSE_INIT_USER_EMAIL in .env}
+      LANGFUSE_INIT_USER_NAME: owner
+      LANGFUSE_INIT_USER_PASSWORD: ${LANGFUSE_INIT_USER_PASSWORD:?set LANGFUSE_INIT_USER_PASSWORD in .env}
+    ports:
+      - 127.0.0.1:3000:3000
+    networks: [services-net]
+    healthcheck:
+      # Langfuse listens on the container hostname, not on loopback.
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://$${HOSTNAME}:3000/api/public/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 120s
+
+  langfuse-worker:
+    image: docker.langfuse.com/langfuse/langfuse-worker:4.70.1@sha256:3976a73de84a29999ff4573398e240127b8a92012421ce5eec61cd57f087d8ca
+    restart: unless-stopped
+    depends_on:
+      clickhouse: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      minio: { condition: service_healthy }
+    environment: *langfuse-env
+    networks: [services-net]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://$${HOSTNAME}:3030/api/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 120s
+
+  clickhouse:
+    image: clickhouse/clickhouse-server:25.12.11.4@sha256:8a790dd3468db22b1d4e7b18a176f378ff5ff6053b9c48dd4ea1fa71a24c5ba6
+    restart: unless-stopped
+    user: "101:101"
+    environment:
+      CLICKHOUSE_DB: default
+      CLICKHOUSE_USER: clickhouse
+      CLICKHOUSE_PASSWORD: ${LANGFUSE_CLICKHOUSE_PASSWORD:?set LANGFUSE_CLICKHOUSE_PASSWORD in .env}
+    volumes:
+      - langfuse_clickhouse_data:/var/lib/clickhouse
+      - langfuse_clickhouse_logs:/var/log/clickhouse-server
+    networks: [services-net]
+    healthcheck:
+      test: wget --no-verbose --tries=1 --spider http://localhost:8123/ping || exit 1
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+
+  minio:
+    image: cgr.dev/chainguard/minio@sha256:ddfab4c402bf32e7701600d16d8c40dbccfab4c4e5340eef4c324394349c7926
+    restart: unless-stopped
+    entrypoint: sh
+    command: -c 'mkdir -p /data/langfuse && minio server --address ":9000" --console-address ":9001" /data'
+    environment:
+      MINIO_ROOT_USER: minio
+      MINIO_ROOT_PASSWORD: ${LANGFUSE_MINIO_PASSWORD:?set LANGFUSE_MINIO_PASSWORD in .env}
+    volumes:
+      - langfuse_minio_data:/data
+    networks: [services-net]
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 2s
+      timeout: 5s
+      retries: 10
+      start_period: 2s
+
+  redis:
+    image: redis:7.4.12@sha256:2e3eb11462c4e3759e6972678dd051d150ff54b1e60714b3c33b701260172a90
+    restart: unless-stopped
+    command: ["redis-server", "--requirepass", "${LANGFUSE_REDIS_AUTH:?set LANGFUSE_REDIS_AUTH in .env}", "--maxmemory-policy", "noeviction"]
+    environment:
+      REDISCLI_AUTH: ${LANGFUSE_REDIS_AUTH:?set LANGFUSE_REDIS_AUTH in .env}
+    volumes:
+      - langfuse_redis_data:/data
+    networks: [services-net]
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+      interval: 3s
+      timeout: 10s
+      retries: 10
+
+  # ---------------------------------------------------------------- LLM proxy (decisions 0007, 0017)
+  llm-proxy:
+    image: ghcr.io/berriai/litellm:v1.108.8-lts@sha256:f0c49f0b498b57853ca8fb56fb002a275ac9e84ae460f8646b79c1332d55f7ec
+    restart: unless-stopped
+    command: ["--config", "/app/factory/config.yaml", "--port", "4000"]
+    environment:
+      # The only service that holds the provider key (brief §7.17). May be empty for a smoke start.
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY?set ANTHROPIC_API_KEY in .env (may be empty)}
+      LITELLM_MASTER_KEY: ${LLM_PROXY_ADMIN_KEY:?set LLM_PROXY_ADMIN_KEY (starting sk-) in .env}
+      LITELLM_SALT_KEY: ${LITELLM_SALT_KEY:?set LITELLM_SALT_KEY in .env}
+      DATABASE_URL: ${LITELLM_DATABASE_URL:?set LITELLM_DATABASE_URL in .env}
+    volumes:
+      - ./containers/llm-proxy/config.yaml:/app/factory/config.yaml:ro
+    ports:
+      - 127.0.0.1:4000:4000
+    networks: [services-net, builder-net]
+    healthcheck:
+      test: ["CMD", "/app/.venv/bin/python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:4000/health/readiness', timeout=5)"]
+      interval: 10s
+      timeout: 10s
+      retries: 6
+      start_period: 120s
+
+  # ---------------------------------------------------------------- Orchestrator, container mode
+  # Started only with `--profile container` (decision 0008). Never gets ANTHROPIC_API_KEY.
+  # Not usable until E1-S6-T1; the Dockerfile is a stub.
+  factory:
+    profiles: [container]
+    build:
+      context: .
+      dockerfile: containers/factory/Dockerfile
+    depends_on:
+      langfuse: { condition: service_healthy }
+      llm-proxy: { condition: service_healthy }
+    environment:
+      LLM_PROXY_URL: http://llm-proxy:4000
+      LLM_PROXY_ADMIN_KEY: ${LLM_PROXY_ADMIN_KEY:?set LLM_PROXY_ADMIN_KEY (starting sk-) in .env}
+      # In container mode DATABASE_URL must use host.docker.internal (see .env.example).
+      DATABASE_URL: ${DATABASE_URL:?set DATABASE_URL in .env}
+      LANGFUSE_HOST: http://langfuse:3000
+      LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:?set LANGFUSE_PUBLIC_KEY in .env}
+      LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:?set LANGFUSE_SECRET_KEY in .env}
+      GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+      SENTRY_DSN: ${SENTRY_DSN:-}
+      NOTIFY_WEBHOOK_URL: ${NOTIFY_WEBHOOK_URL:-}
+    networks: [services-net]
+
+networks:
+  services-net:
+    name: services-net
+  builder-net:
+    name: builder-net
+    internal: true
+
+volumes:
+  langfuse_clickhouse_data:
+  langfuse_clickhouse_logs:
+  langfuse_minio_data:
+  langfuse_redis_data:
