@@ -170,13 +170,13 @@ This plan covers all six epics for building the software factory. Each task is s
 - **Depends on:** E0-S1-T1
 - **Brief sections:** 7.3
 - **Subtasks:**
-  - [ ] Define `ParsedEntry` dataclass: id, text, file, section_heading, linked_ids
-  - [ ] Parse BR IDs from `02-business-rules.md` with their full text
-  - [ ] Parse AC rows from `03-acceptance-criteria.md` with linked BR IDs
-  - [ ] Parse all other files for section headings (no ID → indexed by file+heading)
-  - [ ] Normalize heading text (strip whitespace, collapse spaces)
-  - [ ] Skip any path under `holdout/`
-  - [ ] Unit tests: BR count, AC count, linked IDs, holdout guard
+  - [x] Define `ParsedEntry` dataclass: id, text, file, section_heading, linked_ids
+  - [x] Parse BR IDs from `02-business-rules.md` with their full text (any `build-input/` file that defines them; file names are not hard-coded)
+  - [x] Parse AC rows from `03-acceptance-criteria.md` with linked BR IDs (same: by definition pattern, not file name)
+  - [x] Parse all other files for section headings (no ID → indexed by file+heading)
+  - [x] Normalize heading text (strip whitespace, collapse spaces)
+  - [x] Skip any path under `holdout/`
+  - [x] Unit tests: BR count, AC count, linked IDs, holdout guard
 
 #### E0-S6-T2. Spec index builder
 - **Goal:** `src/factory/spec/index.py` assembles a `SpecIndex` from `ParsedDoc` objects with O(1) lookup by ID and by file+heading.
