@@ -328,11 +328,11 @@ This plan covers all six epics for building the software factory. Each task is s
 - **Depends on:** E0-S6-T2
 - **Brief sections:** 7.3
 - **Subtasks:**
-  - [ ] Confirm MCP Python SDK API by reading installed source; record in `docs/decisions/NNNN-mcp-sdk-api.md` (next free number); also confirm how OpenHands agents connect to an MCP server (see the OpenHands decision record from E1-S2-T2)
-  - [ ] Define MCP server with `get_rule` and `get_criteria` tool schemas
-  - [ ] Implement handlers reading from `SpecIndex`
-  - [ ] Return `{"error": "ID not found: BR-99"}` (not an exception) for unknown IDs
-  - [ ] Unit tests: known ID returns exact text, unknown ID returns error dict
+  - [x] Confirm MCP Python SDK API by reading installed source; record in `docs/decisions/NNNN-mcp-sdk-api.md` (next free number); also confirm how OpenHands agents connect to an MCP server (see the OpenHands decision record from E1-S2-T2)
+  - [x] Define MCP server with `get_rule` and `get_criteria` tool schemas
+  - [x] Implement handlers reading from `SpecIndex`
+  - [x] Return `{"error": "ID not found: BR-99"}` (not an exception) for unknown IDs
+  - [x] Unit tests: known ID returns exact text, unknown ID returns error dict
 
 #### E1-S3-T2. MCP server: `get_section`, `search_spec`, `raise_question`
 - **Goal:** Add the remaining three tools to the MCP server.
