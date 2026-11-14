@@ -3,13 +3,48 @@
 | Epic | Status | Tasks done |
 |---|---|---|
 | E0 | Done | 13 of 13 |
-| E1 | In progress | 4 of 15 |
+| E1 | In progress | 5 of 15 |
 | E2 | Not started | 0 of 11 |
 | E3 | Not started | 0 of 13 |
 | E4 | Not started | 0 of 10 |
 | E5 | Not started | 0 of 5 |
 
-Next task: E1-S3-T1
+Next task: E1-S3-T2
+
+---
+
+## 2026-11-14 · E1-S3-T1 · MCP server: get_rule and get_criteria · Done
+
+- Commit: 82386b9
+- Files changed:
+  - New: src/factory/spec/mcp_server.py, tests/unit/test_mcp_server.py, docs/decisions/0027-mcp-sdk-api.md.
+  - Changed: CLAUDE.md (layout line for `src/factory/spec/`), docs/build-plan.md (subtasks ticked).
+- API:
+  - `create_spec_server(index) -> MCPServer` (from `mcp.server.mcpserver`; MCP 2.x has no `FastMCP`). Tools `get_rule(id)` and `get_criteria(id)`.
+  - A found ID returns `{"id", "text", "file", "section_heading", "linked_ids"}` with the index's exact text. An unknown ID returns `{"error": "ID not found: BR-99"}` as a normal result (`is_error` false).
+  - `lookup(index, ident, prefix)`: the pure handler both tools use.
+  - `python -m factory.spec.mcp_server --pack <dir>` builds the index and serves stdio. `spec_mcp_config(pack_path, python=sys.executable)` returns `{"spec": {"command": python, "args": ["-m", "factory.spec.mcp_server", "--pack", <pack>]}}` for `OpenHandsAgentRunner(mcp_config=...)`.
+- Checks:
+  - `uv run pytest tests/unit/test_mcp_server.py` → `16 passed in 9.42s`. Tools are called through the MCP SDK's in-process `Client`, and one test launches the server over stdio from `spec_mcp_config`.
+  - Done-when on the real pack (scratch run): `get_rule("BR-01")` returns `file: 02-business-rules.md`, and its text is an exact substring of that file (`True`, 141 chars). `get_rule("BR-99")` returns `{"error": "ID not found: BR-99"}`.
+  - OpenHands probe (real pack, `create_mcp_tools` over stdio): tools `['get_rule', 'get_criteria']`. Through the tool executor, BR-01 gives `is_error=False` with JSON text `{"id": "BR-01", "text": "**BR-01** One or more positional words ...`, and BR-99 gives `{"error": "ID not found: BR-99"}`.
+  - Mutation check: with the not-found branch changed to re-raise, `4 failed, 12 passed`. Restored → `16 passed`.
+  - `uv run pytest` → `439 passed, 5 skipped` (up from 423).
+  - `uv run mypy src/` (strict) → `Success: no issues found in 34 source files`. The test file also passes `mypy --strict`.
+  - `ruff check src/ tests/` → `All checks passed!`. `ruff format --check src/ tests/` → `67 files already formatted`.
+- Decisions: 0027 (flag if wrong):
+  - `get_rule` serves only `BR-` IDs and `get_criteria` only `AC-` IDs. The wrong tool returns an error naming the right one, for example `"AC-001 is an acceptance criterion, not a rule; use get_criteria"`.
+  - Lowercase IDs are not normalised (`br-01` is not found). Surrounding whitespace is stripped.
+  - The server runs over stdio inside the agent's container, so it needs no network.
+- Issues found:
+  - OpenHands passes only the text blocks of an MCP result to the model and drops `structured_content`. MCP's `dict` return already adds a JSON text block, so nothing extra was needed, but later tools must keep returning JSON-serialisable dicts.
+- Open questions: none
+- Notes for the next task (E1-S3-T2):
+  - Add tools in `create_spec_server` with `server.add_tool(fn, name=, description=)`. The input schema comes from the function signature. Return `dict[str, Any]`, or the text block will not be JSON.
+  - `SpecIndex.search(query)` already returns `SearchHit(id, file, section_heading, line)` with no text, and `SpecIndex.get_section(file, heading)` normalises the heading and raises `SpecLookupError` (unknown or ambiguous). Catch it and return `{"error": ...}` the same way.
+  - An exception in a tool becomes `is_error=True` with `str(exc)` as text and never reaches the client as an exception.
+  - `raise_question` needs a database session. `create_spec_server(index)` takes only the index today, so add a parameter (for example a session factory) and pass it from `main()`.
+  - E1-S5-T1: the builder image must install the `factory` package and `mcp` so `python -m factory.spec.mcp_server --pack /pack` runs there.
 
 ---
 
