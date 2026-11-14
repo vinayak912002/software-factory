@@ -9,7 +9,37 @@
 | E4 | Not started | 0 of 10 |
 | E5 | Not started | 0 of 5 |
 
-Next task: E1-S4-T1
+Next task: E1-S5-T1
+
+---
+
+## 2026-11-14 · E1-S4-T1 · Context bundle builder · Done
+
+- Commit: e66e16f (this entry was written in the next session; see "Issues found")
+- Files changed:
+  - New: src/factory/spec/bundles.py, tests/unit/test_bundles.py, docs/decisions/0030-context-bundle-contents.md.
+  - Changed: src/factory/config.py (`bundles` block), src/factory/spec/index.py, factory.yaml.example, docs/factory-brief.md (§6 template gains the empty `bundles` block; §7.5 gains one sentence pointing at decision 0030), CLAUDE.md (layout line), docs/build-plan.md (subtasks ticked). The local, git-ignored `factory.yaml` sets the tldr pack's `bundles` entries.
+- API:
+  - `BundleSpec` (`from_task(task, test_log_path=, handoff_records=)`).
+  - `BundleBuilder(config, index, run_id, answers=)` with `research(spec)`, `plan(spec, note)`, `critique(spec, plan)`, and `implement(spec, plan, findings)`, each returning the written path `config.bundles_dir(run, story) / "<task>.<step>.json"`. Also `base(spec)` and `bundle_path(spec, Step)`.
+  - `BundleError.problems`. `NOTE_IDS_KEY = "ids"` and `NOTE_SECTIONS_KEY = "sections"` are the research-note citation keys. Every bundle starts with `"schema": "factory-bundle/1"`.
+  - Research and plan bundles carry `questions`, each with `"answer"` from `answers` (an escalation ID mapped to the answer text) or `null`.
+- Checks (re-run in the next session, at HEAD da94651):
+  - `uv run pytest tests/unit/test_bundles.py` → `47 passed in 2.35s`.
+  - `uv run pytest` → `520 passed, 5 skipped` (the 5 skipped need `FACTORY_TEST_DATABASE_URL`).
+  - `uv run mypy src/` → `Success: no issues found in 36 source files`. `mypy --strict tests/unit/test_bundles.py` → `Success`.
+  - `ruff check src/ tests/` → `All checks passed!`. `ruff format --check src/ tests/` → `70 files already formatted`.
+  - `uv run --env-file .env factory check` → `READY`.
+  - Real pack (scratch script, `workspace_root` in the scratchpad): research and critique bundles were built for all 21 tasks of the recording. For every task, each linked AC/BR text equals `index.get_by_id(...).text` (0 mismatches), and no unlinked ID is quoted (0). No bundle contains the workspace's absolute path or `holdout/`. No critique bundle has `research_note`. The largest bundle was 6646 bytes. Example path: `runs/RUN-1/bundles/TLDR-2/TLDR-3.research.json`.
+  - The done-when items (linked texts verbatim, others excluded, cited IDs resolved in the plan bundle, no research notes in critique, test log included, path returned) are covered by the unit tests named after them in test_bundles.py.
+- Decisions: 0030. The owner chose items 1 and 2: design docs and engineering rules come from `factory.yaml` `bundles`, and a design section is included only if it names a task file or linked ID. Items 3 to 9 were made inside the task; flag any that are wrong.
+- Issues found:
+  - The previous session committed the code (e66e16f) and a progress commit (da94651) that changed only the E1 count to 7 of 15, so this entry and the "Next task" line were missing. The next session found the mismatch at session start (§13.3 step 2) and, with the owner's approval, re-ran the checks and wrote this entry.
+- Open questions: none.
+- Notes for the next task (E1-S5-T1):
+  - The builder mounts `/bundle` read-only. It holds one step's bundle file, which is `config.bundles_dir(run, story) / "<task>.<step>.json"` on the host.
+  - Bundle paths are relative: task files to the app root (`/workspace` in the container), spec files to `build-input/` (`/pack/build-input/`), and the test log to `workspace_root`.
+  - Mount `/questions` from `questions_dir(config.rpi_dir(run, story, task))` (decision 0029).
 
 ---
 
