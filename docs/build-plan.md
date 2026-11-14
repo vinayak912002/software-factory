@@ -138,14 +138,14 @@ This plan covers all six epics for building the software factory. Each task is s
 - **Depends on:** E0-S2-T1
 - **Brief sections:** 2, §validate_pack.py
 - **Subtasks:**
-  - [ ] Define `ReadinessError` with a list of problem strings
-  - [ ] Implement file-presence check (all files from manifest)
-  - [ ] Implement sequential BR ID check
-  - [ ] Implement sequential AC ID check with BR cross-reference
-  - [ ] Implement sequential HS ID check (without reading holdout content)
-  - [ ] Implement limit-conflict check: compare `factory.yaml` limits against `15-autonomy-policy.md`
-  - [ ] Collect all errors before raising; never open `holdout/` during checks
-  - [ ] Write unit tests covering the passing and failing cases
+  - [x] Define `ReadinessError` with a list of problem strings
+  - [x] Implement file-presence check (all files from manifest)
+  - [x] Implement sequential BR ID check
+  - [x] Implement sequential AC ID check with BR cross-reference
+  - [x] Implement sequential HS ID check (without reading holdout content)
+  - [x] Implement limit-conflict check: compare `factory.yaml` limits against `15-autonomy-policy.md`
+  - [x] Collect all errors before raising; never open `holdout/` during checks
+  - [x] Write unit tests covering the passing and failing cases
 
 #### E0-S5-T2. Wire `factory check` into the CLI
 - **Goal:** `factory check <pack-path>` runs the readiness check and prints READY or the list of problems.

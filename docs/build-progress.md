@@ -2,14 +2,43 @@
 
 | Epic | Status | Tasks done |
 |---|---|---|
-| E0 | In progress | 5 of 13 |
+| E0 | In progress | 6 of 13 |
 | E1 | Not started | 0 of 15 |
 | E2 | Not started | 0 of 11 |
 | E3 | Not started | 0 of 13 |
 | E4 | Not started | 0 of 10 |
 | E5 | Not started | 0 of 5 |
 
-Next task: E0-S5-T1
+Next task: E0-S5-T2
+
+---
+
+## 2026-11-14 · E0-S5-T1 · Port validate_pack.py as a library function · Done
+
+- Commit: 747f3d4 (the commit titled "E0-S5-T1: readiness check as a library function")
+- Files changed: src/factory/checks/readiness.py (new), src/factory/checks/__init__.py (exports `check_pack`, `ReadinessError`), tests/unit/test_readiness.py (new), docs/build-plan.md (subtasks ticked), docs/build-progress.md
+- API: `check_pack(pack_path, config: FactoryConfig) -> None` raises `ReadinessError(problems: list[str])` listing every problem. `str(error)` starts with `Pack is NOT READY:` and lists one problem per line.
+- Checks:
+  - `uv run pytest tests/unit/test_readiness.py` → 20 passed. `uv run pytest` → 97 passed, 1 skipped (PostgreSQL opt-in).
+  - `ruff check`, `ruff format --check` and `mypy src/` (strict) are clean.
+  - Smoke test (scratchpad script, not committed): a copy of the real pack's `build-input/` plus a made-up two-row holdout file → `READY`. The same copy with `08-test-plan.md` removed → `NOT READY` listing `Missing required document: build-input/08-test-plan.md`.
+- How it stays pack-agnostic:
+  - Required documents are the backticked first-column rows under the manifest heading that mentions "documents".
+  - A BR or AC is *defined* where the ID starts a line in bold, starts a heading, or fills a table row's first cell. Other mentions are citations, so the test plan's `| ... | AC-001 |` rows are not duplicates.
+  - BR citations are checked in every document that defines ACs.
+  - The autonomy policy is the manifest document whose purpose mentions "autonomy". Its limits table sits under a heading that mentions "limit".
+  - Gap messages keep the pack's ID width (`BR-02`, `AC-002`).
+- Limits: each policy row is mapped to `factory.yaml` (`limits.*`, `escalation.reminder_hours`, `models.tiers.<tier>.max_turns`, and `budget_stop_pct` = `budget_stop_ratio` × 100). The first number in the value cell is compared. A mismatch, or a policy limit with no matching `factory.yaml` setting, is reported as `STUCK-CONFLICT: ...`. Limits the policy leaves out are not checked.
+- Interpretations (flag if wrong):
+  - Plan wording "never open `holdout/`" vs. the HS ID check: `hidden-scenarios.md` is opened line by line and only the first-cell `HS-nn` ID is kept. Scenario text is never stored, returned or reported, and tests assert it never shows up in a problem.
+  - The plan names `15-autonomy-policy.md`, but the real pack uses `10-autonomy-policy.md`. Neither name is hard-coded: the manifest decides.
+  - Problems that `validate_pack.py` doesn't report: no BR or AC definitions at all, no autonomy policy declared, no limits table, and a manifest entry that points outside `build-input/`.
+- Issues found: the "done when" line refers to "the broken pack from E0-S5-T2". That fixture doesn't exist yet, so the unit tests build their own broken packs in `tmp_path` (agreed with the owner at session start).
+- Open questions: none
+- Notes for the next task (E0-S5-T2):
+  - `cli.py` should call `factory.checks.check_pack(path, config)`, print `READY`, or print `NOT READY` followed by `error.problems`.
+  - The check needs a `FactoryConfig`, so `factory check` loads config (`get_config()` or `--config`). Config loading requires `LLM_PROXY_URL`, `LLM_PROXY_ADMIN_KEY` and `DATABASE_URL` to be set.
+  - The auto-mode classifier blocks Claude from reading the real `holdout/` folder, even with grep. Running `factory check` on the real pack reads `hidden-scenarios.md` (IDs only), which may need the owner's approval.
 
 ---
 
