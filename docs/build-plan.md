@@ -341,10 +341,10 @@ This plan covers all six epics for building the software factory. Each task is s
 - **Depends on:** E1-S3-T1, E0-S3-T2
 - **Brief sections:** 7.3, 7.10
 - **Subtasks:**
-  - [ ] Implement `get_section(file, heading)` returning exact section text
-  - [ ] Implement `search_spec(query)` returning only `{id, file, heading}` per match, never full text
-  - [ ] Implement `raise_question(code, ids, question, options)` writing to `escalations` and returning a stop signal
-  - [ ] Unit tests: search format, raise_question persistence, get_section with normalized heading
+  - [x] Implement `get_section(file, heading)` returning exact section text
+  - [x] Implement `search_spec(query)` returning only `{id, file, heading}` per match, never full text
+  - [x] Implement `raise_question(code, ids, question, options)` writing to `escalations` and returning a stop signal
+  - [x] Unit tests: search format, raise_question persistence, get_section with normalized heading
 
 ---
 
