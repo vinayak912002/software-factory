@@ -3,13 +3,62 @@
 | Epic | Status | Tasks done |
 |---|---|---|
 | E0 | Done | 13 of 13 |
-| E1 | In progress | 5 of 15 |
+| E1 | In progress | 6 of 15 |
 | E2 | Not started | 0 of 11 |
 | E3 | Not started | 0 of 13 |
 | E4 | Not started | 0 of 10 |
 | E5 | Not started | 0 of 5 |
 
-Next task: E1-S3-T2
+Next task: E1-S4-T1
+
+---
+
+## 2026-11-14 · E1-S3-T2 · MCP server: get_section, search_spec, raise_question · Done
+
+- Commit: 3411f1a
+- Files changed:
+  - New: src/factory/escalation/questions.py, docs/decisions/0028-spec-tools-and-raise-question.md.
+  - Changed: src/factory/spec/mcp_server.py, tests/unit/test_mcp_server.py, CLAUDE.md (layout lines for `spec/` and `escalation/`), docs/build-plan.md (subtasks ticked).
+- API:
+  - `get_section(file, heading)` returns `{"file", "heading" (normalised), "text"}` with the index's exact text. An unknown or ambiguous section returns `{"error": ...}`.
+  - `search_spec(query)` returns `{"query", "matches": [{"id", "file", "heading"}]}`. `id` is `null` for a section without an ID, and no text is ever included.
+  - `raise_question(code, ids, question, options)` returns `{"stop": true, "escalation_id", "stop_code", "message"}` (`STOP_KEY = "stop"`) after writing an open `escalations` row (`kind=escalation`). Invalid arguments return `{"error": ...}` and write nothing.
+  - `create_spec_server(index, recorder=None)`. `factory.escalation.questions` provides `validate_question`, `record_question(session_factory, QuestionContext, Question)`, `database_recorder(...)`, and `QUESTION_STOP_CODES`.
+  - `main`: `--run-id`, `--story-id`, `--task-id` (story or task without run is an argparse error). `spec_mcp_config(..., context=, env=)`.
+- Checks:
+  - `uv run pytest tests/unit/test_mcp_server.py` → `37 passed in 14.05s` (was 16). New tests cover:
+    - `search_spec("balance")` on the fixture returns exactly 5 `{id, file, heading}` matches. The fixture text does not appear in either the structured result or the text block.
+    - `get_section` with a messy heading (`"  Account \t  balance  "`) equals the exact call. Unknown and ambiguous sections return errors.
+    - `raise_question` writes one row with run, story, task, code, ids, question, and options, and its `escalation_id` matches the row. Seven invalid cases write no row.
+    - One stdio end-to-end test writes to a SQLite file database through `spec_mcp_config(context=, env={"DATABASE_URL": ...})`.
+  - Mutation check: search adding `text`, the ID check skipped, and `record_question` without `session.begin()` (no commit) together gave `5 failed, 32 passed`. Restored → `37 passed`.
+  - Done-when on real PostgreSQL 17 (local `factory` database; scratch script, real pack over stdio):
+    - tools `['get_criteria', 'get_rule', 'get_section', 'raise_question', 'search_spec']`.
+    - `search_spec("cache")` gave 61 matches with keys `['file', 'heading', 'id']` only.
+    - `raise_question` (`STUCK-MISSING-INFO`, `["BR-01"]`) returned `{"stop": true, "escalation_id": "c7b53771-...", ...}`, and the row read back as `escalation STUCK-MISSING-INFO open ['BR-01'] ['a', 'b']` with the right task.
+    - The demo rows were deleted afterwards (`0 escalations, 0 runs` left).
+    - `get_section("02-business-rules.md", "   Network  ")` returned 991 chars, an exact substring of the file.
+    - The real pack has no "balance", so the `search_spec("balance")` done-when is shown on the unit fixture.
+  - `uv run pytest` → `460 passed, 5 skipped` (up from 439).
+  - `uv run mypy src/` (strict) → `Success: no issues found in 35 source files`. The test file passes `mypy --strict`.
+  - `ruff check src/ tests/` → `All checks passed!`. `ruff format --check src/ tests/` → `68 files already formatted`.
+- Decisions: 0028 (flag if wrong):
+  - Agents may raise `STUCK-MISSING-INFO`, `STUCK-CONFLICT`, `STUCK-POLICY`, and `STUCK-SAFETY`. The other codes are detected in code.
+  - `STUCK-CONFLICT` needs at least 2 IDs, and every cited ID must exist in the index.
+  - `search_spec` leaves out line numbers. A parent section matches along with the entries inside it.
+  - With no recorder, `raise_question` returns an error instead of being hidden.
+- Issues found:
+  - The local `factory` database had no migrations applied, so it was upgraded to head (`Running upgrade -> 0001`) and is left at head.
+  - A stdio MCP server inherits only `mcp.client.stdio.DEFAULT_INHERITED_ENV_VARS`, so `DATABASE_URL` must be passed in `env`.
+- Open questions:
+  - (For E1-S5, recorded in decision 0028.) §8 gives the builder container no route to PostgreSQL, so `database_recorder` cannot run inside it. The options:
+    - (a) serve the spec MCP server from the factory process over the internal network (`mcp_config` `url`);
+    - (b) record questions to a file in the run directory, which the factory imports after the session;
+    - (c) open the database to the builder network (not recommended).
+  - Passing `DATABASE_URL` in `mcp_config.env` would also put a credential in OpenHands' persisted state. Not a blocker for this task.
+- Notes for the next task (E1-S4-T1):
+  - Bundles quote spec text by ID through `SpecIndex.get_by_id(...).text` and by section through `SpecIndex.get_section(file, heading)`, the same text the MCP tools return.
+  - E2's escalation handling should look for open `escalations` rows (or `STOP_KEY` in a session's tool results) to pause the task. `raise_question` does not change task status.
 
 ---
 
