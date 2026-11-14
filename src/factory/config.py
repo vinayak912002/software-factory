@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import functools
 import os
+import re
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Literal
@@ -228,6 +229,52 @@ class GuardsConfig(_Section):
         return self
 
 
+#: Placeholders a ``test_runner.test_command`` may use (decision 0033).
+TEST_COMMAND_PLACEHOLDERS: tuple[str, ...] = ("{name}", "{tag}")
+
+
+class TestRunnerChecks(_Section):
+    """The three check commands the test runner runs for every task (§7.8 ``checks``)."""
+
+    lint: str = Field(min_length=1)
+    typecheck: str = Field(min_length=1)
+    build: str = Field(min_length=1)
+
+
+class TestRunnerConfig(_Section):
+    """How the test runner runs a task's locked tests and checks (§7.15, decision 0033).
+
+    ``test_command`` runs once per test ID in the builder container under ``sh -c``, with
+    ``{name}`` (``@AC-007:unit`` → ``ac_007__unit__``) or ``{tag}`` (``@AC-007:unit``)
+    replaced by the shell-quoted value. A test ID passes when the command exits 0 and, if
+    ``tests_ran_regex`` is set, the output matches it (so a filter matching no test fails).
+    """
+
+    __test__ = False  # not a pytest test class
+
+    test_command: str = Field(min_length=1)
+    tests_ran_regex: str | None = None
+    checks: TestRunnerChecks
+    timeout_seconds: int = Field(default=900, gt=0)
+    network: str = Field(default="none", min_length=1)
+
+    @model_validator(mode="after")
+    def _check_command(self) -> TestRunnerConfig:
+        if not any(p in self.test_command for p in TEST_COMMAND_PLACEHOLDERS):
+            raise ValueError(
+                "test_runner.test_command must contain {name} or {tag}, "
+                "so it runs only the selected test ID"
+            )
+        if self.tests_ran_regex is not None:
+            try:
+                re.compile(self.tests_ran_regex)
+            except re.error as exc:
+                raise ValueError(
+                    f"test_runner.tests_ran_regex is not a valid regex: {exc}"
+                ) from exc
+        return self
+
+
 class EscalationConfig(_Section):
     owner: str = Field(min_length=1)
     release_approver: str = Field(min_length=1)
@@ -268,6 +315,7 @@ class FactoryConfig(_Section):
     bundles: BundlesConfig = Field(default_factory=BundlesConfig)
     llm_proxy: LlmProxyConfig
     guards: GuardsConfig = Field(default_factory=GuardsConfig)
+    test_runner: TestRunnerConfig | None = None
     escalation: EscalationConfig
     github: GithubConfig
     env: EnvConfig
@@ -284,8 +332,19 @@ class FactoryConfig(_Section):
 
     # --- workspace paths (§7.13) ----------------------------------------------------
 
+    def app_dir(self) -> Path:
+        """The orchestrator's main clone of ``app_repo``."""
+        return self.workspace_root / "app"
+
+    def pack_snapshot_dir(self, pack_sha: str) -> Path:
+        """The read-only snapshot of a pack's ``build-input/``; mounted at ``/pack``."""
+        return self.workspace_root / "pack" / _segment(pack_sha)
+
     def runs_dir(self, run_id: str) -> Path:
         return self.workspace_root / "runs" / _segment(run_id)
+
+    def logs_dir(self, run_id: str) -> Path:
+        return self.runs_dir(run_id) / "logs"
 
     def worktrees_dir(self, run_id: str) -> Path:
         return self.workspace_root / "worktrees" / _segment(run_id)

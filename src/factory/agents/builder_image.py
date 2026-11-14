@@ -28,8 +28,13 @@ PYTHON = "/opt/factory/.venv/bin/python"
 #: Guard scripts, owned by root and read-only to the agent.
 HOOKS = "/opt/factory/hooks"
 
-#: The non-root user every session runs as.
+#: The non-root user every session runs as, with the uid and gid the Dockerfile gives it.
 USER = "builder"
+UID = 10001
+GID = 10001
+#: That user's home, and the scratch folder. With ``--read-only`` both are tmpfs mounts.
+HOME = "/home/builder"
+TMP = "/tmp"
 
 
 def spec_server_config() -> dict[str, dict[str, Any]]:

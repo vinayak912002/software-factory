@@ -407,19 +407,19 @@ This plan covers all six epics for building the software factory. Each task is s
 
 #### E1-S6-T1. Workspace setup and test runner node
 - **Goal:** The orchestrator prepares a story's workspace (app clone, pack snapshot, worktree) and runs a task's locked tests and checks in the builder container as code, saving the log and its fingerprint.
-- **Files:** `src/factory/graph/worktree.py`, `src/factory/rpi/test_runner.py`, `tests/unit/test_worktree.py`, `tests/unit/test_test_runner.py`
+- **Files:** `src/factory/graph/worktree.py`, `src/factory/rpi/test_runner.py`, `tests/unit/test_worktree.py`, `tests/unit/test_test_runner.py`; also `src/factory/config.py` (`test_runner` section, `app_dir`/`pack_snapshot_dir`/`logs_dir`), `src/factory/agents/builder_image.py` (`UID`, `GID`, `HOME`, `TMP`), `tests/integration/test_builder_container.py` (decision 0033)
 - **Done when:** `uv run pytest tests/unit/test_worktree.py tests/unit/test_test_runner.py` passes; the test runner runs only the task's `testIds` plus lint, typecheck, and build, writes the log under `config.runs_dir(run_id) / "logs"`, and returns pass/fail per test and check; each setup step is repeat-safe.
 - **Depends on:** E1-S4-T1, E0-S2-T1, E1-S5-T1
 - **Brief sections:** 7.1, 7.13, 7.15
 - **Subtasks:**
-  - [ ] Implement `ensure_app_clone(config)`: clone `app_repo` to `<workspace_root>/app/` if not present; only the orchestrator writes here (§7.13)
-  - [ ] Implement `snapshot_pack(pack_path, config)`: copy `build-input/` to `<workspace_root>/pack/<pack-sha>/` read-only; skip if already exists (§7.13)
-  - [ ] Implement `create_worktree(run_id, story_id, config)`: `git worktree add <workspace_root>/worktrees/<run-id>/<story-id>/ story/<story-id>-<slug>` from the app clone (§7.13)
-  - [ ] Implement `run_task_tests(task, config) -> TestRunResult`: run the pack's test command filtered to the task's `testIds`, plus lint, typecheck, and build, inside the builder container with the §7.13 mounts
-  - [ ] Save the full log; return results and a failure summary for the next bundle; fingerprint failures with the §7.10 normalizer interface (stubbed until E2-S1-T1)
-  - [ ] Pass builder mounts as host paths from `pathlib` so they work from a `host`-mode orchestrator on Windows (Docker Desktop) and Linux
-  - [ ] Confirm from the Docker Desktop and Docker Engine docs how a `container`-mode orchestrator reaches the Docker engine and maps `workspace_root` to host paths for builder mounts; record it in `docs/decisions/NNNN-container-mode-mounts.md` (next free number), or record that `container` mode stays unsupported in the MVP (decision 0008); builder containers never get the Docker socket (§9)
-  - [ ] Unit tests with mocked container calls: correct mounts, filtered test selection, log path, repeat-safe setup
+  - [x] Implement `ensure_app_clone(config)`: clone `app_repo` to `<workspace_root>/app/` if not present; only the orchestrator writes here (§7.13)
+  - [x] Implement `snapshot_pack(pack_path, config)`: copy `build-input/` to `<workspace_root>/pack/<pack-sha>/` read-only; skip if already exists (§7.13)
+  - [x] Implement `create_worktree(run_id, story_id, config)`: `git worktree add <workspace_root>/worktrees/<run-id>/<story-id>/ story/<story-id>-<slug>` from the app clone (§7.13)
+  - [x] Implement `run_task_tests(task, config) -> TestRunResult`: run the pack's test command filtered to the task's `testIds`, plus lint, typecheck, and build (commands from `factory.yaml` `test_runner`, owner's choice, decision 0033), inside the builder container with the §7.13 mounts
+  - [x] Save the full log; return results and a failure summary for the next bundle; fingerprint failures with the §7.10 normalizer interface (stubbed until E2-S1-T1)
+  - [x] Pass builder mounts as host paths from `pathlib` so they work from a `host`-mode orchestrator on Windows (Docker Desktop) and Linux
+  - [x] Confirm from the Docker Desktop and Docker Engine docs how a `container`-mode orchestrator reaches the Docker engine and maps `workspace_root` to host paths for builder mounts; record it in `docs/decisions/NNNN-container-mode-mounts.md` (next free number), or record that `container` mode stays unsupported in the MVP (decision 0008); builder containers never get the Docker socket (§9) — owner: `container` mode stays unsupported in the MVP (decision 0033)
+  - [x] Unit tests with mocked container calls: correct mounts, filtered test selection, log path, repeat-safe setup
 
 #### E1-S6-T2. RPI chain for one task with the critique gate
 - **Goal:** The graph runs one Jira task through baseline tests, research, plan, critique gate, implement, and test run, with code deciding every transition, as in §7.15.

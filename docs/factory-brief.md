@@ -204,6 +204,15 @@ bundles:                           # section 7.5, decision 0030
 llm_proxy:                         # section 7.17
   url_for_containers: http://llm-proxy:4000   # address on the builder network
   session_key_ttl_minutes: 180
+test_runner:                       # section 7.15, decision 0033
+  test_command: "<test command> {name}"   # runs once per test ID; {name} = ac_007__unit__, {tag} = @AC-007:unit; e.g. cargo test -- {name}
+  tests_ran_regex: null            # optional: a passing test ID's output must match, e.g. 'test result: ok\. [1-9]' (cargo) or '[1-9]\d* passed' (pytest)
+  checks:
+    lint: "<lint command>"         # e.g. cargo clippy --all-targets -- -D warnings
+    typecheck: "<typecheck command>"   # e.g. cargo check --all-targets
+    build: "<build command>"       # e.g. cargo build
+  timeout_seconds: 900             # per command
+  network: none                    # docker network for test containers
 escalation:
   owner: <github-username>
   release_approver: <github-username>

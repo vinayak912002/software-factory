@@ -1,0 +1,259 @@
+"""Story workspace setup: the app clone, the pack snapshot, and story worktrees (§7.13).
+
+Every function is safe to repeat (§7.1): it checks what already exists, finishes a step a
+crash interrupted, and refuses only when what it finds is not what it would have made.
+Each step builds its result under a ``.partial`` name and renames it into place, so a
+half-made clone or snapshot is never mistaken for a finished one. Paths are built with
+:mod:`pathlib`, so ``host`` mode works on Windows and Linux (decision 0008).
+
+Only the orchestrator writes to the app clone. Builder containers see only their story's
+worktree (``/workspace``) and the pack snapshot (``/pack``, read-only).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import re
+import shutil
+import stat
+import subprocess
+from collections.abc import Callable
+from pathlib import Path
+
+from factory.config import FactoryConfig
+
+#: Identity for the commits the orchestrator makes in the app clone.
+GIT_USER_NAME = "Software Factory"
+GIT_USER_EMAIL = "factory@localhost.invalid"
+#: The message of the empty first commit given to an app repository with no commits.
+INITIAL_COMMIT_MESSAGE = "Initial empty commit (software factory)"
+
+_SLUG = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9_.-]+")
+_STORY_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+_SLUG_MAX = 40
+_PACK_FOLDER = "build-input"
+
+
+class WorkspaceError(Exception):
+    """A workspace step cannot run, or found something it did not make."""
+
+
+# --- git -------------------------------------------------------------------------------
+
+
+def _git(
+    *args: str, cwd: Path | None = None, check: bool = True
+) -> subprocess.CompletedProcess[str]:
+    cmd = ["git", "-c", f"user.name={GIT_USER_NAME}", "-c", f"user.email={GIT_USER_EMAIL}"]
+    result = subprocess.run(
+        [*cmd, *args],
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+        env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
+    )
+    if check and result.returncode != 0:
+        raise WorkspaceError(
+            f"git {' '.join(args)} failed (exit {result.returncode}): "
+            f"{(result.stderr or result.stdout).strip()}"
+        )
+    return result
+
+
+def _has_ref(repo: Path, ref: str) -> bool:
+    return _git("rev-parse", "--verify", "--quiet", ref, cwd=repo, check=False).returncode == 0
+
+
+# --- app clone -------------------------------------------------------------------------
+
+
+def app_clone_source(app_repo: str) -> str:
+    """What ``git clone`` gets for ``app_repo`` (decision 0033).
+
+    ``owner/repo`` means ``https://github.com/owner/repo.git``. A URL (``scheme://`` or
+    ``git@host:path``) or an absolute local path is used as it is.
+    """
+    value = app_repo.strip()
+    if "://" in value or value.startswith("git@"):
+        return value
+    if Path(value).is_absolute():
+        return str(Path(value))
+    if _SLUG.fullmatch(value) and ".." not in value:
+        return f"https://github.com/{value}.git"
+    raise WorkspaceError(
+        f"app_repo {app_repo!r} is not owner/repo, a git URL, or an absolute local path"
+    )
+
+
+def _finish_clone(repo: Path, branch: str) -> None:
+    """Make sure ``branch`` exists locally and is checked out in the clone."""
+    if _has_ref(repo, f"refs/heads/{branch}"):
+        return
+    if _has_ref(repo, f"refs/remotes/origin/{branch}"):
+        _git("checkout", "-B", branch, f"origin/{branch}", cwd=repo)
+        return
+    if _has_ref(repo, "HEAD"):
+        raise WorkspaceError(f"app_repo has commits but no branch {branch!r} (app_default_branch)")
+    # A fresh repository with no commits: give it one, locally. Nothing is pushed.
+    _git("symbolic-ref", "HEAD", f"refs/heads/{branch}", cwd=repo)
+    _git("commit", "--allow-empty", "-m", INITIAL_COMMIT_MESSAGE, cwd=repo)
+
+
+def ensure_app_clone(config: FactoryConfig) -> Path:
+    """Clone ``app_repo`` to ``<workspace_root>/app/`` unless it is already there.
+
+    An existing clone must have the same ``origin``. Returns the clone's path.
+    """
+    source = app_clone_source(config.app_repo)
+    branch = config.app_default_branch
+    app = config.app_dir()
+    if app.exists():
+        if not (app / ".git").exists():
+            raise WorkspaceError(f"{app} exists but is not a git clone; remove it or move it")
+        origin = _git("remote", "get-url", "origin", cwd=app, check=False).stdout.strip()
+        if origin != source:
+            raise WorkspaceError(
+                f"{app} is a clone of {origin or 'nothing'!r}, not app_repo {source!r}"
+            )
+        _finish_clone(app, branch)
+        return app
+
+    partial = app.with_name(app.name + ".partial")
+    if partial.exists():
+        _rmtree(partial)
+    partial.parent.mkdir(parents=True, exist_ok=True)
+    _git("clone", "--quiet", source, str(partial))
+    _finish_clone(partial, branch)
+    partial.rename(app)
+    return app
+
+
+# --- pack snapshot ---------------------------------------------------------------------
+
+
+def _pack_files(build_input: Path) -> list[Path]:
+    if not build_input.is_dir():
+        raise WorkspaceError(f"{build_input} is not a folder")
+    files = []
+    for path in sorted(build_input.rglob("*")):
+        if path.is_symlink():
+            # A link could pull holdout/ or other files outside build-input/ into /pack.
+            raise WorkspaceError(f"{path} is a symbolic link; the pack must hold plain files")
+        if path.is_file():
+            files.append(path)
+    return files
+
+
+def pack_sha(pack_path: Path) -> str:
+    """SHA-256 of ``<pack_path>/build-input/``: every file's relative path and content."""
+    build_input = pack_path / _PACK_FOLDER
+    digest = hashlib.sha256()
+    for path in _pack_files(build_input):
+        rel = path.relative_to(build_input).as_posix()
+        digest.update(rel.encode("utf-8") + b"\0")
+        digest.update(hashlib.sha256(path.read_bytes()).hexdigest().encode("ascii") + b"\n")
+    return digest.hexdigest()
+
+
+def snapshot_pack(pack_path: Path, config: FactoryConfig) -> Path:
+    """Copy ``build-input/`` to ``<workspace_root>/pack/<pack-sha>/build-input/``.
+
+    Skips the copy if that snapshot already exists. Only ``build-input/`` is copied, never
+    ``holdout/`` or ``factory-tests/``. Files are made read-only. Returns
+    ``<workspace_root>/pack/<pack-sha>/``, the folder mounted at ``/pack``.
+    """
+    sha = pack_sha(pack_path)
+    target = config.pack_snapshot_dir(sha)
+    if target.exists():
+        return target
+    partial = target.with_name(target.name + ".partial")
+    if partial.exists():
+        _rmtree(partial)
+    source = pack_path / _PACK_FOLDER
+    for path in _pack_files(source):
+        dest = partial / _PACK_FOLDER / path.relative_to(source)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(path, dest)
+        dest.chmod(stat.S_IREAD | stat.S_IRGRP | stat.S_IROTH)
+    if pack_sha(partial) != sha:
+        raise WorkspaceError(f"the pack changed while it was being copied from {pack_path}")
+    partial.rename(target)
+    return target
+
+
+# --- story worktrees -------------------------------------------------------------------
+
+
+def story_slug(summary: str) -> str:
+    """A branch-safe slug of a story's summary: lower case, hyphens, at most 40 characters."""
+    slug = re.sub(r"[^a-z0-9]+", "-", summary.lower()).strip("-")
+    slug = slug[:_SLUG_MAX].rstrip("-")
+    return slug or "story"
+
+
+def story_branch(story_id: str, summary: str) -> str:
+    """The story's branch, ``story/<story-id>-<slug>`` (§7.13)."""
+    if not _STORY_ID.fullmatch(story_id) or ".." in story_id:
+        raise WorkspaceError(f"story ID {story_id!r} cannot be used in a branch name")
+    return f"story/{story_id}-{story_slug(summary)}"
+
+
+def _worktrees(app: Path) -> dict[Path, str | None]:
+    """Registered worktrees: resolved path → checked-out branch (``None`` if detached)."""
+    out = _git("worktree", "list", "--porcelain", cwd=app).stdout
+    found: dict[Path, str | None] = {}
+    path: Path | None = None
+    for line in out.splitlines():
+        if line.startswith("worktree "):
+            path = Path(line.removeprefix("worktree ")).resolve()
+            found[path] = None
+        elif line.startswith("branch ") and path is not None:
+            found[path] = line.removeprefix("branch ").removeprefix("refs/heads/")
+    return found
+
+
+def create_worktree(run_id: str, story_id: str, config: FactoryConfig, *, summary: str) -> Path:
+    """Add ``<workspace_root>/worktrees/<run-id>/<story-id>/`` on ``story/<story-id>-<slug>``.
+
+    The branch starts from ``app_default_branch`` in the app clone, or is reused if it
+    exists. A worktree already there on the same branch is returned as it is.
+    """
+    app = config.app_dir()
+    if not (app / ".git").exists():
+        raise WorkspaceError(f"no app clone at {app}; run ensure_app_clone first")
+    branch = story_branch(story_id, summary)
+    path = config.worktrees_dir(run_id) / story_id
+
+    _git("worktree", "prune", cwd=app)  # forget worktrees whose folders were removed
+    registered = _worktrees(app)
+    if path.resolve() in registered:
+        on = registered[path.resolve()]
+        if on != branch:
+            raise WorkspaceError(f"worktree {path} is on {on or 'a detached HEAD'}, not {branch}")
+        return path
+    if path.exists():
+        raise WorkspaceError(f"{path} exists but is not a worktree of {app}")
+    if branch in registered.values():
+        raise WorkspaceError(f"branch {branch} is already checked out in another worktree")
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if _has_ref(app, f"refs/heads/{branch}"):
+        _git("worktree", "add", str(path), branch, cwd=app)
+    else:
+        base = config.app_default_branch
+        _git("worktree", "add", "-b", branch, str(path), base, cwd=app)
+    return path
+
+
+def _rmtree(path: Path) -> None:
+    """Remove a folder this module made, including read-only files (Windows)."""
+
+    def unlock(func: Callable[[str], object], target: str, _exc: BaseException) -> None:
+        Path(target).chmod(stat.S_IWRITE | stat.S_IREAD)
+        func(target)
+
+    shutil.rmtree(path, onexc=unlock)

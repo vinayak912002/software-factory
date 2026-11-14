@@ -257,3 +257,105 @@ def test_guards_run_as_sdk_hooks_in_the_container(tmp_path: Path) -> None:
     # The policy is in the read-only bundle mount, so the agent cannot loosen it.
     tamper = _sh(f"echo '{{}}' > {builder_image.GUARD_POLICY}")
     assert tamper.returncode != 0
+
+
+# --- the test runner in the image (E1-S6-T1, decision 0033) ------------------------------
+
+
+class _ImageExecutor:
+    """``DockerExecutor`` with the image under test in place of ``builder_image.IMAGE``."""
+
+    def run(self, command: Any) -> Any:
+        import dataclasses
+
+        from factory.rpi.test_runner import DockerExecutor
+
+        assert IMAGE is not None
+        return DockerExecutor().run(dataclasses.replace(command, image=IMAGE))
+
+
+def _runner_config(tmp_path: Path, test_runner: dict[str, Any]) -> Any:
+    import yaml
+
+    from factory.config import load_config
+
+    origin = tmp_path / "origin.git"
+    subprocess.run(["git", "init", "--quiet", "--bare", "-b", "main", str(origin)], check=True)
+    data = yaml.safe_load(
+        (Path(__file__).resolve().parents[2] / "factory.yaml.example").read_text(encoding="utf-8")
+    )
+    # A space in the host path, as in a Windows checkout under "D:\repos\sofware factory".
+    data |= {
+        "workspace_root": str(tmp_path / "work space"),
+        "pack_path": str(READY_PACK),
+        "app_repo": str(origin),
+        "test_runner": test_runner,
+    }
+    path = tmp_path / "factory.yaml"
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    env = {"LLM_PROXY_URL": "http://x", "LLM_PROXY_ADMIN_KEY": "k", "DATABASE_URL": "sqlite://"}
+    return load_config(path, environ=env)
+
+
+def test_test_runner_runs_in_the_image(tmp_path: Path) -> None:
+    from factory.graph.worktree import create_worktree, ensure_app_clone, snapshot_pack
+    from factory.jira.plan_loader import Task, TestId
+    from factory.rpi.test_runner import run_task_tests
+
+    config = _runner_config(
+        tmp_path,
+        {
+            "test_command": "grep -rl {name} tests && echo 'tests ran'",
+            "tests_ran_regex": "^tests ran$",
+            "checks": {
+                # /pack is readable but read-only.
+                "lint": "test -r /pack/build-input/00-manifest.md && ! touch /pack/x 2>/dev/null",
+                # Non-root, read-only root filesystem, no secrets in the environment.
+                "typecheck": 'test "$(id -un)" = builder && ! touch /x 2>/dev/null'
+                " && ! env | grep -q -e DATABASE_URL -e PROXY_ADMIN",
+                # /workspace, HOME, and /tmp are writable.
+                "build": "touch /workspace/build-ok $HOME/h /tmp/t && ls /pack/build-input",
+            },
+            "timeout_seconds": 60,
+        },
+    )
+    ensure_app_clone(config)
+    worktree = create_worktree("run-1", "PROJ-2", config, summary="Cache pages")
+    (worktree / "tests").mkdir()
+    (worktree / "tests" / "cache.rs").write_text("fn ac_001__unit__fresh() {}\n", encoding="utf-8")
+    snapshot = snapshot_pack(READY_PACK, config)
+    task = Task(
+        key="PROJ-3", id="1", summary="s", story_key="PROJ-2", layer=None, risk=None,
+        files=(), ac_ids=("AC-001",), br_ids=(),
+        test_ids=(TestId("AC-001", "unit"), TestId("AC-002")), depends_on=(), checklist=(),
+    )  # fmt: skip
+    result = run_task_tests(
+        task, config, run_id="run-1", worktree=worktree, pack_snapshot=snapshot,
+        label="baseline", executor=_ImageExecutor(),
+    )  # fmt: skip
+    log = result.log_path.read_text(encoding="utf-8")
+    assert result.checks == {"lint": "pass", "typecheck": "pass", "build": "pass"}, log
+    assert result.tests == {"@AC-001:unit": "pass", "@AC-002": "fail"}, log
+    assert (worktree / "build-ok").exists()
+    assert "tests/cache.rs" in log and "00-manifest.md" in log
+    assert result.log_relpath == "runs/run-1/logs/PROJ-2/PROJ-3.baseline.log"
+
+
+def test_test_runner_timeout_removes_the_container(tmp_path: Path) -> None:
+    from factory.rpi.test_runner import ContainerCommand, Mount
+
+    (tmp_path / "wt").mkdir()
+    command = ContainerCommand(
+        image=builder_image.IMAGE,
+        mounts=(Mount(tmp_path / "wt", builder_image.WORKSPACE, read_only=False),),
+        script="echo started; sleep 60",
+        network="none",
+        timeout_seconds=5,
+    )
+    out = _ImageExecutor().run(command)
+    assert out.timed_out and out.exit_code is None
+    left = subprocess.run(
+        ["docker", "ps", "-aq", "--filter", "name=factory-test-"],
+        capture_output=True, text=True, check=True,
+    )  # fmt: skip
+    assert left.stdout.strip() == ""
