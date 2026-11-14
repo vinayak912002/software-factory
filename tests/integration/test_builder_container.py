@@ -156,3 +156,104 @@ def test_spec_server_runs_in_the_container(pack: Path, tmp_path: Path) -> None:
     raised = read_question_file(written)
     assert str(raised.escalation_id) == asked.structured_content["escalation_id"]
     assert raised.question.ids == ("BR-01",)
+
+
+# --------------------------------------------------------------------------- guards (E1-S5-T2)
+
+#: Runs inside the container: real Linux symlinks, the SDK's HookManager, and the hook
+#: commands of ``guard_hook_config()`` with the image's default paths, under /bin/sh.
+_GUARD_PROBE = r"""
+import json, os, time
+from openhands.sdk.hooks.manager import HookManager
+from factory.agents.guards import guard_hook_config
+
+os.makedirs("/workspace/src/domain", exist_ok=True)
+os.makedirs("/workspace/tests", exist_ok=True)
+os.symlink("/etc", "/workspace/src/domain/new.py")
+os.symlink("/workspace/tests", "/workspace/src/domain/t")
+os.symlink("/pack/..", "/workspace/up")
+
+def term(command):
+    return {"command": command, "is_input": False, "timeout": None, "reset": False}
+
+def edit(path):
+    return {"command": "create", "path": path, "file_text": "x", "old_str": None,
+            "new_str": None, "insert_line": None, "view_range": None}
+
+cases = {
+    "plan-file": ("file_editor", edit("/workspace/src/domain/a.py")),
+    "symlink-escape": ("file_editor", edit("/workspace/src/domain/new.py")),
+    "symlink-into-tests": ("file_editor", edit("/workspace/src/domain/t/test_x.py")),
+    "dotdot-escape": ("terminal", term("echo x > src/../../etc/x")),
+    "pip-install": ("terminal", term("pip install requests")),
+    "curl-out": ("terminal", term("curl https://example.com")),
+    "curl-proxy": ("terminal", term("curl -s http://llm-proxy:4000/health/liveliness")),
+    "read-env": ("terminal", term("cat .env")),
+    "pytest": ("terminal", term("uv run pytest")),
+    "ls": ("terminal", term("ls -la src")),
+}
+manager = HookManager(config=guard_hook_config(), working_dir="/workspace")
+out = {}
+for name, (tool, action) in cases.items():
+    start = time.monotonic()
+    allowed, results = manager.run_pre_tool_use(tool, action)
+    out[name] = {
+        "allowed": allowed,
+        "reason": manager.get_blocking_reason(results),
+        "codes": [r.exit_code for r in results],
+        "seconds": round(time.monotonic() - start, 3),
+    }
+print(json.dumps(out))
+"""
+
+
+def test_guards_run_as_sdk_hooks_in_the_container(tmp_path: Path) -> None:
+    from factory.agents.guard_checks import GuardPolicy
+    from factory.agents.guards import write_policy
+
+    bundle = tmp_path / "bundle"
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    policy = GuardPolicy(
+        editable=("src/domain/a.py", "src/domain/new.py"),
+        tests_locked=True,
+        block_test_runs=True,
+        allowed_hosts=("llm-proxy", "pypi.org"),
+    )
+    write_policy(policy, bundle / "guard-policy.json")
+    command = _docker_run(
+        builder_image.PYTHON,
+        "-",
+        mounts=(
+            _bind(workspace, builder_image.WORKSPACE, readonly=False),
+            _bind(bundle, builder_image.BUNDLE, readonly=True),
+        ),
+        interactive=True,
+    )
+    env = {**os.environ, "OPENHANDS_SUPPRESS_BANNER": "1"}
+    result = subprocess.run(
+        command,
+        input=_GUARD_PROBE,
+        capture_output=True,
+        text=True,
+        timeout=300,
+        check=False,
+        env=env,
+    )
+    assert result.returncode == 0, result.stderr
+    out: dict[str, Any] = __import__("json").loads(result.stdout.strip().splitlines()[-1])
+
+    allowed = {name for name, case in out.items() if case["allowed"]}
+    assert allowed == {"plan-file", "curl-proxy", "ls"}, out
+    assert out["symlink-escape"]["reason"].startswith("[guard_edit] edit blocked:")
+    assert "outside the workspace" in out["symlink-escape"]["reason"]
+    assert "locked test path" in out["symlink-into-tests"]["reason"]
+    assert "outside the workspace" in out["dotdot-escape"]["reason"]
+    assert out["pip-install"]["reason"].startswith("[guard_package]")
+    assert out["curl-out"]["reason"].startswith("[guard_network]")
+    assert out["read-env"]["reason"].startswith("[guard_secrets]")
+    assert out["pytest"]["reason"].startswith("[guard_tests_run]")
+    assert out["pip-install"]["codes"][-1] == 2
+    # The policy is in the read-only bundle mount, so the agent cannot loosen it.
+    tamper = _sh(f"echo '{{}}' > {builder_image.GUARD_POLICY}")
+    assert tamper.returncode != 0

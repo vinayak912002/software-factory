@@ -11,7 +11,8 @@ session it:
    timeout alike;
 5. prices the session from the SDK's metrics, or from token usage times the tier's
    ``price_per_mtok`` when the SDK did not price every call, and logs a ``cost_mismatch``
-   event when that differs from the proxy's spend.
+   event when that differs from the proxy's spend;
+6. writes a ``guard_blocked`` event for each tool call a guard blocked (decision 0032).
 
 Where the agent loop runs is the executor's job. :class:`InProcessExecutor` runs it in the
 current process (this is what runs inside the builder container); the orchestrator-side
@@ -39,6 +40,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError
 
+from factory.agents.guards import GUARD_EVENT_KIND, guard_blocks_from_events
 from factory.agents.proxy_keys import ProxyAdminClient, ProxyError, SessionKey
 from factory.agents.runner import ModelSpec, SessionResult
 from factory.config import FactoryConfig, Prices
@@ -109,7 +111,8 @@ class ExecutionRequest(BaseModel):
     max_budget_usd: float = Field(gt=0)
     output_schema: type[BaseModel] | None = None
     mcp_config: dict[str, Any] = Field(default_factory=dict)
-    #: An ``openhands.sdk.hooks.HookConfig``; the guards are built in E1-S5-T2.
+    #: An ``openhands.sdk.hooks.HookConfig``; ``guards.guard_hook_config()`` in the
+    #: builder container (decision 0032).
     hook_config: Any = None
 
 
@@ -128,6 +131,8 @@ class ExecutionOutcome(BaseModel):
     output_tokens: int = Field(default=0, ge=0)
     error_code: str | None = None
     error_detail: str | None = None
+    #: Tool calls a guard blocked, as ``guards.guard_blocks_from_events`` reads them.
+    guard_blocks: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class SessionExecutor(Protocol):
@@ -249,6 +254,7 @@ def outcome_from_conversation(
         output_tokens=usage.completion_tokens if usage else 0,
         error_code=error_code,
         error_detail=error_detail,
+        guard_blocks=guard_blocks_from_events(events),
     )
 
 
@@ -505,6 +511,12 @@ class OpenHandsAgentRunner:
                 model=model.model,
             )
 
+        for block in outcome.guard_blocks:
+            self._on_event(
+                GUARD_EVENT_KIND,
+                str(block.get("reason", "blocked")),
+                {**block, "session": session, "role": role.value, "task": task_id},
+            )
         cost, method = session_cost(outcome, model.price_per_mtok)
         if proxy_cost is not None and not costs_match(
             cost, proxy_cost, self._abs_tol, self._rel_tol

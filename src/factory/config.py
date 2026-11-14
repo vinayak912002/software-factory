@@ -197,6 +197,37 @@ class LlmProxyConfig(_Section):
     session_key_ttl_minutes: int = Field(gt=0)
 
 
+#: Registry hosts builder sessions may reach by default: PyPI, npm, and crates.io.
+DEFAULT_PACKAGE_REGISTRIES: tuple[str, ...] = (
+    "pypi.org",
+    "files.pythonhosted.org",
+    "registry.npmjs.org",
+    "crates.io",
+    "index.crates.io",
+    "static.crates.io",
+)
+
+
+class GuardsConfig(_Section):
+    """Builder-container guards (§7.7, decision 0032).
+
+    ``package_registries`` are the hostnames, besides the LLM proxy, that the network
+    guard lets commands reach. The ``builder-net`` network must route to them too.
+    """
+
+    package_registries: list[str] = Field(default_factory=lambda: list(DEFAULT_PACKAGE_REGISTRIES))
+
+    @model_validator(mode="after")
+    def _check_hosts(self) -> GuardsConfig:
+        for host in self.package_registries:
+            if not host or host != host.strip().lower() or "/" in host or ":" in host:
+                raise ValueError(
+                    f"guards.package_registries entry {host!r} must be a lower-case hostname "
+                    "with no scheme, port, or path"
+                )
+        return self
+
+
 class EscalationConfig(_Section):
     owner: str = Field(min_length=1)
     release_approver: str = Field(min_length=1)
@@ -236,6 +267,7 @@ class FactoryConfig(_Section):
     critique: CritiqueConfig = Field(default_factory=CritiqueConfig)
     bundles: BundlesConfig = Field(default_factory=BundlesConfig)
     llm_proxy: LlmProxyConfig
+    guards: GuardsConfig = Field(default_factory=GuardsConfig)
     escalation: EscalationConfig
     github: GithubConfig
     env: EnvConfig

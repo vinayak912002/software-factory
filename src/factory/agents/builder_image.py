@@ -9,8 +9,6 @@ from __future__ import annotations
 
 from typing import Any
 
-from factory.spec.mcp_server import spec_mcp_config
-
 #: Tag the image is built as: ``docker build -f containers/builder/Dockerfile -t ... .``
 IMAGE = "factory-builder"
 
@@ -22,6 +20,8 @@ PACK = "/pack"
 BUNDLE = "/bundle"
 #: The task's questions directory, read-write; ``raise_question`` writes here.
 QUESTIONS = "/questions"
+#: The session's guard policy, inside the read-only bundle mount (decision 0032).
+GUARD_POLICY = f"{BUNDLE}/guard-policy.json"
 
 #: The image's Python, with the factory and the OpenHands SDK installed.
 PYTHON = "/opt/factory/.venv/bin/python"
@@ -34,4 +34,7 @@ USER = "builder"
 
 def spec_server_config() -> dict[str, dict[str, Any]]:
     """The ``mcp_config`` that starts the spec server inside the builder container."""
+    # Imported here so the guard hooks, which import this module, stay fast to start.
+    from factory.spec.mcp_server import spec_mcp_config
+
     return spec_mcp_config(PACK, python=PYTHON, questions_dir=QUESTIONS)

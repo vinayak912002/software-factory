@@ -387,18 +387,19 @@ This plan covers all six epics for building the software factory. Each task is s
 
 #### E1-S5-T2. Guards inside builder container
 - **Goal:** Five guards, wired through the OpenHands action-check mechanism confirmed in E1-S2-T2, block forbidden actions and log each blocked event; path checks use `/workspace` as the container root per §7.13.
-- **Files:** `hooks/guard_edit.py`, `hooks/guard_package.py`, `hooks/guard_network.py`, `hooks/guard_secrets.py`, `hooks/guard_tests_run.py`, `src/factory/agents/guards.py`, `tests/unit/test_hooks.py`
+- **Files:** `hooks/guard_edit.py`, `hooks/guard_package.py`, `hooks/guard_network.py`, `hooks/guard_secrets.py`, `hooks/guard_tests_run.py`, `src/factory/agents/guards.py`, `src/factory/agents/guard_checks.py` (the checks; decision 0032), `src/factory/observability/events.py` (events rows), `tests/unit/test_hooks.py`
 - **Done when:** `uv run pytest tests/unit/test_hooks.py` passes; each guard blocks its target and writes an event row; allowed actions pass through.
 - **Depends on:** E1-S5-T1, E1-S2-T2, E0-S3-T2
 - **Brief sections:** 7.7, 7.13
 - **Subtasks:**
-  - [ ] `guard_edit.py`: block file edits on `tests/` (when locked) and outside the approved plan's files; resolve all paths against `/workspace` and normalize symlinks before checking — `../` and symlinks cannot escape the worktree (§7.13)
-  - [ ] `guard_package.py`: block shell commands matching `npm install <new>`, `uv add <new>`, `pip install`; log event
-  - [ ] `guard_network.py`: block network tools and commands to anything except package registries and the LLM proxy; log event (container egress is also limited to these by the `builder-net` network)
-  - [ ] `guard_secrets.py`: block reads of `.env`, `*secret*`, `/pack`-relative paths that resolve to `holdout/`; log event
-  - [ ] `guard_tests_run.py`: block implementation and fix sessions from running the test suite (§7.7); log event
-  - [ ] `src/factory/agents/guards.py`: register all five guards with the OpenHands action-check mechanism, per the decision record
-  - [ ] Unit tests: each guard blocks correctly, symlink escape attempt blocked, allowed action passes, event written
+  - [x] `guard_edit.py`: block file edits on `tests/` (when locked) and outside the approved plan's files; resolve all paths against `/workspace` and normalize symlinks before checking — `../` and symlinks cannot escape the worktree (§7.13)
+  - [x] `guard_package.py`: block shell commands matching `npm install <new>`, `uv add <new>`, `pip install`; log event
+  - [x] `guard_network.py`: block network tools and commands to anything except package registries (`guards.package_registries`, owner's choice) and the LLM proxy; log event (container egress is also limited to these by the `builder-net` network)
+  - [x] `guard_secrets.py`: block reads of `.env`, `*secret*`, `/pack`-relative paths that resolve to `holdout/`; log event
+  - [x] `guard_tests_run.py`: block implementation and fix sessions from running the test suite (§7.7); log event
+  - [x] `src/factory/agents/guards.py`: register all five guards with the OpenHands action-check mechanism, per the decision record
+  - [x] Unit tests: each guard blocks correctly, symlink escape attempt blocked, allowed action passes, event written
+  - [x] Blocked actions reach `events` from the SDK's `HookExecutionEvent`s via `ExecutionOutcome.guard_blocks` and the runner's `guard_blocked` event (owner's choice; decision 0032)
 
 ---
 

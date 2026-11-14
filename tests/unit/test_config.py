@@ -301,3 +301,29 @@ def test_get_config_uses_env_path_and_caches(
         assert first.workspace_root == (tmp_path / ".factory-workspace").resolve()
     finally:
         get_config.cache_clear()
+
+
+# --- guards (decision 0032) --------------------------------------------------------
+
+
+def test_guards_default_to_pypi_npm_and_crates_registries(tmp_path: Path) -> None:
+    data = _template_data()
+    del data["guards"]
+    config = _load(tmp_path, data)
+    assert config.guards.package_registries == list(config_module.DEFAULT_PACKAGE_REGISTRIES)
+    assert "pypi.org" in config.guards.package_registries
+    assert "registry.npmjs.org" in config.guards.package_registries
+    assert "index.crates.io" in config.guards.package_registries
+
+
+def test_template_lists_the_default_registries() -> None:
+    config = load_config(TEMPLATE, environ=ENV)
+    assert config.guards.package_registries == list(config_module.DEFAULT_PACKAGE_REGISTRIES)
+
+
+@pytest.mark.parametrize("host", ["https://pypi.org", "PyPI.org", "pypi.org:443", "", " x"])
+def test_guards_registry_must_be_a_bare_hostname(tmp_path: Path, host: str) -> None:
+    data = _template_data()
+    data["guards"] = {"package_registries": [host]}
+    with pytest.raises(ConfigError, match="package_registries"):
+        _load(tmp_path, data)

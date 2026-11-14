@@ -56,6 +56,14 @@ bundles:                           # section 7.5, decision 0030
 llm_proxy:                         # section 7.17
   url_for_containers: http://llm-proxy:4000   # address on the builder network
   session_key_ttl_minutes: 180
+guards:                            # section 7.7, decision 0032
+  package_registries:              # hosts the network guard allows besides the LLM proxy
+    - pypi.org
+    - files.pythonhosted.org
+    - registry.npmjs.org
+    - crates.io
+    - index.crates.io
+    - static.crates.io
 escalation:
   owner: <github-username>
   release_approver: <github-username>
