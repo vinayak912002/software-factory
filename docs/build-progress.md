@@ -3,13 +3,40 @@
 | Epic | Status | Tasks done |
 |---|---|---|
 | E0 | Done | 13 of 13 |
-| E1 | Not started | 0 of 15 |
+| E1 | In progress | 1 of 15 |
 | E2 | Not started | 0 of 11 |
 | E3 | Not started | 0 of 13 |
 | E4 | Not started | 0 of 10 |
 | E5 | Not started | 0 of 5 |
 
-Next task: E1-S1-T1
+Next task: E1-S1-T2
+
+---
+
+## 2026-11-14 · E1-S1-T1 · Graph state and skeleton nodes · Done
+
+- Commit: 4d5bbc2
+- Files changed:
+  - New: src/factory/graph/{state,nodes,builder}.py, tests/unit/test_graph_state.py, docs/decisions/0023-graph-state-and-routing.md.
+  - Changed: docs/build-plan.md (subtasks ticked), CLAUDE.md (layout line for `graph/`).
+- Checks:
+  - `uv run pytest tests/unit/test_graph_state.py` → `97 passed in 1.09s`
+  - `uv run pytest` → `339 passed, 1 skipped` (PostgreSQL opt-in), up from 242
+  - `uv run mypy src/` (strict) → `Success: no issues found in 28 source files`
+  - `uv run ruff check src/ tests/` → `All checks passed!`; `ruff format --check` → `54 files already formatted`
+  - Graph compiles; channels: `stories`, `tasks`, `escalations` are `BinaryOperatorAggregate`, the rest `LastValue`; a `running` run visits all 11 stages in order and ends at `close`.
+- Decisions: 0023 (flag if wrong):
+  - `RunState` is a `TypedDict` of plain JSON values (no Pydantic models or enum members in state), so checkpoints need no serializer allow-list. `validate_run_state()` checks types with a strict Pydantic `TypeAdapter`.
+  - Status words reuse the `factory.db.models` enum values as `Literal`s; a test keeps them equal.
+  - `stories`, `tasks`, `escalations` are dicts keyed by Jira key / escalation ID with a merge-by-key reducer.
+  - Eleven nodes (stages 0 to 10; the plan's "ten" is read as 0-10). Stubs return only `{"stage": <name>}`.
+  - Routing: status `stopped`/`failed`/`done` → END; `reopened` non-empty after `staging` or `evidence_gate` → `build`; else next stage; `close` → END.
+- Issues found: none
+- Open questions: none
+- Notes for the next task (E1-S1-T2):
+  - `compile_graph(checkpointer=...)` takes any `langgraph.types.Checkpointer`; use the run ID as `thread_id` in `config={"configurable": {"thread_id": ...}}`.
+  - `new_run_state(run_id)` builds the start state. Stub nodes are pure and idempotent, so a kill-and-resume test can count node entries via `graph.stream(..., stream_mode="updates")`.
+  - Real nodes will replace entries in `factory.graph.nodes.NODES`; node callables must name their parameter `state` (LangGraph's `_Node` protocol) or strict mypy rejects them.
 
 ---
 
