@@ -2,14 +2,39 @@
 
 | Epic | Status | Tasks done |
 |---|---|---|
-| E0 | In progress | 6 of 13 |
+| E0 | In progress | 7 of 13 |
 | E1 | Not started | 0 of 15 |
 | E2 | Not started | 0 of 11 |
 | E3 | Not started | 0 of 13 |
 | E4 | Not started | 0 of 10 |
 | E5 | Not started | 0 of 5 |
 
-Next task: E0-S5-T2
+Next task: E0-S6-T1
+
+---
+
+## 2026-11-14 · E0-S5-T2 · Wire `factory check` into the CLI · Done
+
+- Commit: 838d1df
+- Files changed: src/factory/cli.py (new), pyproject.toml (`[project.scripts] factory = "factory.cli:app"`), tests/integration/test_cli_check.py (new), tests/fixtures/ready-pack/ and tests/fixtures/broken-pack/ (new), CLAUDE.md (command), docs/build-plan.md (subtasks ticked), docs/build-progress.md
+- CLI: `factory check [PACK_PATH] [--config FILE]`.
+  - `PACK_PATH` defaults to `pack_path`. The config defaults to `get_config()` (`FACTORY_CONFIG` or `./factory.yaml`).
+  - `READY` → exit 0. `NOT READY` plus one `- problem` per line on stdout → exit 1. A config error goes to stderr as `Configuration error:` plus the problems → exit 2.
+  - `.env` is still not auto-loaded, so run it as `uv run --env-file .env factory check ...`.
+- Decisions (owner, at session start):
+  - The smoke pack doesn't exist yet (E1-S6-T3), so the fixtures are synthetic. `ready-pack` is a tiny made-up notes app with 3 BRs, 3 ACs and 2 made-up HS rows, and its limits match `factory.yaml.example`. `broken-pack` is a copy with `03-test-plan.md` removed.
+  - The owner approved running `factory check` on the real pack. It reads `holdout/hidden-scenarios.md` and keeps only the IDs. Claude did not open the file.
+- Checks:
+  - `uv run --env-file .env factory check --config factory.yaml.example examples/tldr-py-to-rust/tldr-py-to-rust` → `READY`, exit 0.
+  - `uv run --env-file .env factory check --config factory.yaml.example tests/fixtures/broken-pack` → `NOT READY` and `- Missing required document: build-input/03-test-plan.md`, exit 1.
+  - `uv run pytest tests/integration/test_cli_check.py` → 7 passed. This includes a subprocess run of the installed `factory` script. `uv run pytest` → 104 passed, 1 skipped (PostgreSQL opt-in).
+  - `ruff check`, `ruff format --check` (src/ and tests/) and `mypy src/` (strict) are clean.
+- Issues found: there is no local `factory.yaml` (it is git-ignored and the owner's file), so the done-when runs used `--config factory.yaml.example`, whose limits match the real pack's policy.
+- Open questions: none
+- Notes for later tasks:
+  - E0-S7-T2 adds `--jira <recording-dir>` to this same `check` command in `cli.py`. Keep exit codes 0, 1 and 2.
+  - E1-S6-T3 may replace `tests/fixtures/ready-pack` and `broken-pack` with the smoke pack. `test_cli_check.py` expects only `03-test-plan.md` to be missing from the broken pack.
+  - New commands go on `factory.cli.app` with `@app.command()`. `@app.callback()` keeps `factory <cmd>` a command group.
 
 ---
 
