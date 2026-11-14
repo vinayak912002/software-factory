@@ -12,9 +12,11 @@ A task's **base bundle** holds only:
 Each step bundle adds to a copy of the base bundle, as in the §7.5 table:
 
 ============  ===================================================================
-research      the task's earlier questions (and answers once recorded)
+research      the task's earlier questions (and answers once recorded); on a retry,
+              the problems code found in the previous note
 plan          earlier questions, plus the research note with every cited ID and
-              section replaced by its exact index text
+              section replaced by its exact index text; on a revision, the previous
+              plan and the findings it must answer
 critique      the plan and the engineering rules (``bundles.engineering_rules``);
               never the research note or the questions
 implement     the approved plan and the critic's findings
@@ -203,16 +205,36 @@ class BundleBuilder:
 
     # --- step bundles -------------------------------------------------------------
 
-    def research(self, spec: BundleSpec) -> Path:
+    def research(self, spec: BundleSpec, note_problems: Sequence[str] = ()) -> Path:
+        """``note_problems`` are the code checks the previous note failed (decision 0034)."""
         bundle = self.base(spec)
         bundle["questions"] = self._questions(spec)
+        if note_problems:
+            bundle["previous_note_problems"] = list(note_problems)
         return self._write(spec, Step.RESEARCH, bundle)
 
-    def plan(self, spec: BundleSpec, research_note: Mapping[str, Any]) -> Path:
+    def plan(
+        self,
+        spec: BundleSpec,
+        research_note: Mapping[str, Any],
+        *,
+        previous_plan: Mapping[str, Any] | None = None,
+        findings: Sequence[Mapping[str, Any]] = (),
+    ) -> Path:
+        """A revision adds the previous plan and the findings to answer (decision 0034).
+
+        Findings come from the critic, the plan structure check, the owner, or a repeated
+        test failure; each is ``{"cites": ..., "text": ...}``.
+        """
         bundle = self.base(spec)
         bundle["questions"] = self._questions(spec)
         problems: list[str] = []
         bundle["research_note"] = self._resolve_note(research_note, problems)
+        if previous_plan is not None or findings:
+            bundle["revision"] = {
+                "previous_plan": _json_copy(previous_plan, "the previous plan", problems),
+                "findings": _json_copy(list(findings), "revision findings", problems),
+            }
         if problems:
             raise BundleError(problems)
         return self._write(spec, Step.PLAN, bundle)

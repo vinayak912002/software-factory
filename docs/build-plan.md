@@ -423,19 +423,20 @@ This plan covers all six epics for building the software factory. Each task is s
 
 #### E1-S6-T2. RPI chain for one task with the critique gate
 - **Goal:** The graph runs one Jira task through baseline tests, research, plan, critique gate, implement, and test run, with code deciding every transition, as in §7.15.
-- **Files:** `src/factory/rpi/nodes.py`, `src/factory/rpi/schemas.py`, `src/factory/graph/builder.py`, `tests/unit/test_rpi_chain.py`
+- **Files:** `src/factory/rpi/nodes.py`, `src/factory/rpi/schemas.py`, `src/factory/graph/builder.py`, `tests/unit/test_rpi_chain.py`; also `src/factory/rpi/reviews.py` (`plan_reviews` sink), `src/factory/spec/bundles.py` (research retry problems, plan revision), `src/factory/checks/plan_checks.py` (`glob_match` made public) (decision 0034)
 - **Done when:** `uv run pytest tests/unit/test_rpi_chain.py` passes using `FakeAgentRunner`; `pass` routes to implement; `revise` returns to plan with the findings, and the third `revise` sets `STUCK-RETRY-LIMIT`; `block` sets the stop code the critic named; a structurally invalid plan counts as `revise` without calling the critic; a high-risk task waits for owner approval after `pass`; the retry ladder follows §7.15 (implement again, then re-plan on `implementer_replan_tier`, then escalate); every node is repeat-safe.
 - **Depends on:** E1-S6-T1, E1-S2-T1, E0-S7-T1
 - **Brief sections:** 7.1, 7.4, 7.5, 7.6, 7.15, 7.16
 - **Subtasks:**
-  - [ ] Define Pydantic schemas: `ResearchNote`, `ImplementationPlan` (steps, files, interfaces, testIds, cited IDs per step), `CritiqueVerdict` (`pass`/`revise`/`block`, findings each citing an ID or rule, stop code required for `block` and limited to MISSING-INFO, CONFLICT, POLICY, SAFETY)
-  - [ ] Implement nodes: `baseline_tests`, `research`, `plan`, `plan_structure_check`, `critique`, `await_plan_approval` (stub until E2-S4), `implement`, `test_run`
-  - [ ] Validate research notes in code: every ID resolves in the index; every path exists or is in the task's files
-  - [ ] Plan structure check: files ⊆ task files; testIds ⊆ task testIds; cited IDs ⊆ task's IDs or resolvable; failure → `revise`
-  - [ ] Risk tier: high if Jira `risk == "high"` or any plan file matches `critique.high_risk_paths`
-  - [ ] Retry ladder: first test failure → implement again with log; same fingerprint again → plan + critique with log, implement on `implementer_replan_tier`; third match → `STUCK-RETRY-LIMIT`
-  - [ ] Pick each session's model with `config.model_for(role, replan=...)`; save every note, plan, and verdict under `config.rpi_dir(...)`
-  - [ ] Unit tests with FakeAgentRunner: each verdict path, revise cap, structural revise, high-risk wait, retry ladder steps, replan tier used, repeat-safe nodes, correct mount paths
+  - [x] Define Pydantic schemas: `ResearchNote`, `ImplementationPlan` (steps, files, interfaces, testIds, cited IDs per step), `CritiqueVerdict` (`pass`/`revise`/`block`, findings each citing an ID or rule, stop code required for `block` and limited to MISSING-INFO, CONFLICT, POLICY, SAFETY)
+  - [x] Implement nodes: `baseline_tests`, `research`, `plan`, `plan_structure_check`, `critique`, `await_plan_approval` (stub until E2-S4), `implement`, `test_run`
+  - [x] Validate research notes in code: every ID resolves in the index; every path exists or is in the task's files
+  - [x] Plan structure check: files ⊆ task files; testIds ⊆ task testIds; cited IDs ⊆ task's IDs or resolvable; failure → `revise`
+  - [x] Risk tier: high if Jira `risk == "high"` or any plan file matches `critique.high_risk_paths`
+  - [x] Retry ladder: first test failure → implement again with log; same fingerprint again → plan + critique with log, implement on `implementer_replan_tier`; third match → `STUCK-RETRY-LIMIT` (counted per failure fingerprint, highest count; owner's choice, decision 0034)
+  - [x] Bad research note and failed sessions run again in a fresh session, up to `attempts_per_check` tries, then `STUCK-RETRY-LIMIT`; the revise cap is per planning cycle (owner's choices, decision 0034)
+  - [x] Pick each session's model with `config.model_for(role, replan=...)`; save every note, plan, and verdict under `config.rpi_dir(...)`
+  - [x] Unit tests with FakeAgentRunner: each verdict path, revise cap, structural revise, high-risk wait, retry ladder steps, replan tier used, repeat-safe nodes, correct mount paths
 
 #### E1-S6-T3. Smoke pack and end-to-end run
 - **Goal:** A tiny smoke pack in the same format as a full pack, with a small Jira Cloud v3 recording; running the factory on it with FakeAgentRunner completes stages 0–5 through the RPI chain.

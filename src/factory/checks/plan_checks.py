@@ -121,7 +121,7 @@ def _safe_path(path: str) -> bool:
     return all(part not in ("", ".", "..") for part in path.split("/"))
 
 
-def _glob_match(path: str, pattern: str) -> bool:
+def glob_match(path: str, pattern: str) -> bool:
     """Match part by part, so ``*`` never crosses a ``/`` (``a/*.yml`` misses ``a/b/c.yml``)."""
     parts, wanted = path.split("/"), pattern.split("/")
     return len(parts) == len(wanted) and all(map(fnmatchcase, parts, wanted))
@@ -152,7 +152,7 @@ def _file_problems(
                 f"{key}: file {path} is under a test folder, which the test writer owns"
             )
         elif not any(path.startswith(root) for root in roots) and not any(
-            _glob_match(path, pattern) for pattern in allowed_root_files
+            glob_match(path, pattern) for pattern in allowed_root_files
         ):
             problems.append(
                 f"{key}: file {path} is outside the pack's codebase roots "

@@ -12,6 +12,10 @@ Routing rules (decision 0023):
 - After ``staging`` or ``evidence_gate``, stories listed in ``reopened`` send the run back
   to ``build`` (a failed hidden scenario, or a no-go that reopens stories).
 - Otherwise the run moves to the next stage. ``close`` always ends the graph.
+
+The RPI chain of one task (§7.15) is its own graph, :func:`build_rpi_graph`: each node
+names the next step in code, and the router follows it only along :data:`RPI_ROUTES`
+(decision 0034).
 """
 
 from __future__ import annotations
@@ -25,6 +29,7 @@ from langgraph.types import Checkpointer
 
 from factory.graph.nodes import NODES, Node
 from factory.graph.state import STAGES, RunState, Stage
+from factory.rpi.nodes import RPI_STEPS, RpiNode, RpiState, RpiStep
 
 Route = Stage | Literal["__end__"]
 
@@ -88,3 +93,61 @@ def compile_graph(
     :func:`factory.graph.checkpointer.open_checkpointer`.
     """
     return build_graph(nodes).compile(checkpointer=checkpointer)
+
+
+# --- the RPI chain of one task (brief §7.15, decision 0034) --------------------------
+
+#: The steps each RPI node may hand over to. A node's ``next_step`` outside its list is
+#: a bug and raises, so a wrong transition can never happen silently.
+RPI_ROUTES: dict[RpiStep, tuple[RpiStep, ...]] = {
+    "baseline_tests": ("research",),
+    "research": ("research", "plan"),
+    "plan": ("plan", "plan_structure_check"),
+    "plan_structure_check": ("plan", "critique"),
+    "critique": ("critique", "plan", "await_plan_approval", "implement"),
+    "await_plan_approval": ("plan", "implement"),
+    "implement": ("implement", "test_run"),
+    "test_run": ("implement", "plan"),
+}
+
+
+def next_rpi_step(after: RpiStep, state: RpiState) -> RpiStep | Literal["__end__"]:
+    """The route out of RPI step ``after``: the node's ``next_step``, or the end.
+
+    The chain ends when the task is no longer ``running`` (done, escalated, waiting for
+    the owner, or stopped) or the node chose ``end``.
+    """
+    chosen = state["next_step"]
+    if state["status"] != "running" or chosen == "end":
+        return cast(Literal["__end__"], END)
+    if chosen not in RPI_ROUTES[after]:
+        raise ValueError(f"RPI step {after} cannot hand over to {chosen}")
+    return chosen
+
+
+def _rpi_router(after: RpiStep) -> Any:
+    def route(state: RpiState) -> RpiStep | Literal["__end__"]:
+        return next_rpi_step(after, state)
+
+    route.__name__ = f"route_after_{after}"
+    return route
+
+
+def build_rpi_graph(nodes: Mapping[RpiStep, RpiNode]) -> StateGraph[RpiState]:
+    """The uncompiled RPI graph for one task; ``nodes`` from ``make_rpi_nodes(ctx)``."""
+    if set(nodes) != set(RPI_STEPS):
+        raise ValueError(f"nodes must name every RPI step: {sorted(RPI_STEPS)}")
+    graph: StateGraph[RpiState] = StateGraph(RpiState)
+    for step in RPI_STEPS:
+        graph.add_node(step, nodes[step])
+    graph.add_edge(START, "baseline_tests")
+    for step in RPI_STEPS:
+        graph.add_conditional_edges(step, _rpi_router(step), [*RPI_ROUTES[step], END])
+    return graph
+
+
+def compile_rpi_graph(
+    nodes: Mapping[RpiStep, RpiNode], checkpointer: Checkpointer = None
+) -> CompiledStateGraph[RpiState, None, RpiState, RpiState]:
+    """Compile one task's RPI graph, with an optional checkpointer."""
+    return build_rpi_graph(nodes).compile(checkpointer=checkpointer)
