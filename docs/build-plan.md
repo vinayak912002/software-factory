@@ -185,10 +185,10 @@ This plan covers all six epics for building the software factory. Each task is s
 - **Depends on:** E0-S6-T1
 - **Brief sections:** 7.3
 - **Subtasks:**
-  - [ ] Define `SpecIndex` with `get_by_id`, `get_section`, `search` (returns IDs+locations only), and `all_ids` methods
-  - [ ] Define `SpecLookupError` with the unknown ID
-  - [ ] Verify every ID resolves (raise at build time if not)
-  - [ ] Unit tests: lookup, section lookup, search returns no full text, unknown-ID error
+  - [x] Define `SpecIndex` with `get_by_id`, `get_section`, `search` (returns IDs+locations only), and `all_ids` methods
+  - [x] Define `SpecLookupError` with the unknown ID
+  - [x] Verify every ID resolves (raise at build time if not)
+  - [x] Unit tests: lookup, section lookup, search returns no full text, unknown-ID error
 
 #### E0-S6-T3. Integration: build spec index from input pack
 - **Goal:** Building the index from the actual input pack succeeds with all IDs resolving.
