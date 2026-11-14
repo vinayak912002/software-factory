@@ -2,14 +2,51 @@
 
 | Epic | Status | Tasks done |
 |---|---|---|
-| E0 | In progress | 12 of 13 |
+| E0 | Done | 13 of 13 |
 | E1 | Not started | 0 of 15 |
 | E2 | Not started | 0 of 11 |
 | E3 | Not started | 0 of 13 |
 | E4 | Not started | 0 of 10 |
 | E5 | Not started | 0 of 5 |
 
-Next task: E0-S7-T3
+Next task: E1-S1-T1
+
+---
+
+## 2026-11-14 · E0-S7-T3 · Generate the Jira recording for the input pack · Done
+
+- Commit: bf3fe87
+- Files changed:
+  - New: docs/decisions/0022-tldr-jira-recording.md.
+  - Changed: docs/build-plan.md (subtasks ticked), CLAUDE.md (real-pack check command).
+  - Local only (git-ignored, not committed):
+    - `examples/tldr-py-to-rust-jira/`: `recording.json`, `field.json`, `issueLinkType.json`, `search-jql-page-1.json`.
+    - The generator, `examples/tldr-py-to-rust-jira.gen.py`.
+    - `factory.yaml`, made from the template: `pack_path`, `source_repo`, `jira.recording_dir`, `jira.project_key: TLDR`, and the five `allowed_root_files` from the manifest. `app_repo` and `escalation.owner` are still placeholders.
+- Plan (decision 0022):
+  - Project TLDR has 4 epics, 10 stories, 21 tasks, and 25 `Blocks` links on one search page.
+  - All 49 ACs are each in exactly one story. All 31 BRs are cited.
+  - Risk: 16 low, 3 medium, 2 high. The high ones are TLDR-11 (TLS verification) and TLDR-30 (zip extraction). The decision records the reason for each risk and the SHA-256 of each file.
+- Choices (decision 0022, flag if wrong):
+  - Layers are `infra`, `core`, and `cli`.
+  - The module task carries `@AC-xxx:unit` and the wiring task carries the plain `@AC-xxx` tag.
+  - BR-27, which no AC cites, is on the bundle tasks.
+  - The 12 tasks that edit `src/cli.rs` form one dependency path.
+- Checks:
+  - `uv run --env-file .env factory check examples/tldr-py-to-rust/tldr-py-to-rust --config factory.yaml --jira examples/tldr-py-to-rust-jira` → `READY`, exit 0, with no drift findings. Plain `uv run --env-file .env factory check`, using the config defaults, gives the same result.
+  - The loader reports epics 4, stories 10, tasks 21, ACs 49, none in more than one story, and a largest task of 8 files.
+  - Sanity: on a scratch copy with AC-049 removed from TLDR-32, the check prints `STUCK-MISSING-INFO AC-049: no task in the plan covers it`.
+  - `uv run pytest` → 242 passed, 1 skipped (PostgreSQL opt-in), unchanged.
+- Issues found: pack observations, recorded in decision 0022 and not fixed, because the pack is input:
+  - The manifest says BR-01 to BR-30, but BR-31 exists.
+  - `ctrlc` is used by `06` but is not in its dependency list, so TLDR-5 should escalate under autonomy rule 3.
+  - The release plan edits `CHANGELOG.md` and `docs/man/tldr.1`, which are outside the roots and `allowed_root_files`.
+  - `fetch_page` has a return type that does not match its 404 behaviour.
+- Open questions: none for E0. The `CHANGELOG.md` and man-page roots need an owner answer before E5 release work.
+- Notes for the next task (E1-S1-T1):
+  - E0 is done.
+  - The real pack and recording pass `factory check`. Decision 0022 holds the hashes for checking that the local recording is unchanged.
+  - A local `factory.yaml` now exists. Commands that load config need `--env-file .env`.
 
 ---
 
