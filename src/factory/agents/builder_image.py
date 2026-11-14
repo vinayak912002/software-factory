@@ -1,0 +1,37 @@
+"""The builder image's fixed paths, as an agent inside the container sees them.
+
+``containers/builder/Dockerfile`` creates these (brief §7.13, decisions 0029, 0031). They
+are Linux paths in every mode, so they are plain strings, never :class:`pathlib.Path`,
+which would turn them into Windows paths on a Windows host.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from factory.spec.mcp_server import spec_mcp_config
+
+#: Tag the image is built as: ``docker build -f containers/builder/Dockerfile -t ... .``
+IMAGE = "factory-builder"
+
+#: The story's worktree, read-write; the app repository's root.
+WORKSPACE = "/workspace"
+#: The pack snapshot, read-only.
+PACK = "/pack"
+#: The current task's bundle, read-only.
+BUNDLE = "/bundle"
+#: The task's questions directory, read-write; ``raise_question`` writes here.
+QUESTIONS = "/questions"
+
+#: The image's Python, with the factory and the OpenHands SDK installed.
+PYTHON = "/opt/factory/.venv/bin/python"
+#: Guard scripts, owned by root and read-only to the agent.
+HOOKS = "/opt/factory/hooks"
+
+#: The non-root user every session runs as.
+USER = "builder"
+
+
+def spec_server_config() -> dict[str, dict[str, Any]]:
+    """The ``mcp_config`` that starts the spec server inside the builder container."""
+    return spec_mcp_config(PACK, python=PYTHON, questions_dir=QUESTIONS)

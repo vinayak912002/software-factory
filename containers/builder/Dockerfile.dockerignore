@@ -1,0 +1,12 @@
+# Build context for containers/builder/Dockerfile is the repository root (decision 0031):
+#   docker build -f containers/builder/Dockerfile -t factory-builder .
+# Allow-list: only what the image needs. Never .env, factory.yaml, examples/, the
+# workspace, tests, or docs.
+*
+!pyproject.toml
+!uv.lock
+!README.md
+!src/
+!hooks/
+**/__pycache__/
+**/*.py[cod]

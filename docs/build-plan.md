@@ -370,20 +370,20 @@ This plan covers all six epics for building the software factory. Each task is s
 ### E1-S5. Builder container with hooks
 
 #### E1-S5-T1. Builder Dockerfile
-- **Goal:** A builder container image with Python 3.12, Node.js 24, `uv`, the OpenHands agent runtime chosen in E1-S2-T2's decision record, and a non-root user, expecting three mount points per §7.13.
-- **Files:** `containers/builder/Dockerfile`, `containers/builder/.dockerignore`
-- **Done when:** `docker build -t factory-builder containers/builder/` succeeds; `docker run --rm factory-builder python --version` prints `Python 3.12.x`; `docker run --rm factory-builder node --version` prints `v24.x`; container runs as non-root.
+- **Goal:** A builder container image with Python 3.12, Node.js 24, `uv`, the OpenHands agent runtime chosen in E1-S2-T2's decision record, the factory's own code (spec server, agent loop), and a non-root user, expecting four mount points per §7.13 and decision 0029.
+- **Files:** `containers/builder/Dockerfile`, `containers/builder/Dockerfile.dockerignore` (replaces `.dockerignore`: the build context is the repo root, decision 0031), `hooks/README.md`, `src/factory/agents/builder_image.py`, `tests/unit/test_builder_image.py`, `tests/integration/test_builder_container.py`
+- **Done when:** `docker build -f containers/builder/Dockerfile -t factory-builder .` succeeds (repo-root context, decision 0031); `docker run --rm factory-builder python --version` prints `Python 3.12.x`; `docker run --rm factory-builder node --version` prints `v24.x`; container runs as non-root.
 - **Depends on:** E0-S4-T1, E1-S2-T2
 - **Brief sections:** 4, 5, 9, 7.13
 - **Subtasks:**
-  - [ ] Base on the OpenHands agent-server image if E1-S2-T2 confirms the Docker-workspace route (preliminary finding in docs/decisions/0003), otherwise `python:3.12-slim`; add Node.js 24 LTS from NodeSource; resolve Q8 first
-  - [ ] Install `uv`; install the OpenHands agent runtime as the non-root user, as recorded in E1-S2-T2's decision record
-  - [ ] Copy `hooks/` directory; set `WORKDIR /workspace` (the app worktree mount point per §7.13)
-  - [ ] Declare four mount points: `/workspace` (story worktree, read-write), `/pack` (pack snapshot, read-only), `/bundle` (task bundle, read-only), `/questions` (the task's `questions_dir(config.rpi_dir(...))`, read-write; decision 0029 adds this fourth mount to §7.13)
-  - [ ] Launch the spec server with `spec_mcp_config("/pack", python=<container python>, questions_dir="/questions")`; no `DATABASE_URL` in the container (decision 0029)
-  - [ ] Add a non-root user `builder`; run all subsequent commands as that user
-  - [ ] Document in a comment that `/workspace` is the app repo root, so pack paths like `src/domain/` resolve to `/workspace/src/domain/`
-  - [ ] Verify python, node, and OpenHands runtime versions; verify USER is not root
+  - [x] Base on `python:3.12-slim` (decision 0026 chose the in-container route over the agent-server image); add Node.js 24 LTS from NodeSource; Q8 already answered by decision 0007
+  - [x] Install `uv`; install the factory and the OpenHands agent runtime from `uv.lock` as root into `/opt/factory`, read-only to the non-root user (decision 0031; the plan first said "as the non-root user")
+  - [x] Copy `hooks/` directory to `/opt/factory/hooks` (root-owned); set `WORKDIR /workspace` (the app worktree mount point per §7.13)
+  - [x] Declare four mount points: `/workspace` (story worktree, read-write), `/pack` (pack snapshot, read-only), `/bundle` (task bundle, read-only), `/questions` (the task's `questions_dir(config.rpi_dir(...))`, read-write; decision 0029 adds this fourth mount to §7.13). Created as directories, not `VOLUME`s (decision 0031)
+  - [x] Launch the spec server with `spec_mcp_config("/pack", python=<container python>, questions_dir="/questions")` (`builder_image.spec_server_config()`); no `DATABASE_URL` in the container (decision 0029)
+  - [x] Add a non-root user `builder`; run all subsequent commands as that user
+  - [x] Document in a comment that `/workspace` is the app repo root, so pack paths like `src/domain/` resolve to `/workspace/src/domain/`
+  - [x] Verify python, node, and OpenHands runtime versions; verify USER is not root
 
 #### E1-S5-T2. Guards inside builder container
 - **Goal:** Five guards, wired through the OpenHands action-check mechanism confirmed in E1-S2-T2, block forbidden actions and log each blocked event; path checks use `/workspace` as the container root per §7.13.
