@@ -197,9 +197,9 @@ This plan covers all six epics for building the software factory. Each task is s
 - **Depends on:** E0-S6-T2
 - **Brief sections:** 7.3
 - **Subtasks:**
-  - [ ] Build index from the pack path set in `factory.yaml`
-  - [ ] Assert every BR referenced in an AC resolves
-  - [ ] Assert holdout path was never touched (patch open and assert)
+  - [x] Build index from the pack path set in `factory.yaml`
+  - [x] Assert every BR referenced in an AC resolves
+  - [x] Assert holdout path was never touched (patch open and assert)
 
 ---
 
