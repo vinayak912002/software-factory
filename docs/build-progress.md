@@ -2,14 +2,34 @@
 
 | Epic | Status | Tasks done |
 |---|---|---|
-| E0 | In progress | 9 of 13 |
+| E0 | In progress | 10 of 13 |
 | E1 | Not started | 0 of 15 |
 | E2 | Not started | 0 of 11 |
 | E3 | Not started | 0 of 13 |
 | E4 | Not started | 0 of 10 |
 | E5 | Not started | 0 of 5 |
 
-Next task: E0-S6-T3
+Next task: E0-S7-T1
+
+---
+
+## 2026-11-14 · E0-S6-T3 · Integration: build spec index from input pack · Done
+
+- Commit: 402cb2c
+- Files changed: tests/integration/test_spec_index_pack.py (new), docs/build-plan.md (subtasks ticked), docs/build-progress.md
+- What the test does:
+  - Config: `FACTORY_CONFIG` if set, else `./factory.yaml`. If neither exists (no local `factory.yaml` exists now; it is git-ignored), it copies `factory.yaml.example` to `tmp_path` with `pack_path` set to `examples/tldr-py-to-rust/tldr-py-to-rust`. The pack comes from `config.pack_path` via `load_config`. Placeholder env values are used unless the real environment sets them.
+  - Expected IDs come from a separate regex scan of `build-input/*.md` (bold line start, heading start, first table cell; fenced code skipped), not from the parser, so a parser bug can't hide a missing ID. The index must hold exactly that set, and each `get_by_id` must return an entry containing the ID.
+  - Every BR in an AC's `linked_ids` must resolve. The test fails if no AC cites any BR, so it can't pass on an empty check.
+  - Holdout: records `builtins.open`, `io.open`, `os.scandir` and `os.listdir` while building. It asserts something under `build-input/` was seen, and nothing under `holdout/`.
+- Checks:
+  - `uv run pytest tests/integration/test_spec_index_pack.py` → 3 passed. `uv run pytest` → 133 passed, 1 skipped (PostgreSQL opt-in).
+  - `ruff check src/ tests/`, `ruff format --check` and `mypy src/` (strict) are clean.
+  - Real pack: the separate scan finds 80 IDs (31 BRs, 49 ACs), the same as the index. No ID errors.
+- Issues found: none
+- Open questions: none
+- Notes for the next task (E0-S7-T1):
+  - The Jira plan work is unrelated to the spec index. E0-S7-T2 will use `SpecIndex.all_ids()` and the AC entries' `linked_ids` for the BR-coverage checks (decision 0011).
 
 ---
 
