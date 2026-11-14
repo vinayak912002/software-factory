@@ -3,13 +3,87 @@
 | Epic | Status | Tasks done |
 |---|---|---|
 | E0 | Done | 13 of 13 |
-| E1 | In progress | 10 of 15 |
+| E1 | In progress | 11 of 15 |
 | E2 | Not started | 0 of 11 |
 | E3 | Not started | 0 of 13 |
 | E4 | Not started | 0 of 10 |
 | E5 | Not started | 0 of 5 |
 
-Next task: E1-S6-T2
+Next task: E1-S6-T3
+
+---
+
+## 2026-11-14 · E1-S6-T2 · RPI chain for one task with the critique gate · Done
+
+- Commit: 78656f0
+- Owner decisions (asked this session; all four recommended options), recorded in decision 0034:
+  - A research note that fails the code checks is run again in a fresh session, with the problems in its bundle (`previous_note_problems`).
+  - A session that ends `failed` or `stopped` without a question, or with no valid output, is run again in a fresh session.
+  - Both count as tries of the step: at `attempts_per_check` tries the task escalates with `STUCK-RETRY-LIMIT`.
+  - The revise cap is per planning cycle. A retry-ladder re-plan gets a fresh budget.
+  - "Same fingerprint again" is counted per failure. A run's ladder level is the highest count among its failures.
+- Plan change (owner-approved through the answers above): one subtask was added to E1-S6-T2 to record the retry rules for research and failed sessions. Its Files list was extended to name `rpi/reviews.py`, `spec/bundles.py`, and `checks/plan_checks.py`.
+- Files changed:
+  - New: src/factory/rpi/schemas.py, src/factory/rpi/nodes.py, src/factory/rpi/reviews.py, tests/unit/test_rpi_chain.py, docs/decisions/0034-rpi-chain.md.
+  - Changed:
+    - src/factory/graph/builder.py (`RPI_ROUTES`, `next_rpi_step`, `build_rpi_graph`, `compile_rpi_graph`).
+    - src/factory/spec/bundles.py (`research(spec, note_problems)`, `plan(spec, note, previous_plan=, findings=)` → `revision`).
+    - src/factory/checks/plan_checks.py (`_glob_match` renamed to `glob_match`, now public).
+    - CLAUDE.md and docs/build-plan.md (subtasks ticked).
+- API:
+  - `RpiContext(config, index, task, runner, worktree, pack_snapshot, executor=, fingerprinter=, handoff_records=, answers=, plan_approval=, on_event=, on_verdict=)`.
+  - `make_rpi_nodes(ctx)` gives one node per step. Run them with `compile_rpi_graph(nodes, checkpointer=)` and `.invoke(new_rpi_state(run, story, task), config)`.
+  - The final `RpiState.status` is `done`, `escalated` (`stop_code`, `stop_reason`, `question_id`), `awaiting_approval`, or `stopped`.
+  - Records: `rpi_dir/<step>-<n>.json` (bundle, model, full `SessionResult`), `tests-<label>.json`, and `revision-<round>-<source>.json`.
+- Checks:
+  - Done when: `uv run pytest tests/unit/test_rpi_chain.py` → `52 passed in 5.30s`. All of it runs the real LangGraph graph with `FakeAgentRunner` and a scripted container executor. Covered:
+    - `pass` → implement → tests pass, with tiers moderate, moderate, strong, cheap and every note, plan, verdict, and test result saved;
+    - `revise` → plan with the findings and the previous plan, and the third `revise` → `STUCK-RETRY-LIMIT`;
+    - `block` → the critic's code (each of the four);
+    - a structurally invalid plan → revise without a critic call, and three of them escalate with no critic call;
+    - high risk (Jira `risk` or a `high_risk_paths` glob) → `awaiting_approval`; the owner's pass continues and the owner's revise re-plans;
+    - ladder: A → implement again; A, A → re-plan, critique, then implement on `moderate`; A, A, A → `STUCK-RETRY-LIMIT`; A, B → implement again; baseline failures not counted;
+    - bad research note, failed sessions for each role, a raised question → `STUCK-CONFLICT` with `question_id`;
+    - each of the 8 nodes rerun from its checkpointed state gives the same update with no new session or container;
+    - a run killed mid-test-run, and one killed after the critic's record was saved, both resume with no repeated session;
+    - test containers mount the worktree read-write at `/workspace` and the snapshot read-only at `/pack`;
+    - router edges, strict state, schema rejections, and `plan_reviews` rows written once on SQLite.
+  - Mutation checks (originals restored, `52 passed` afterwards):
+    - revise cap `>=` → `>`: `2 failed`;
+    - no record reuse: `5 failed`;
+    - replan tier ignored: `1 failed`;
+    - structure check skipped: `2 failed`;
+    - high risk ignored: `4 failed`.
+  - `uv run pytest` → `820 passed, 14 skipped in 54.72s`.
+  - `uv run mypy src/` → `Success: no issues found in 45 source files`. `mypy --strict` on test_rpi_chain.py and test_bundles.py also passes.
+  - `ruff check src/ tests/ hooks/` → `All checks passed!`, and `ruff format --check` → `91 files already formatted`.
+  - `uv run --env-file .env factory check` → `READY`.
+- Decisions: 0034. Items 1 to 4 are the owner's. Items 5 to 14 were made inside the task; flag any that are wrong. Notable ones:
+  - The chain is its own graph, and the stage graph is unchanged.
+  - The ladder thresholds come from `attempts_per_check`, and the re-plan tier stays on once used.
+  - The owner's `revise` does not count toward the cap, and the owner's `block` ends the task `stopped` with no stop code (E2-S4 decides).
+  - Plan test IDs must match the task's exactly (no narrowing `@AC-001` to a slice).
+  - Structural revises write no `plan_reviews` row.
+- Issues found:
+  - A test question first used `STUCK-CONFLICT` with one ID. `validate_question` rightly refuses that (it needs two), so the file was skipped and the task did not pause. Fixed in the test.
+  - mypy needed `RpiNode` as a Protocol with a `state` parameter (as in `graph.nodes.Node`) for `StateGraph.add_node`.
+- Open questions (carried over):
+  - How does a pack's toolchain (Rust) get into the builder image? See decision 0033.
+  - The local `factory.yaml` `app_repo` is still a placeholder.
+  - Package downloads under `network: none` are still open.
+- Notes for the next task (E1-S6-T3):
+  - Call the chain from the `build` stage once per task of the story, in dependency order. Steps:
+    - Prepare the workspace (`ensure_app_clone`, `snapshot_pack`, `create_worktree`).
+    - Build `RpiContext(task=..., worktree=..., pack_snapshot=...)`.
+    - Use one thread per task, for example `f"{run_id}:{task_key}"`.
+    - Map the final `RpiState.status` onto `TaskState.status`: `awaiting_approval` → `awaiting_approval`, `escalated` → `escalated`, and `done` → `done`.
+  - `FakeAgentRunner` scripts are keyed `(task_key, role, attempt)`. Each RPI step of a task needs its own scripts:
+    - researcher and planner outputs follow `ResearchNote` and `ImplementationPlan`;
+    - critic outputs follow `CritiqueVerdict`; one `revise` round needs 2 planner and 2 critic scripts;
+    - the implementer gets `FakeSession(done(), edits=...)` with `output_schema=None`.
+  - For the high-risk task, pass `plan_approval=lambda key, rnd: OwnerApproval("pass")`. Without it, the task stops at `awaiting_approval`.
+  - Nobody commits the implementer's edits yet (decision 0034, "Not done here"). The smoke run may need code to commit once the tests pass, which would set `commit_sha`.
+  - The smoke pack's `factory.yaml` needs a `test_runner` section, and `bundles` if design docs should be quoted. Give the run a fake executor, as in `ScriptedExecutor` in tests/unit/test_rpi_chain.py.
 
 ---
 
