@@ -267,12 +267,12 @@ This plan covers all six epics for building the software factory. Each task is s
 - **Depends on:** E0-S2-T1, E0-S3-T1
 - **Brief sections:** 3, 7.1, 7.2
 - **Subtasks:**
-  - [ ] Define `RunState` as a `TypedDict` (or Pydantic model) with all fields listed in §7.1 keeping state small
-  - [ ] Define `StoryState` and `TaskState` nested models
-  - [ ] Add stub node functions for stages 0–10 (each logs entry and returns unchanged state)
-  - [ ] Wire conditional edges based on stage and status fields
-  - [ ] Compile the graph and assert it succeeds
-  - [ ] Unit tests: state transitions, edge routing
+  - [x] Define `RunState` as a `TypedDict` (or Pydantic model) with all fields listed in §7.1 keeping state small
+  - [x] Define `StoryState` and `TaskState` nested models
+  - [x] Add stub node functions for stages 0–10 (each logs entry and returns unchanged state)
+  - [x] Wire conditional edges based on stage and status fields
+  - [x] Compile the graph and assert it succeeds
+  - [x] Unit tests: state transitions, edge routing
 
 #### E1-S1-T2. PostgreSQL checkpointer and resume
 - **Goal:** The graph checkpoints to PostgreSQL after every node and resumes from the last checkpoint when interrupted.

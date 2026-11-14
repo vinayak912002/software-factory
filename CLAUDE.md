@@ -37,6 +37,7 @@ _(Filled in as E0 builds them)_
 - `docker-compose.yml`, `containers/` — supporting services; `containers/llm-proxy/config.yaml` is the proxy's model allow-list (must match `models.tiers`); `containers/{builder,verifier,factory}/Dockerfile` are stubs
 - `src/factory/jira/` — v3 response models (`api_models`), `ReplayTransport` (`transport`), `load_plan` (`plan_loader`); test recordings in `tests/fixtures/jira/` (`valid-recording` for the loader; `ready-recording` and `broken-recording` match `tests/fixtures/ready-pack`)
 - `src/factory/checks/` — `readiness` (pack checks) and `plan_checks` (§7.4 rules on a loaded Jira plan; codebase roots from the manifest's "codebase root" sections)
+- `src/factory/graph/` — `state` (`RunState` TypedDict of plain JSON values, `validate_run_state`, `new_run_state`), `nodes` (one stub per stage, `NODES`), `builder` (`build_graph`, `compile_graph`, `next_stage` routing); decision 0023
 - `tools/jira_mock/` — retired interim Jira recording checker (reference only)
 - `scripts/session_start.py` — session-start hook
 
