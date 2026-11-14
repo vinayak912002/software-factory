@@ -1,0 +1,866 @@
+"""End to end on the smoke pack: stages 0 to 5 through the RPI chain (E1-S6-T3).
+
+The smoke pack (``tests/fixtures/smoke-pack/``) has the format of a full pack: 3 BRs,
+4 ACs, 2 hidden scenarios, and a Jira Cloud v3 recording with 1 epic, 1 story, and 2
+sub-task tasks. ``SMOKE-4`` is ``risk: high`` and is blocked by ``SMOKE-3``.
+
+The run uses :class:`FakeAgentRunner` for every session and a scripted container
+executor for the test runner, so it makes no model call, no Docker call, and no network
+call (sockets are refused while it runs). The database is SQLite with foreign keys on;
+the opt-in variant uses the PostgreSQL checkpointer (``FACTORY_TEST_DATABASE_URL``).
+
+Stages 0 to 5 are wired here from the factory's parts, because the real stage-3 import
+(E3-S1-T1) and stage-4 test writer (E3-S2) come later. Stage 4 passes through. The
+graph is the real one from :func:`factory.graph.builder.build_graph`, compiled to stop
+after ``build``; each task's chain is the real RPI graph, on thread ``<run-id>:<task>``.
+"""
+
+from __future__ import annotations
+
+import os
+import socket
+import subprocess
+import sys
+import uuid
+from collections.abc import Callable, Iterator, Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, cast
+
+import pytest
+import yaml
+from langchain_core.runnables import RunnableConfig
+from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.graph.state import CompiledStateGraph
+from langgraph.types import Checkpointer
+from sqlalchemy import Engine, create_engine, event, func, select
+from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.pool import StaticPool
+from typer.testing import CliRunner
+
+from factory.agents.fake_runner import FakeAgentRunner, FakeSession
+from factory.agents.openhands_runner import OpenHandsAgentRunner
+from factory.agents.runner import SessionResult
+from factory.checks import ReadinessError, check_jira_plan, check_pack
+from factory.cli import app
+from factory.config import FactoryConfig, load_config
+from factory.db import metadata
+from factory.db.models import Event, PlanReview, Risk, Role, RunStatus, SessionStatus
+from factory.db.models import Run as RunRow
+from factory.db.models import Story as StoryRow
+from factory.db.models import Task as TaskRow
+from factory.graph.builder import build_graph, compile_rpi_graph
+from factory.graph.nodes import NODES, Node
+from factory.graph.state import (
+    STAGES,
+    RunState,
+    Stage,
+    StoryState,
+    TaskState,
+    new_run_state,
+    validate_run_state,
+)
+from factory.graph.worktree import create_worktree, ensure_app_clone, snapshot_pack
+from factory.jira.plan_loader import Task, load_plan_from_recording
+from factory.observability.events import EventContext, database_event_sink
+from factory.rpi.nodes import (
+    OwnerApproval,
+    RpiContext,
+    RpiState,
+    make_rpi_nodes,
+    new_rpi_state,
+    validate_rpi_state,
+)
+from factory.rpi.reviews import database_verdict_sink
+from factory.rpi.test_runner import ContainerCommand, ContainerOutput
+from factory.spec import SpecIndex, build_spec_index
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+SMOKE = REPO_ROOT / "tests" / "fixtures" / "smoke-pack"
+SMOKE_CONFIG = SMOKE / "smoke-factory.yaml"
+ENV = {
+    "LLM_PROXY_URL": "http://localhost:4000",
+    "LLM_PROXY_ADMIN_KEY": "admin-key",
+    "DATABASE_URL": "postgresql+psycopg://factory:factory@localhost:5432/factory",
+}
+STORY = "SMOKE-2"
+CONVERT = "SMOKE-3"
+AUDIT = "SMOKE-4"
+LAST_STAGE: Stage = "build"
+RECURSION_LIMIT = 200
+
+# --- scripted sessions ---------------------------------------------------------------
+
+
+def done(output: dict[str, Any] | None = None) -> SessionResult:
+    return SessionResult(status=SessionStatus.DONE, model="fake-model", structured_output=output)
+
+
+CONVERT_NOTE: dict[str, Any] = {
+    "ids": ["AC-001", "AC-002", "AC-003", "BR-01", "BR-02"],
+    "sections": [{"file": "04-technical-design.md", "heading": "Conversion"}],
+    "code_files": ["src/tempconv/convert.py"],
+    "interfaces": ["to_fahrenheit(celsius: float) -> float"],
+    "risks": [],
+    "questions": [],
+}
+CONVERT_PLAN: dict[str, Any] = {
+    "steps": [
+        {
+            "description": "Add to_fahrenheit applying BR-01, rejecting inputs per BR-02",
+            "files": ["src/tempconv/__init__.py", "src/tempconv/convert.py"],
+            "test_ids": ["@AC-001", "@AC-002", "@AC-003"],
+            "cited_ids": ["AC-001", "AC-002", "AC-003", "BR-01", "BR-02"],
+        }
+    ],
+    "files": ["src/tempconv/__init__.py", "src/tempconv/convert.py"],
+    "interfaces": ["to_fahrenheit(celsius: float) -> float"],
+    "test_ids": ["@AC-001", "@AC-002", "@AC-003"],
+}
+CONVERT_REVISE: dict[str, Any] = {
+    "verdict": "revise",
+    "findings": [{"cites": "BR-01", "text": "Round half away from zero, not to even."}],
+}
+AUDIT_NOTE: dict[str, Any] = {
+    "ids": ["AC-004", "BR-03"],
+    "sections": [{"file": "04-technical-design.md", "heading": "Audit log"}],
+    "code_files": ["src/tempconv/audit.py", "src/tempconv/convert.py"],
+    "interfaces": ["AuditLog.record(celsius: float, fahrenheit: float) -> None"],
+    "risks": ["Writes to a file"],
+    "questions": [],
+}
+AUDIT_PLAN: dict[str, Any] = {
+    "steps": [
+        {
+            "description": "Add AuditLog and record each successful conversion (BR-03)",
+            "files": ["src/tempconv/audit.py", "src/tempconv/convert.py"],
+            "test_ids": ["@AC-004"],
+            "cited_ids": ["AC-004", "BR-03"],
+        }
+    ],
+    "files": ["src/tempconv/audit.py", "src/tempconv/convert.py"],
+    "interfaces": ["AuditLog.record(celsius: float, fahrenheit: float) -> None"],
+    "test_ids": ["@AC-004"],
+}
+PASS: dict[str, Any] = {"verdict": "pass", "findings": []}
+
+CONVERT_CODE = "def to_fahrenheit(celsius: float) -> float:\n    ...\n"
+AUDIT_CODE = "class AuditLog:\n    ...\n"
+
+#: One ``revise`` round for SMOKE-3 (2 plans, 2 verdicts); SMOKE-4 passes and is high risk.
+SCRIPTS: dict[tuple[str, Role, int], SessionResult | FakeSession] = {
+    (CONVERT, Role.RESEARCHER, 1): done(CONVERT_NOTE),
+    (CONVERT, Role.PLANNER, 1): done(CONVERT_PLAN),
+    (CONVERT, Role.CRITIC, 1): done(CONVERT_REVISE),
+    (CONVERT, Role.PLANNER, 2): done(CONVERT_PLAN),
+    (CONVERT, Role.CRITIC, 2): done(PASS),
+    (CONVERT, Role.IMPLEMENTER, 1): FakeSession(
+        done(),
+        edits={"src/tempconv/__init__.py": "", "src/tempconv/convert.py": CONVERT_CODE},
+    ),
+    (AUDIT, Role.RESEARCHER, 1): done(AUDIT_NOTE),
+    (AUDIT, Role.PLANNER, 1): done(AUDIT_PLAN),
+    (AUDIT, Role.CRITIC, 1): done(PASS),
+    (AUDIT, Role.IMPLEMENTER, 1): FakeSession(
+        done(), edits={"src/tempconv/audit.py": AUDIT_CODE, "src/tempconv/convert.py": CONVERT_CODE}
+    ),
+}
+EXPECTED_SESSIONS: list[tuple[str, Role, str]] = [
+    (CONVERT, Role.RESEARCHER, "moderate"),
+    (CONVERT, Role.PLANNER, "moderate"),
+    (CONVERT, Role.CRITIC, "strong"),
+    (CONVERT, Role.PLANNER, "moderate"),
+    (CONVERT, Role.CRITIC, "strong"),
+    (CONVERT, Role.IMPLEMENTER, "cheap"),
+    (AUDIT, Role.RESEARCHER, "moderate"),
+    (AUDIT, Role.PLANNER, "moderate"),
+    (AUDIT, Role.CRITIC, "strong"),
+    (AUDIT, Role.IMPLEMENTER, "cheap"),
+]
+
+#: The file whose presence in the worktree makes each AC's test pass.
+AC_CODE = {
+    "ac_001__": "src/tempconv/convert.py",
+    "ac_002__": "src/tempconv/convert.py",
+    "ac_003__": "src/tempconv/convert.py",
+    "ac_004__": "src/tempconv/audit.py",
+}
+
+
+class SmokeExecutor:
+    """Answers test-runner containers from the worktree mounted at ``/workspace``.
+
+    Lint, typecheck, and build pass. A test passes once the file its AC needs exists, so
+    each task's baseline fails and its run after implementation passes. ``crash_on``
+    raises once at that test-run number (counted by lint commands), as if killed.
+    """
+
+    def __init__(self, crash_on: int | None = None) -> None:
+        self.commands: list[ContainerCommand] = []
+        self.runs = 0
+        self.crash_on = crash_on
+
+    def run(self, command: ContainerCommand) -> ContainerOutput:
+        if command.script.startswith("python -m ruff"):
+            self.runs += 1
+            if self.runs == self.crash_on:
+                self.crash_on = None
+                self.runs -= 1
+                raise RuntimeError("orchestrator killed mid test run")
+        self.commands.append(command)
+        if not command.script.startswith("python -m pytest -k "):
+            return ContainerOutput(0, "ok\n")
+        name = command.script.removeprefix("python -m pytest -k ")
+        worktree = next(m.source for m in command.mounts if m.target == "/workspace")
+        if (worktree / AC_CODE[name]).is_file():
+            return ContainerOutput(0, "1 passed in 0.01s\n")
+        return ContainerOutput(1, f"FAILED tests/test_tempconv.py::test_{name} - ImportError\n")
+
+
+# --- the smoke factory: stages 0 to 5 --------------------------------------------------
+
+
+@dataclass
+class SmokeFactory:
+    """Stage nodes 0 to 5 for the smoke run, built from the factory's parts.
+
+    Every node is safe to repeat: database rows are found before they are written, the
+    workspace steps are repeat-safe, and each task's chain resumes from its own thread.
+    """
+
+    config: FactoryConfig
+    session_factory: sessionmaker[Session]
+    executor: SmokeExecutor
+    checkpointer: Checkpointer
+    scripts: Mapping[tuple[str, Role, int], SessionResult | FakeSession] = field(
+        default_factory=lambda: dict(SCRIPTS)
+    )
+    approvals: list[tuple[str, int]] = field(default_factory=list)
+    runners: list[FakeAgentRunner] = field(default_factory=list)
+    _index: SpecIndex | None = None
+
+    @property
+    def index(self) -> SpecIndex:
+        if self._index is None:
+            self._index = build_spec_index(self.config.pack_path)
+        return self._index
+
+    def nodes(self) -> Mapping[Stage, Node]:
+        real: dict[Stage, Callable[[RunState], dict[str, Any]]] = {
+            "trigger": self.trigger,
+            "readiness": self.readiness,
+            "spec_index": self.spec_index,
+            "jira_import": self.jira_import,
+            "tests": self.tests,
+            "build": self.build,
+        }
+        out: dict[Stage, Node] = dict(NODES)
+        for stage, body in real.items():
+            out[stage] = cast(Node, _stage_node(stage, body))
+        return out
+
+    def run_row(self, session: Session, state: RunState) -> RunRow:
+        row = session.get(RunRow, uuid.UUID(state["run_id"]))
+        assert row is not None
+        return row
+
+    # stage 0
+    def trigger(self, state: RunState) -> dict[str, Any]:
+        with self.session_factory() as session, session.begin():
+            run_id = uuid.UUID(state["run_id"])
+            if session.get(RunRow, run_id) is None:
+                session.add(RunRow(id=run_id, status=RunStatus.RUNNING))
+        return {"status": "running"}
+
+    # stage 1
+    def readiness(self, state: RunState) -> dict[str, Any]:
+        problems: list[str] = []
+        try:
+            check_pack(self.config.pack_path, self.config)
+        except ReadinessError as error:
+            problems.extend(error.problems)
+        problems.extend(
+            check_jira_plan(
+                self.config.pack_path, self.config.jira, self.config.plan_checks
+            ).problems
+        )
+        if problems:
+            return {"status": "failed"}
+        return {}
+
+    # stage 2
+    def spec_index(self, state: RunState) -> dict[str, Any]:
+        snapshot = snapshot_pack(self.config.pack_path, self.config)
+        with self.session_factory() as session, session.begin():
+            self.run_row(session, state).pack_sha = snapshot.name
+        assert self.index.all_ids()
+        return {}
+
+    # stage 3
+    def jira_import(self, state: RunState) -> dict[str, Any]:
+        plan = load_plan_from_recording(self.config.jira)
+        stories: dict[str, StoryState] = {}
+        tasks: dict[str, TaskState] = {}
+        with self.session_factory() as session, session.begin():
+            run = self.run_row(session, state)
+            for story in plan.stories:
+                story_row = session.scalar(
+                    select(StoryRow).where(
+                        StoryRow.run_id == run.id, StoryRow.jira_key == story.key
+                    )
+                )
+                if story_row is None:
+                    story_row = StoryRow(
+                        run=run,
+                        jira_key=story.key,
+                        epic_jira_key=story.epic_key,
+                        title=story.summary,
+                    )
+                    session.add(story_row)
+                own = [t for t in plan.tasks if t.story_key == story.key]
+                stories[story.key] = {
+                    "jira_key": story.key,
+                    "status": "ready",
+                    "task_keys": [t.key for t in own],
+                }
+                for task in own:
+                    found = session.scalar(
+                        select(TaskRow).where(
+                            TaskRow.story_id == story_row.id, TaskRow.jira_key == task.key
+                        )
+                    )
+                    if found is None:
+                        session.add(_task_row(story_row, task))
+                    tasks[task.key] = {
+                        "jira_key": task.key,
+                        "story_key": story.key,
+                        "status": "pending",
+                        "risk": cast(Any, task.risk),
+                        "depends_on": list(task.depends_on),
+                        "attempts": 0,
+                    }
+        return {"stories": stories, "tasks": tasks}
+
+    # stage 4: the test writer and reviewer are E3-S2; nothing to do yet.
+    def tests(self, state: RunState) -> dict[str, Any]:
+        return {}
+
+    # stage 5
+    def build(self, state: RunState) -> dict[str, Any]:
+        plan = {t.key: t for t in load_plan_from_recording(self.config.jira).tasks}
+        stories: dict[str, StoryState] = {}
+        tasks: dict[str, TaskState] = {}
+        ensure_app_clone(self.config)
+        snapshot = snapshot_pack(self.config.pack_path, self.config)
+        for story_key, story in state["stories"].items():
+            summary = next(s.summary for s in _plan_stories(self.config) if s.key == story_key)
+            worktree = create_worktree(state["run_id"], story_key, self.config, summary=summary)
+            runner = FakeAgentRunner(self.scripts, workdir=worktree)
+            self.runners.append(runner)
+            current = {k: state["tasks"][k] for k in story["task_keys"]}
+            for key in _dependency_order(current):
+                task_state = current[key]
+                if task_state["status"] == "done":
+                    continue
+                if any(current[d]["status"] != "done" for d in task_state["depends_on"]):
+                    continue
+                final = self.run_task(state, plan[key], runner, worktree, snapshot)
+                status = _TASK_STATUS[final["status"]]
+                current[key] = {**task_state, "status": status, "attempts": final["test_runs"]}
+                tasks[key] = current[key]
+            blocked = any(t["status"] == "escalated" for t in current.values())
+            stories[story_key] = {
+                **story,
+                "status": "escalated" if blocked else "in_progress",
+                "branch": f"story/{worktree.name}",
+            }
+        return {"stories": stories, "tasks": tasks}
+
+    def run_task(
+        self, state: RunState, task: Task, runner: FakeAgentRunner, worktree: Path, snapshot: Path
+    ) -> RpiState:
+        with self.session_factory() as session:
+            ids = {
+                row.jira_key: row.id
+                for row in session.scalars(
+                    select(TaskRow)
+                    .join(StoryRow)
+                    .where(StoryRow.run_id == uuid.UUID(state["run_id"]))
+                )
+            }
+            story_id = session.scalar(
+                select(StoryRow.id).where(
+                    StoryRow.run_id == uuid.UUID(state["run_id"]),
+                    StoryRow.jira_key == task.story_key,
+                )
+            )
+        context = EventContext(uuid.UUID(state["run_id"]), story_id, ids[task.key])
+
+        def approve(key: str, plan_round: int) -> OwnerApproval:
+            self.approvals.append((key, plan_round))
+            return OwnerApproval("pass")
+
+        ctx = RpiContext(
+            config=self.config,
+            index=self.index,
+            task=task,
+            runner=runner,
+            worktree=worktree,
+            pack_snapshot=snapshot,
+            executor=self.executor,
+            plan_approval=approve,
+            on_event=database_event_sink(self.session_factory, context),
+            on_verdict=database_verdict_sink(self.session_factory, ids),
+        )
+        graph = compile_rpi_graph(make_rpi_nodes(ctx), checkpointer=self.checkpointer)
+        thread: RunnableConfig = {
+            "configurable": {"thread_id": f"{state['run_id']}:{task.key}"},
+            "recursion_limit": RECURSION_LIMIT,
+        }
+        snap = graph.get_state(thread)
+        if not snap.values:
+            graph.invoke(new_rpi_state(state["run_id"], task.story_key, task.key), thread)
+        elif snap.next:
+            graph.invoke(None, thread)
+        return validate_rpi_state(dict(graph.get_state(thread).values))
+
+
+#: Final RPI status → task status. ``stopped`` (the owner's ``block``) is E2-S4's to map.
+_TASK_STATUS: dict[str, Any] = {
+    "done": "done",
+    "awaiting_approval": "awaiting_approval",
+    "escalated": "escalated",
+}
+
+
+def _stage_node(stage: Stage, body: Callable[[RunState], dict[str, Any]]) -> Any:
+    def node(state: RunState) -> dict[str, Any]:
+        return {**body(state), "stage": stage}
+
+    node.__name__ = stage
+    node.__qualname__ = stage
+    return node
+
+
+def _task_row(story: StoryRow, task: Task) -> TaskRow:
+    assert task.risk is not None  # the plan checks refuse a task without one
+    return TaskRow(
+        story=story,
+        jira_key=task.key,
+        title=task.summary,
+        risk=Risk(task.risk),
+        layer=task.layer,
+        files=list(task.files),
+        test_ids=[str(t) for t in task.test_ids],
+        linked_ids=[*task.ac_ids, *task.br_ids],
+        depends_on=list(task.depends_on),
+        subtasks=[c.text for c in task.checklist],
+    )
+
+
+def _plan_stories(config: FactoryConfig) -> tuple[Any, ...]:
+    return load_plan_from_recording(config.jira).stories
+
+
+def _dependency_order(tasks: Mapping[str, TaskState]) -> list[str]:
+    """Task keys with every blocker before the task (the plan checks refuse cycles)."""
+    order: list[str] = []
+    seen: set[str] = set()
+
+    def visit(key: str) -> None:
+        if key in seen:
+            return
+        seen.add(key)
+        for blocker in tasks[key]["depends_on"]:
+            if blocker in tasks:
+                visit(blocker)
+        order.append(key)
+
+    for key in sorted(tasks):
+        visit(key)
+    return order
+
+
+StageGraph = CompiledStateGraph[RunState, None, RunState, RunState]
+
+
+def compile_smoke_graph(factory: SmokeFactory) -> StageGraph:
+    """The real stage graph, stopping after stage 5 (the run can resume from there)."""
+    return build_graph(factory.nodes()).compile(
+        checkpointer=factory.checkpointer, interrupt_after=[LAST_STAGE]
+    )
+
+
+def stage_thread(run_id: str) -> RunnableConfig:
+    return {"configurable": {"thread_id": run_id}}
+
+
+# --- fixtures ------------------------------------------------------------------------------
+
+
+def smoke_config(tmp_path: Path) -> FactoryConfig:
+    """The committed smoke config with a temporary workspace and a local app repo."""
+    source = tmp_path / "app-source"
+    source.mkdir()
+    (source / "pyproject.toml").write_text('[project]\nname = "tempconv"\n', encoding="utf-8")
+    for args in (
+        ["init", "--quiet", "--initial-branch=main"],
+        ["add", "pyproject.toml"],
+        [
+            "-c",
+            "user.name=smoke",
+            "-c",
+            "user.email=smoke@example.invalid",
+            "commit",
+            "-qm",
+            "init",
+        ],
+    ):
+        subprocess.run(["git", *args], cwd=source, check=True, capture_output=True)
+    data = yaml.safe_load(SMOKE_CONFIG.read_text(encoding="utf-8"))
+    data["pack_path"] = str(SMOKE)
+    data["jira"]["recording_dir"] = str(SMOKE / "jira")
+    data["workspace_root"] = str(tmp_path / "ws")
+    data["app_repo"] = str(source)
+    path = tmp_path / "factory.yaml"
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    return load_config(path, environ=ENV)
+
+
+@pytest.fixture
+def config(tmp_path: Path) -> FactoryConfig:
+    return smoke_config(tmp_path)
+
+
+@pytest.fixture
+def engine() -> Iterator[Engine]:
+    # One shared connection: under ``ainvoke`` the nodes run in worker threads.
+    eng = create_engine(
+        "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
+    )
+
+    @event.listens_for(eng, "connect")
+    def _fk_on(dbapi_conn, _record):  # type: ignore[no-untyped-def]
+        dbapi_conn.execute("PRAGMA foreign_keys=ON")
+
+    metadata.create_all(eng)
+    yield eng
+    eng.dispose()
+
+
+@pytest.fixture
+def no_network(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Refuse every socket connection, so a real model call cannot happen unseen."""
+
+    def refuse(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("the smoke run tried to open a network connection")
+
+    monkeypatch.setattr(socket.socket, "connect", refuse)
+    monkeypatch.setattr(socket, "create_connection", refuse)
+
+
+@pytest.fixture
+def no_model_calls(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make the real agent runner raise, so only the fake can run a session."""
+
+    def refuse(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("the smoke run started a real agent session")
+
+    monkeypatch.setattr(OpenHandsAgentRunner, "run_session", refuse)
+
+
+def make_factory(
+    config: FactoryConfig,
+    engine: Engine,
+    checkpointer: Checkpointer,
+    crash_on: int | None = None,
+    scripts: Mapping[tuple[str, Role, int], SessionResult | FakeSession] | None = None,
+) -> SmokeFactory:
+    factory = SmokeFactory(
+        config=config,
+        session_factory=sessionmaker(engine),
+        executor=SmokeExecutor(crash_on),
+        checkpointer=checkpointer,
+    )
+    if scripts is not None:
+        factory.scripts = scripts
+    return factory
+
+
+def run_to_end(factory: SmokeFactory, run_id: str) -> RunState:
+    graph = compile_smoke_graph(factory)
+    graph.invoke(new_run_state(run_id), stage_thread(run_id))
+    return validate_run_state(dict(graph.get_state(stage_thread(run_id)).values))
+
+
+def sessions(factory: SmokeFactory) -> list[tuple[str, Role, str]]:
+    return [(c.task_id, c.role, c.model.tier) for r in factory.runners for c in r.calls]
+
+
+# --- the pack and its recording ------------------------------------------------------------
+
+
+def test_validate_pack_prints_ready() -> None:
+    script = SMOKE / "factory-tests" / "validate_pack.py"
+    result = subprocess.run(
+        [sys.executable, "-I", str(script), str(SMOKE)], capture_output=True, text=True
+    )
+    assert result.returncode == 0, result.stdout
+    assert result.stdout.strip() == "READY"
+
+
+def test_factory_check_prints_ready() -> None:
+    result = CliRunner().invoke(
+        app,
+        ["check", str(SMOKE), "--config", str(SMOKE_CONFIG), "--jira", str(SMOKE / "jira")],
+        env=ENV,
+    )
+    assert result.exit_code == 0, result.stdout
+    assert result.stdout.strip() == "READY"
+
+
+def test_smoke_pack_has_the_planned_size(config: FactoryConfig) -> None:
+    index = build_spec_index(SMOKE)
+    ids = index.all_ids()
+    assert sorted(i for i in ids if i.startswith("BR-")) == ["BR-01", "BR-02", "BR-03"]
+    assert sorted(i for i in ids if i.startswith("AC-")) == [f"AC-00{n}" for n in range(1, 5)]
+    holdout = (SMOKE / "holdout" / "hidden-scenarios.md").read_text(encoding="utf-8")
+    assert "| HS-01 |" in holdout and "| HS-02 |" in holdout and "HS-03" not in holdout
+
+    plan = load_plan_from_recording(config.jira)
+    assert [e.key for e in plan.epics] == ["SMOKE-1"]
+    assert [s.key for s in plan.stories] == [STORY]
+    by_key = {t.key: t for t in plan.tasks}
+    assert sorted(by_key) == [CONVERT, AUDIT]
+    assert by_key[AUDIT].risk == "high" and by_key[CONVERT].risk == "low"
+    assert by_key[AUDIT].depends_on == (CONVERT,)
+    assert all(t.checklist for t in plan.tasks)
+
+
+def test_recording_is_what_the_generator_writes(tmp_path: Path) -> None:
+    """The committed recording matches ``make_recording.py`` byte for byte."""
+    before = {p.name: p.read_bytes() for p in (SMOKE / "jira").iterdir()}
+    subprocess.run(
+        [sys.executable, "-I", str(SMOKE / "make_recording.py")], check=True, capture_output=True
+    )
+    after = {p.name: p.read_bytes() for p in (SMOKE / "jira").iterdir()}
+    assert after == before
+
+
+# --- the run ------------------------------------------------------------------------------
+
+
+def test_smoke_run_completes_stages_0_to_5(
+    config: FactoryConfig, engine: Engine, no_network: None, no_model_calls: None
+) -> None:
+    factory = make_factory(config, engine, InMemorySaver())
+    run_id = str(uuid.uuid4())
+    graph = compile_smoke_graph(factory)
+    graph.invoke(new_run_state(run_id), stage_thread(run_id))
+    snapshot = graph.get_state(stage_thread(run_id))
+    state = validate_run_state(dict(snapshot.values))
+
+    # The run stopped after stage 5, and stage 6 is next.
+    assert state["stage"] == LAST_STAGE
+    assert state["status"] == "running"
+    assert snapshot.next == (STAGES[STAGES.index(LAST_STAGE) + 1],)
+
+    # Both tasks went through the whole chain, in dependency order.
+    assert {k: t["status"] for k, t in state["tasks"].items()} == {CONVERT: "done", AUDIT: "done"}
+    assert state["tasks"][AUDIT]["risk"] == "high"
+    assert state["stories"][STORY]["status"] == "in_progress"
+    assert sessions(factory) == EXPECTED_SESSIONS
+    assert factory.approvals == [(AUDIT, 1)]
+    for key in (CONVERT, AUDIT):
+        thread = factory.checkpointer.get_tuple(stage_thread(f"{run_id}:{key}"))  # type: ignore[union-attr]
+        assert thread is not None and thread.checkpoint["channel_values"]["status"] == "done"
+
+    # Each task: a failing baseline, then a passing run, in the builder image's mounts.
+    assert factory.executor.runs == 4
+    for command in factory.executor.commands:
+        mounts = {m.target: m for m in command.mounts}
+        assert not mounts["/workspace"].read_only and mounts["/pack"].read_only
+        assert command.network == "none"
+    worktree = config.worktrees_dir(run_id) / STORY
+    assert (worktree / "src" / "tempconv" / "audit.py").read_text(encoding="utf-8") == AUDIT_CODE
+
+    # Every note, plan, verdict, and test result is saved.
+    for key, records in {
+        CONVERT: ["research-1", "plan-1", "critique-1", "plan-2", "critique-2", "implement-1"],
+        AUDIT: ["research-1", "plan-1", "critique-1", "implement-1"],
+    }.items():
+        rpi = config.rpi_dir(run_id, STORY, key)
+        for name in [*records, "tests-baseline", "tests-attempt-1"]:
+            assert (rpi / f"{name}.json").is_file(), (key, name)
+
+    # The database holds the run, its plan, the verdicts, and the events.
+    with Session(engine) as session:
+        run = session.get(RunRow, uuid.UUID(run_id))
+        assert run is not None and run.pack_sha is not None and len(run.pack_sha) == 64
+        rows = {t.jira_key: t for t in session.scalars(select(TaskRow))}
+        assert sorted(rows) == [CONVERT, AUDIT]
+        assert rows[AUDIT].risk == Risk.HIGH and rows[AUDIT].depends_on == [CONVERT]
+        verdicts = [
+            (r.task.jira_key, r.round, r.verdict.value)
+            for r in session.scalars(select(PlanReview).order_by(PlanReview.round))
+        ]
+        assert sorted(verdicts) == [
+            (CONVERT, 1, "revise"),
+            (CONVERT, 2, "pass"),
+            (AUDIT, 1, "pass"),
+        ]
+        kinds = list(session.scalars(select(Event.kind)))
+        assert kinds.count("rpi_task_done") == 2
+        assert kinds.count("rpi_tests") == 4
+
+
+def test_run_killed_during_build_resumes_without_repeating_sessions(
+    config: FactoryConfig, engine: Engine, no_network: None, no_model_calls: None
+) -> None:
+    """A kill in SMOKE-4's test run reruns ``build``: SMOKE-3 is not run again."""
+    factory = make_factory(config, engine, InMemorySaver(), crash_on=4)
+    run_id = str(uuid.uuid4())
+    graph = compile_smoke_graph(factory)
+    with pytest.raises(RuntimeError, match="killed"):
+        graph.invoke(new_run_state(run_id), stage_thread(run_id))
+    assert graph.get_state(stage_thread(run_id)).next == ("build",)
+
+    graph.invoke(None, stage_thread(run_id))
+    state = validate_run_state(dict(graph.get_state(stage_thread(run_id)).values))
+    assert state["stage"] == LAST_STAGE
+    assert {t["status"] for t in state["tasks"].values()} == {"done"}
+    assert sessions(factory) == EXPECTED_SESSIONS
+    assert factory.executor.runs == 4
+    with Session(engine) as session:
+        assert session.scalar(select(func.count()).select_from(PlanReview)) == 3
+        assert session.scalar(select(func.count()).select_from(TaskRow)) == 2
+
+
+def test_rerun_of_a_finished_run_changes_nothing(
+    config: FactoryConfig, engine: Engine, no_network: None, no_model_calls: None
+) -> None:
+    """Every stage node run again on the same run writes nothing new (§7.1)."""
+    factory = make_factory(config, engine, InMemorySaver())
+    run_id = str(uuid.uuid4())
+    first = run_to_end(factory, run_id)
+    again = run_to_end(factory, run_id)  # a fresh start on the same run and threads
+    assert again["tasks"] == first["tasks"]
+    assert sessions(factory) == EXPECTED_SESSIONS
+    assert factory.executor.runs == 4
+    with Session(engine) as session:
+        assert session.scalar(select(func.count()).select_from(RunRow)) == 1
+        assert session.scalar(select(func.count()).select_from(StoryRow)) == 1
+        assert session.scalar(select(func.count()).select_from(TaskRow)) == 2
+        assert session.scalar(select(func.count()).select_from(PlanReview)) == 3
+
+
+def test_build_again_on_a_built_state_starts_nothing(
+    config: FactoryConfig, engine: Engine, no_network: None, no_model_calls: None
+) -> None:
+    """A story sent back to stage 5 skips its done tasks (brief §3 reopen path)."""
+    factory = make_factory(config, engine, InMemorySaver())
+    state = run_to_end(factory, str(uuid.uuid4()))
+    update = factory.build(state)
+    assert update["tasks"] == {}
+    assert sessions(factory) == EXPECTED_SESSIONS
+    assert factory.executor.runs == 4
+
+
+def test_blocked_plan_keeps_its_dependent_task_from_starting(
+    config: FactoryConfig, engine: Engine, no_network: None, no_model_calls: None
+) -> None:
+    """SMOKE-3's critic blocks: it escalates, and SMOKE-4 (blocked by it) never starts."""
+    block = done(
+        {
+            "verdict": "block",
+            "findings": [{"cites": "BR-01", "text": "The rounding rule contradicts AC-002."}],
+            "reason": "a person must decide the rounding",
+            "stop_code": "STUCK-CONFLICT",
+        }
+    )
+    factory = make_factory(
+        config, engine, InMemorySaver(), scripts={**SCRIPTS, (CONVERT, Role.CRITIC, 1): block}
+    )
+    state = run_to_end(factory, str(uuid.uuid4()))
+    assert state["stage"] == LAST_STAGE
+    assert state["tasks"][CONVERT]["status"] == "escalated"
+    assert state["tasks"][AUDIT]["status"] == "pending"
+    assert state["stories"][STORY]["status"] == "escalated"
+    assert sessions(factory) == [
+        (CONVERT, Role.RESEARCHER, "moderate"),
+        (CONVERT, Role.PLANNER, "moderate"),
+        (CONVERT, Role.CRITIC, "strong"),
+    ]
+    assert factory.executor.runs == 1  # SMOKE-3's baseline only
+
+
+def test_dependency_order_puts_blockers_first() -> None:
+    def task(key: str, *blockers: str) -> TaskState:
+        return {
+            "jira_key": key,
+            "story_key": STORY,
+            "status": "pending",
+            "risk": "low",
+            "depends_on": list(blockers),
+            "attempts": 0,
+        }
+
+    tasks = {"P-1": task("P-1", "P-9"), "P-5": task("P-5"), "P-9": task("P-9", "P-5")}
+    assert _dependency_order(tasks) == ["P-5", "P-9", "P-1"]
+
+
+def test_broken_recording_stops_the_run_at_readiness(
+    config: FactoryConfig, engine: Engine, tmp_path: Path
+) -> None:
+    broken = tmp_path / "broken-jira"
+    broken.mkdir()
+    for path in (SMOKE / "jira").iterdir():
+        text = path.read_text(encoding="utf-8")
+        (broken / path.name).write_text(text.replace('"AC-004"', '"AC-009"'), encoding="utf-8")
+    config = config.model_copy(
+        update={"jira": config.jira.model_copy(update={"recording_dir": broken})}
+    )
+    factory = make_factory(config, engine, InMemorySaver())
+    state = run_to_end(factory, str(uuid.uuid4()))
+    assert state["stage"] == "readiness"
+    assert state["status"] == "failed"
+    assert state["tasks"] == {}
+    assert factory.runners == []
+
+
+# --- opt-in: the same run on the PostgreSQL checkpointer -------------------------------
+
+
+@pytest.mark.skipif(
+    not os.environ.get("FACTORY_TEST_DATABASE_URL"),
+    reason="set FACTORY_TEST_DATABASE_URL to run against PostgreSQL",
+)
+def test_smoke_run_on_the_postgres_checkpointer(
+    config: FactoryConfig, engine: Engine, no_model_calls: None
+) -> None:
+    """Both graphs checkpoint to PostgreSQL; the threads are deleted afterwards.
+
+    No socket guard here: the event loop's own self-pipe is a loopback socket on Windows.
+    """
+    from factory.graph.checkpointer import open_checkpointer, run_async
+
+    url = os.environ["FACTORY_TEST_DATABASE_URL"]
+    run_id = str(uuid.uuid4())
+    threads = [run_id, f"{run_id}:{CONVERT}", f"{run_id}:{AUDIT}"]
+
+    async def scenario() -> tuple[RunState, list[tuple[str, Role, str]]]:
+        async with open_checkpointer(url) as saver:
+            try:
+                factory = make_factory(config, engine, saver)
+                graph = compile_smoke_graph(factory)
+                await graph.ainvoke(new_run_state(run_id), stage_thread(run_id))
+                values = (await graph.aget_state(stage_thread(run_id))).values
+                return validate_run_state(dict(values)), sessions(factory)
+            finally:
+                for thread in threads:
+                    await saver.adelete_thread(thread)
+
+    state, ran = run_async(scenario())
+    assert state["stage"] == LAST_STAGE
+    assert {t["status"] for t in state["tasks"].values()} == {"done"}
+    assert ran == EXPECTED_SESSIONS

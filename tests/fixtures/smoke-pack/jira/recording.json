@@ -1,0 +1,33 @@
+{
+  "format": "factory-jira-recording/1",
+  "baseUrl": "https://example.atlassian.net",
+  "apiVersion": "3",
+  "exchanges": [
+    {
+      "method": "GET",
+      "query": {},
+      "status": 200,
+      "path": "/rest/api/3/field",
+      "body": "field.json"
+    },
+    {
+      "method": "GET",
+      "query": {},
+      "status": 200,
+      "path": "/rest/api/3/issueLinkType",
+      "body": "issueLinkType.json"
+    },
+    {
+      "method": "GET",
+      "query": {
+        "jql": "project = SMOKE ORDER BY key ASC",
+        "fields": "summary,issuetype,parent,description,issuelinks,status,priority,customfield_10100,customfield_10101,customfield_10102,customfield_10103,customfield_10104,customfield_10105",
+        "expand": "names",
+        "maxResults": "50"
+      },
+      "status": 200,
+      "path": "/rest/api/3/search/jql",
+      "body": "search-jql-page-1.json"
+    }
+  ]
+}

@@ -1,0 +1,87 @@
+# factory.yaml for the smoke pack (E1-S6-T3). Paths resolve against this folder.
+# Usage: uv run factory check tests/fixtures/smoke-pack --config tests/fixtures/smoke-pack/smoke-factory.yaml
+# The e2e test overrides workspace_root and app_repo.
+# Secrets never go here; they live in environment variables (see .env.example).
+pack_path: .
+app_repo: smoke/tempconv
+# source_repo: <owner>/<repo>     # optional: existing codebase being migrated from (migration packs only)
+app_default_branch: main
+workspace_root: ../../../.factory-workspace/smoke
+runtime:
+  orchestrator: host               # host (default) | container; see section 4 and decision 0008
+jira:
+  mode: file                       # file = replay a recording of Jira Cloud REST v3 responses; live HTTP is out of MVP scope
+  recording_dir: jira
+  project_key: SMOKE
+  custom_fields:                   # matched by name in GET /rest/api/3/field
+    layer: Factory layer
+    risk: Factory risk
+    files: Factory files
+    ac_ids: Acceptance criteria
+    br_ids: Business rules
+    test_ids: Factory test IDs
+limits:
+  attempts_per_check: 3
+  stories_in_progress: 3
+  story_minutes: 120
+  task_target_minutes: 45          # sizing guideline, never a stop; an over-target task gets a warning event (decision 0012)
+  run_hours: 24                    # factory working time; waiting for the owner does not count (decision 0013)
+  budget_usd: 150
+  budget_stop_ratio: 0.9
+  task_budget_usd: 2.00            # per task, all sessions together (section 7.16, decision 0013)
+  stall_minutes: 30
+models:                            # section 7.16
+  tiers:
+    strong:   { model: claude-opus-5-5,   effort: high,   max_turns: 20, price_per_mtok: { input: 4.00, output: 20.00 } }
+    moderate: { model: claude-sonnet-5-5, effort: medium, max_turns: 40, price_per_mtok: { input: 2.00, output: 10.00 } }
+    cheap:    { model: claude-haiku-5-5,  effort: medium, max_turns: 60, price_per_mtok: { input: 0.10, output: 0.50 } }
+  roles:
+    critic: strong
+    test_reviewer: strong
+    researcher: moderate
+    planner: moderate
+    test_writer: moderate
+    holdout_test_writer: moderate
+    code_reviewer: moderate
+    diagnosis: moderate
+    retro: moderate
+    implementer: cheap
+    fix: cheap
+  implementer_replan_tier: moderate  # used on the re-plan attempt (section 7.15)
+plan_checks:                       # section 7.4, decision 0011
+  allowed_root_files:
+    - pyproject.toml
+critique:
+  high_risk_paths: []              # globs; a plan touching any of these needs the owner's approval
+bundles:                           # section 7.5, decision 0030
+  design_docs:
+    - 04-technical-design.md
+  engineering_rules:
+    - "07-autonomy-policy.md#Rules"
+llm_proxy:                         # section 7.17
+  url_for_containers: http://llm-proxy:4000   # address on the builder network
+  session_key_ttl_minutes: 180
+guards:                            # section 7.7, decision 0032
+  package_registries:              # hosts the network guard allows besides the LLM proxy
+    - pypi.org
+    - files.pythonhosted.org
+    - registry.npmjs.org
+    - crates.io
+    - index.crates.io
+    - static.crates.io
+test_runner:                       # section 7.15, decision 0033
+  test_command: "python -m pytest -k {name}"
+  tests_ran_regex: '[1-9]\d* passed'
+  checks:
+    lint: "python -m ruff check src"
+    typecheck: "python -m mypy src"
+    build: "python -m compileall -q src"
+  timeout_seconds: 900             # per command
+  network: none                    # docker network for test containers
+escalation:
+  owner: smoke-owner
+  release_approver: smoke-approver
+  poll_seconds: 120
+  reminder_hours: 0.5         # remind every 30 minutes on an unanswered issue (decision 0013)
+github:
+  dry_run: true               # write issues and PRs to local files instead of GitHub

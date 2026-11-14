@@ -445,11 +445,11 @@ This plan covers all six epics for building the software factory. Each task is s
 - **Depends on:** E1-S6-T2, E0-S5-T1, E0-S7-T2
 - **Brief sections:** 7.14, 11
 - **Subtasks:**
-  - [ ] Create smoke pack: `build-input/` with 3 BR IDs, 4 AC IDs; `holdout/` with 2 HS IDs
-  - [ ] Create the `jira/` recording: 1 epic, 1 story, 2 sub-task tasks (one `risk: high`) with checklists and one `Blocks` link
-  - [ ] `validate_pack.py` and `factory check --jira` pass on the smoke pack
-  - [ ] Wire `FakeAgentRunner` scripts for each RPI step of each task, including one `revise` round and the high-risk approval
-  - [ ] Integration test: run factory stages 0–5 on smoke pack; assert final stage reached; assert no DB errors
+  - [x] Create smoke pack: `build-input/` with 3 BR IDs, 4 AC IDs; `holdout/` with 2 HS IDs
+  - [x] Create the `jira/` recording: 1 epic, 1 story, 2 sub-task tasks (one `risk: high`) with checklists and one `Blocks` link
+  - [x] `validate_pack.py` and `factory check --jira` pass on the smoke pack
+  - [x] Wire `FakeAgentRunner` scripts for each RPI step of each task, including one `revise` round and the high-risk approval
+  - [x] Integration test: run factory stages 0–5 on smoke pack; assert final stage reached; assert no DB errors
 
 ---
 
