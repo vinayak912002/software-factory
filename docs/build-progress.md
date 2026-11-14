@@ -2,14 +2,40 @@
 
 | Epic | Status | Tasks done |
 |---|---|---|
-| E0 | In progress | 4 of 13 |
+| E0 | In progress | 5 of 13 |
 | E1 | Not started | 0 of 15 |
 | E2 | Not started | 0 of 11 |
 | E3 | Not started | 0 of 13 |
 | E4 | Not started | 0 of 10 |
 | E5 | Not started | 0 of 5 |
 
-Next task: E0-S4-T1
+Next task: E0-S5-T1
+
+---
+
+## 2026-11-14 · E0-S4-T1 · docker-compose.yml with Langfuse and the LLM proxy · Done
+
+- Commit: 040afb6
+- Files changed: docker-compose.yml, containers/llm-proxy/config.yaml, containers/{builder,verifier,factory}/Dockerfile (stubs), tests/unit/test_llm_proxy_config.py, .env.example, CLAUDE.md (commands, layout), docs/build-plan.md (subtasks ticked), docs/decisions/0016-langfuse-v4-self-hosting.md, 0017-litellm-proxy-api.md, 0018-postgres-no-firewall-rule.md (new), 0015 (pointer)
+- Decisions (owner, 2026-11-14):
+  - LiteLLM virtual keys need a PostgreSQL database. The owner chose role and database `litellm` / `litellm` on the Windows service and created them (decision 0017).
+  - The firewall rule for 5432 and any `listen_addresses` change are dropped to keep things simple. `pg_hba.conf` (loopback-only, `scram-sha-256`) is unchanged and is the guard (decision 0018).
+- Found: Docker Desktop containers reach `host.docker.internal:5432` from **`127.0.0.1`** (`inet_client_addr()`), so no Docker subnet entry is needed. Langfuse's current major is v4; it was pinned at 4.70.1 and needs the same stores as v3 (decision 0016).
+- Checks (all in `host` mode):
+  - `docker compose up -d` → `docker compose ps`: clickhouse, langfuse, langfuse-worker, llm-proxy, minio, redis all `(healthy)`. Published ports are only `127.0.0.1:3000->3000` (langfuse) and `127.0.0.1:4000->4000` (llm-proxy). There is no `factory` container; `--profile container config --services` lists `factory`.
+  - Langfuse: `GET /api/public/health` → `{"status":"OK","version":"4.70.1"}`. There are 84 tables in database `langfuse` on the Windows service, plus org/project `software-factory`. `GET /api/public/projects` with the `.env` keys → 200. `/auth/sign-in` → 200.
+  - Proxy: `GET /health/readiness` → `{"status":"healthy","db":"connected"}`. Startup log lists exactly claude-opus-5-5, claude-sonnet-5-5 and claude-haiku-5-5.
+  - Session-key flow: `/key/generate` (models=[haiku], max_budget 0.5, duration 10m) worked. That key asking for `gpt-4o` or `claude-opus-5-5` → 403. Admin key asking for `gpt-4o` → 400 "Invalid model name". `/key/info` (sha256) → spend 0.0. `/key/delete` by alias → deleted, and the key then gets 401.
+  - `builder-net` container: `llm-proxy:4000` reachable. `host.docker.internal` does not resolve, and `192.168.65.254`, `172.17.0.1` and `172.18.0.1` on port 5432 are refused. No internet (`api.anthropic.com` bad address), and `langfuse:3000` unreachable.
+  - Host: `psql $DATABASE_URL -c "SELECT 1"` → `1`.
+  - `ANTHROPIC_API_KEY` is in the env of `llm-proxy` only (checked with `docker inspect` on every container).
+  - `ruff check`, `ruff format --check`, `mypy src/` → clean; `uv run pytest` → 77 passed, 1 skipped (opt-in integration test).
+- Notes for later tasks:
+  - `.env` now has generated values for the Langfuse secrets, `LANGFUSE_PUBLIC_KEY`/`SECRET_KEY`, `LLM_PROXY_ADMIN_KEY`, `LITELLM_SALT_KEY` and the Langfuse owner login (`LANGFUSE_INIT_USER_EMAIL` / `_PASSWORD`). `ANTHROPIC_API_KEY` is still empty, so real model calls need the owner to set it, then run `docker compose up -d llm-proxy`.
+  - E1 session keys: use the API in decision 0017. Pass the key's sha256 to `/key/info`, and revoke with `/key/delete`. Re-check field shapes against the image's `/openapi.json`.
+  - `builder-net` is `internal: true`, so it has no package-registry egress yet. The task that builds builder containers must add a registry path (for example an egress proxy) without opening the host. Raise it as an open question if there is no clean way.
+  - The Langfuse health probe must use `$HOSTNAME`, not `127.0.0.1`. MinIO publishes no port, so browser media upload is off (decision 0016).
+  - In Git Bash, run `docker run` commands that take container paths with `MSYS_NO_PATHCONV=1`.
 
 ---
 
