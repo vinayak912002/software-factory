@@ -20,6 +20,7 @@ This file is loaded automatically at the start of every session. Follow the inst
 - Migrations: `uv run alembic -c src/factory/db/alembic.ini upgrade head` (or `downgrade -1`, `check`); reads `DATABASE_URL` from the environment, else from `./.env`
 - New migration: `uv run alembic -c src/factory/db/alembic.ini revision --autogenerate --rev-id NNNN -m <slug>`, then remove the autogen comments and run `ruff format`
 - PostgreSQL migration test (opt-in; creates and drops the tables, refuses if they exist): set `FACTORY_TEST_DATABASE_URL`, then `uv run pytest tests/integration`
+- The checkpointer tests use the same `FACTORY_TEST_DATABASE_URL`. They create the `checkpoint*` tables if missing and delete only their own threads. Run the graph through `factory.graph.checkpointer.run_async` (a SelectorEventLoop), because psycopg's async mode fails on Windows' default event loop
 - Supporting services (Langfuse + LLM proxy; PostgreSQL is the Windows service, not in Compose): `docker compose up -d langfuse llm-proxy`, then `docker compose ps` (all healthy). UI `http://localhost:3000`, proxy `http://localhost:4000/health/readiness`. Values come from `.env` (see `.env.example`).
 - In Git Bash, prefix `docker run` commands that take container paths with `MSYS_NO_PATHCONV=1`, or Git Bash rewrites `/app/...` into a Windows path
 - Readiness check (pack + Jira plan): `uv run --env-file .env factory check [<pack-dir>] [--config factory.yaml] [--jira <recording-dir>]`. Prints `READY` (exit 0) or `NOT READY` plus problems (exit 1); config error exits 2. Drift findings (`STUCK-MISSING-INFO`) are listed after the verdict and do not fail it. The pack defaults to `pack_path`, the config to `FACTORY_CONFIG` or `./factory.yaml`, the recording to `jira.recording_dir`
@@ -37,7 +38,7 @@ _(Filled in as E0 builds them)_
 - `docker-compose.yml`, `containers/` — supporting services; `containers/llm-proxy/config.yaml` is the proxy's model allow-list (must match `models.tiers`); `containers/{builder,verifier,factory}/Dockerfile` are stubs
 - `src/factory/jira/` — v3 response models (`api_models`), `ReplayTransport` (`transport`), `load_plan` (`plan_loader`); test recordings in `tests/fixtures/jira/` (`valid-recording` for the loader; `ready-recording` and `broken-recording` match `tests/fixtures/ready-pack`)
 - `src/factory/checks/` — `readiness` (pack checks) and `plan_checks` (§7.4 rules on a loaded Jira plan; codebase roots from the manifest's "codebase root" sections)
-- `src/factory/graph/` — `state` (`RunState` TypedDict of plain JSON values, `validate_run_state`, `new_run_state`), `nodes` (one stub per stage, `NODES`), `builder` (`build_graph`, `compile_graph`, `next_stage` routing); decision 0023
+- `src/factory/graph/` — `state` (`RunState` TypedDict of plain JSON values, `validate_run_state`, `new_run_state`), `nodes` (one stub per stage, `NODES`), `builder` (`build_graph`, `compile_graph`, `next_stage` routing), `checkpointer` (`open_checkpointer`, `run_graph` start-or-resume, `run_async`); decisions 0023, 0024
 - `tools/jira_mock/` — retired interim Jira recording checker (reference only)
 - `scripts/session_start.py` — session-start hook
 

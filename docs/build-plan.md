@@ -281,10 +281,10 @@ This plan covers all six epics for building the software factory. Each task is s
 - **Depends on:** E1-S1-T1, E0-S3-T2
 - **Brief sections:** 4, 7.1
 - **Subtasks:**
-  - [ ] Confirm `langgraph-checkpoint-postgres` 3.2 API by reading installed package source; record in `docs/decisions/NNNN-checkpointer-api.md` (next free number)
-  - [ ] Configure `AsyncPostgresSaver` with `DATABASE_URL`
-  - [ ] Write a test that runs the graph, kills it after node 2, restarts, and asserts resume from node 3
-  - [ ] Verify repeat-safe: re-running a completed node is a no-op
+  - [x] Confirm `langgraph-checkpoint-postgres` 3.2 API by reading installed package source; record in `docs/decisions/NNNN-checkpointer-api.md` (next free number)
+  - [x] Configure `AsyncPostgresSaver` with `DATABASE_URL`
+  - [x] Write a test that runs the graph, kills it after node 2, restarts, and asserts resume from node 3
+  - [x] Verify repeat-safe: re-running a completed node is a no-op
 
 ---
 
