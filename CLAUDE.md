@@ -34,6 +34,7 @@ _(Filled in as E0 builds them)_
 - `src/factory/` — the package; subpackages follow brief §5 (`graph`, `agents`, `jira`, `rpi`, `spec`, `checks`, `escalation`, `records`, `db`, `observability`, `release`)
 - `factory.yaml.example`, `.env.example` — config templates; real `factory.yaml` and `.env` are git-ignored
 - `docker-compose.yml`, `containers/` — supporting services; `containers/llm-proxy/config.yaml` is the proxy's model allow-list (must match `models.tiers`); `containers/{builder,verifier,factory}/Dockerfile` are stubs
+- `src/factory/jira/` — v3 response models (`api_models`), `ReplayTransport` (`transport`), `load_plan` (`plan_loader`); test recording in `tests/fixtures/jira/valid-recording/`
 - `tools/jira_mock/` — interim Jira recording checker
 - `scripts/session_start.py` — session-start hook
 

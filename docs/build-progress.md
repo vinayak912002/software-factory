@@ -2,14 +2,51 @@
 
 | Epic | Status | Tasks done |
 |---|---|---|
-| E0 | In progress | 10 of 13 |
+| E0 | In progress | 11 of 13 |
 | E1 | Not started | 0 of 15 |
 | E2 | Not started | 0 of 11 |
 | E3 | Not started | 0 of 13 |
 | E4 | Not started | 0 of 10 |
 | E5 | Not started | 0 of 5 |
 
-Next task: E0-S7-T1
+Next task: E0-S7-T2
+
+---
+
+## 2026-11-14 · E0-S7-T1 · Jira Cloud v3 models, replay transport, and plan loader · Done
+
+- Commit: 78f7a55
+- Files changed: src/factory/jira/{api_models,transport,plan_loader}.py (new), src/factory/jira/__init__.py (exports), tests/unit/test_jira_plan_loader.py (new), tests/fixtures/jira/valid-recording/ (new, synthetic project PROJ: 1 epic, 2 stories, 3 sub-tasks, 1 Blocks link, 2 search pages), docs/decisions/0020-jira-loader-shapes-and-rules.md (new), docs/build-plan.md (subtasks ticked)
+- Shapes re-confirmed (decision 0020): Atlassian's v3 OpenAPI spec downloaded today is the same version decision 0010 checked (`…73c38b88…`), and the ADF schema is `@atlaskit/adf-schema@57.7.42`. One difference from decision 0010: the spec marks `inwardIssue` and `outwardIssue` both required, but the loader requires exactly one. `nextPageToken` on the last page may be absent or null.
+- API:
+  - `load_plan(transport, jira_config) -> JiraPlan` and `load_plan_from_recording(jira_config)`, which uses `ReplayTransport(jira.recording_dir)`.
+  - `JiraPlan(epics, stories, tasks)` has `stories_of()` and `tasks_of()`.
+  - `Task` fields: key, id, summary, story_key, layer, risk, files, ac_ids, br_ids, test_ids (`TestId(ac_id, slice)`, with `str()` giving `@AC-001:api`), depends_on (blocker keys), and checklist (`ChecklistItem(text)`).
+  - `JiraPlanError.problems` lists every problem. `JiraTransportError` is raised by the transport; the loader turns it into `JiraPlanError`. `search_query(key, field_ids, token)` builds the exact search query.
+- Rules (decision 0020):
+  - The loader rejects broken structure. The §7.4 content rules are left to E0-S7-T2: layer and risk present, risk values, file count and roots, test IDs naming the task's ACs, BR coverage, AC ownership, and cycles.
+  - A `null` layer or risk loads as `None`. A `null` labels field loads as `()`.
+  - A task with no AC IDs (field missing, `null`, or `[]`) is a loader error.
+- Interpretations (flag if wrong):
+  - The search requests `fields=summary,issuetype,parent,description,issuelinks,status,priority,` followed by the six custom field IDs in `jira.custom_fields` order. E0-S7-T3 must record exactly these queries.
+  - A missing or empty Checklist is an error, as in the interim checker.
+  - A checklist item that holds anything but paragraphs of text or hard breaks is an error, so no content is dropped without a report.
+  - The loader does not check that a `Blocks` dependency is a task.
+- Checks:
+  - `uv run pytest tests/unit/test_jira_plan_loader.py` → 60 passed. `uv run pytest` → 193 passed, 1 skipped (PostgreSQL opt-in).
+  - `ruff check src/ tests/`, `ruff format --check src/ tests/` and `mypy src/` (strict) are clean.
+  - Done-when cases, each tested:
+    - The valid recording loads across 2 search pages.
+    - An unmatched method, path, or query fails with "No recorded exchange".
+    - Each of these raises `JiraPlanError` naming it: a task missing its AC IDs field, a sub-task whose parent is an Epic, hierarchyLevel 2 or −2, a custom field name missing from `/field`, a `Blocks` link stored on one issue only, and a dangling link.
+    - One test combines 6 faults and checks all 6 problems are listed.
+- Issues found: none
+- Open questions: none
+- Notes for the next task (E0-S7-T2):
+  - Run the plan checks on the `JiraPlan` from `load_plan_from_recording(config.jira)`, and use `SpecIndex.all_ids()` and the AC entries' `linked_ids` for BR coverage (decision 0011).
+  - `factory check` should report `JiraPlanError.problems` as readiness problems.
+  - The fixture `tests/fixtures/jira/valid-recording` cites AC-001..003 and BR-01..02, which are not the ready-pack's IDs. For check tests, generate or copy a recording that matches `tests/fixtures/ready-pack`, or adjust the fixture's labels in `tmp_path`.
+  - `tools/jira_mock/check_recording.py` is still the interim checker. Retire it (or point its README at `factory check`) once T2 lands.
 
 ---
 
