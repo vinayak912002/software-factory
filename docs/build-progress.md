@@ -3,13 +3,53 @@
 | Epic | Status | Tasks done |
 |---|---|---|
 | E0 | Done | 13 of 13 |
-| E1 | In progress | 3 of 15 |
+| E1 | In progress | 4 of 15 |
 | E2 | Not started | 0 of 11 |
 | E3 | Not started | 0 of 13 |
 | E4 | Not started | 0 of 10 |
 | E5 | Not started | 0 of 5 |
 
-Next task: E1-S2-T2
+Next task: E1-S3-T1
+
+---
+
+## 2026-11-14 · E1-S2-T2 · OpenHandsAgentRunner and proxy session keys · Done
+
+- Commit: 9701df2
+- Files changed:
+  - New: src/factory/agents/openhands_runner.py, src/factory/agents/proxy_keys.py, tests/unit/fake_proxy.py, tests/unit/test_proxy_keys.py, tests/unit/test_openhands_runner.py, docs/decisions/0026-openhands-sdk-api.md.
+  - Changed: src/factory/agents/runner.py (`SessionResult.proxy_cost_usd`), CLAUDE.md (layout line), docs/decisions/0003 (status points to 0026), docs/build-plan.md (subtasks ticked).
+- API:
+  - `ProxyAdminClient(base_url, admin_key)`: `issue_session_key(session, budget_usd, models, ttl_minutes)`, `revoke_session_key(key)`, `key_spend(key)` (by SHA-256), and `session_key(...)`, a context manager that always revokes. It retries 3 times with backoff, then raises `ProxyUnavailableError` (`STUCK-PERMISSION`).
+  - `OpenHandsAgentRunner(config, run_id, proxy, executor, budget, on_event=, prompts_dir=, mcp_config=, hook_config=, timeout_seconds=)` satisfies `AgentRunner`. Each session gets its own key: only the tier model, spend limit min(task, run remaining), TTL `session_key_ttl_minutes`.
+  - `SessionExecutor` seam: `InProcessExecutor(proxy_base_url, workspace)` runs the SDK conversation, and `BuilderContainerExecutor` is a `NotImplementedError` stub.
+  - Events (via `on_event(kind, message, data)`): `cost_mismatch`, `session_timeout`, `session_key_revoke_failed`, `proxy_spend_unavailable`.
+- Checks:
+  - SDK probes (offline, scratchpad scripts):
+    - For all three tier models, `litellm_proxy/<model>` gives request options `{'max_completion_tokens': 128000, 'reasoning_effort': <effort>}` and `is_caching_prompt_active: True`.
+    - `FinishTool` with `response_schema` returns `structured: {'verdict': 'approve', 'reasons': ['AC-001']}`, and a missing field raises `ValidationError`.
+  - Route evidence: a container on `builder-net` with `-p 127.0.0.1:38999:8000` shows no `docker port` mapping and `curl` exits 7. Internal networks publish no ports, so the SDK Docker workspace is unreachable there.
+  - Proxy `/openapi.json` (1.108.8) field shapes match decision 0017.
+  - `uv run pytest tests/unit/test_proxy_keys.py` → `24 passed in 3.74s`. These tests run against a local HTTP fake of the admin API. They cover the spend limit and model allow-list, and revoke on success, on a failed session, when the executor raises, and on timeout.
+  - `uv run pytest tests/unit/test_openhands_runner.py` → `28 passed`. The tests check that the LLM `base_url` is the proxy and its `api_key` is the session key, that a non-proxy executor URL is rejected, and that the finish tool carries the schema. They also cover the status map, SDK versus computed cost, and the mismatch event.
+  - Mutation check: with the revoke in `session_key`'s `finally` replaced by `pass`, `8 failed, 16 passed`. The code was then restored (`24 passed`).
+  - `uv run pytest` → `423 passed, 5 skipped` (up from 371).
+  - `uv run mypy src/` (strict) → `Success: no issues found in 33 source files`. The three test files also pass `mypy --strict`.
+  - `ruff check src/ tests/` → `All checks passed!`. `ruff format --check src/ tests/` → `65 files already formatted`.
+  - Importing `factory.agents.openhands_runner` works, and `openhands.sdk` is not loaded at import.
+- Decisions: 0026 (flag if wrong):
+  - Agents run inside our builder container, not through the SDK Docker workspace. So E1-S5-T1 bases its image on `python:3.12-slim` and installs `openhands-sdk`.
+  - A session key allows only that session's tier model.
+  - A failed revoke is logged, not raised. The key's TTL is the backstop.
+  - Custom per-token prices are not set on the `LLM`, so an unpriced call can be detected and the session falls back to computed cost.
+- Issues found:
+  - The SDK's `@observe` decorator makes mypy type `send_message` and `run` as `Never`, so the runner calls them through `Any`.
+  - Building an SDK `LLM` asks `<base_url>/v1/model/info`. Tests point it at the fake proxy so they never reach the real one.
+- Open questions: none blocking. Two things to confirm on the first live session (in 0026): how the proxy maps `reasoning_effort` to Claude's effort, and whether `/key/info` spend lags because LiteLLM writes spend in batches.
+- Notes for the next task (E1-S3-T1):
+  - The spec MCP server will be passed to agents as `OpenHandsAgentRunner(mcp_config={"spec": {"command": ..., "args": [...]}})`, which becomes `Agent(mcp_config=...)`. Inside the builder container, the server must run in that container or be reachable on `builder-net`. 0026 lists the confirmed MCP config shape.
+  - Role schemas for structured output must not use the field names `message`, `kind`, `security_risk`, `structured_output` or `summary` (reserved by the SDK).
+  - Each role's prompt goes in `src/factory/agents/prompts/<role>.md`. The runner raises `NotImplementedError` until that file exists.
 
 ---
 
