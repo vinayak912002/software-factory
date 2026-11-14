@@ -230,15 +230,15 @@ This plan covers all six epics for building the software factory. Each task is s
 - **Depends on:** E0-S7-T1, E0-S6-T2, E0-S5-T2
 - **Brief sections:** 7.4, 7.14
 - **Subtasks:**
-  - [ ] Check: every AC belongs to exactly one story (computed from its tasks' `acIds`)
-  - [ ] Check: every task lists layer, files (≤8), test IDs, at least one AC ID, dependencies, and risk
-  - [ ] Check (decision 0011, Q12): each task's BR IDs include every BR its ACs cite in `03`; every pack BR is cited by at least one task
-  - [ ] Check (decision 0011, Q10): each test ID tags one of the task's ACs; for every story AC, some task in the story lists the plain `@AC-xxx` tag
-  - [ ] Check (decision 0011, Q11): every file is under the pack's code structure or matches `plan_checks.allowed_root_files`; no file under the test folders
-  - [ ] Check: dependency graph is a DAG (no cycles) using topological sort
-  - [ ] Pack-drift findings: unknown AC/BR ID on a task → `STUCK-MISSING-INFO` for that task; pack AC with no task → `STUCK-MISSING-INFO` for that AC; returned as findings, not readiness errors (§7.4)
-  - [ ] Add `--jira <recording-dir>` to `factory check` (default: `jira.recording_dir` from config)
-  - [ ] Unit tests: each failure mode produces a clear error message; drift findings carry the right stop code
+  - [x] Check: every AC belongs to exactly one story (computed from its tasks' `acIds`)
+  - [x] Check: every task lists layer, files (≤8), test IDs, at least one AC ID, dependencies, and risk
+  - [x] Check (decision 0011, Q12): each task's BR IDs include every BR its ACs cite in `03`; every pack BR is cited by at least one task
+  - [x] Check (decision 0011, Q10): each test ID tags one of the task's ACs; for every story AC, some task in the story lists the plain `@AC-xxx` tag
+  - [x] Check (decision 0011, Q11): every file is under the pack's code structure or matches `plan_checks.allowed_root_files`; no file under the test folders
+  - [x] Check: dependency graph is a DAG (no cycles) using topological sort
+  - [x] Pack-drift findings: unknown AC/BR ID on a task → `STUCK-MISSING-INFO` for that task; pack AC with no task → `STUCK-MISSING-INFO` for that AC; returned as findings, not readiness errors (§7.4)
+  - [x] Add `--jira <recording-dir>` to `factory check` (default: `jira.recording_dir` from config)
+  - [x] Unit tests: each failure mode produces a clear error message; drift findings carry the right stop code
 
 #### E0-S7-T3. Generate the Jira recording for the input pack
 - **Goal:** Claude writes the Jira recording directory (path from `jira.recording_dir` in `factory.yaml`): epics, stories, tasks, and checklists as a Jira Cloud REST v3 recording (§7.14, decision 0010), from `build-input/` only, and it passes `factory check`.

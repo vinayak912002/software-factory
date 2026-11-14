@@ -22,8 +22,8 @@ This file is loaded automatically at the start of every session. Follow the inst
 - PostgreSQL migration test (opt-in; creates and drops the tables, refuses if they exist): set `FACTORY_TEST_DATABASE_URL`, then `uv run pytest tests/integration`
 - Supporting services (Langfuse + LLM proxy; PostgreSQL is the Windows service, not in Compose): `docker compose up -d langfuse llm-proxy`, then `docker compose ps` (all healthy). UI `http://localhost:3000`, proxy `http://localhost:4000/health/readiness`. Values come from `.env` (see `.env.example`).
 - In Git Bash, prefix `docker run` commands that take container paths with `MSYS_NO_PATHCONV=1`, or Git Bash rewrites `/app/...` into a Windows path
-- Readiness check: `uv run --env-file .env factory check [<pack-dir>] [--config factory.yaml]`. Prints `READY` (exit 0) or `NOT READY` plus problems (exit 1); config error exits 2. The pack defaults to `pack_path`, the config to `FACTORY_CONFIG` or `./factory.yaml`
-- Check a Jira recording against a pack (interim, until `factory check`): `python -I tools/jira_mock/check_recording.py <pack-dir> <recording-dir>`
+- Readiness check (pack + Jira plan): `uv run --env-file .env factory check [<pack-dir>] [--config factory.yaml] [--jira <recording-dir>]`. Prints `READY` (exit 0) or `NOT READY` plus problems (exit 1); config error exits 2. Drift findings (`STUCK-MISSING-INFO`) are listed after the verdict and do not fail it. The pack defaults to `pack_path`, the config to `FACTORY_CONFIG` or `./factory.yaml`, the recording to `jira.recording_dir`
+- `tools/jira_mock/` is retired; use `factory check`
 
 ## Conventions
 
@@ -34,8 +34,9 @@ _(Filled in as E0 builds them)_
 - `src/factory/` — the package; subpackages follow brief §5 (`graph`, `agents`, `jira`, `rpi`, `spec`, `checks`, `escalation`, `records`, `db`, `observability`, `release`)
 - `factory.yaml.example`, `.env.example` — config templates; real `factory.yaml` and `.env` are git-ignored
 - `docker-compose.yml`, `containers/` — supporting services; `containers/llm-proxy/config.yaml` is the proxy's model allow-list (must match `models.tiers`); `containers/{builder,verifier,factory}/Dockerfile` are stubs
-- `src/factory/jira/` — v3 response models (`api_models`), `ReplayTransport` (`transport`), `load_plan` (`plan_loader`); test recording in `tests/fixtures/jira/valid-recording/`
-- `tools/jira_mock/` — interim Jira recording checker
+- `src/factory/jira/` — v3 response models (`api_models`), `ReplayTransport` (`transport`), `load_plan` (`plan_loader`); test recordings in `tests/fixtures/jira/` (`valid-recording` for the loader; `ready-recording` and `broken-recording` match `tests/fixtures/ready-pack`)
+- `src/factory/checks/` — `readiness` (pack checks) and `plan_checks` (§7.4 rules on a loaded Jira plan; codebase roots from the manifest's "codebase root" sections)
+- `tools/jira_mock/` — retired interim Jira recording checker (reference only)
 - `scripts/session_start.py` — session-start hook
 
 ## Lessons learned

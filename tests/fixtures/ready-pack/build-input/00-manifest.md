@@ -18,3 +18,10 @@ Synthetic fixture pack for `factory check` tests. It describes no real app.
 | `03-test-plan.md` | Test plan |
 | `04-release-plan.md` | Release plan |
 | `05-autonomy-policy.md` | Autonomy limits and stop codes |
+
+## Target codebase root
+
+```text
+src/
+tests/
+```

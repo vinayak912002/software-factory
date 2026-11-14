@@ -2,7 +2,7 @@
 
 These scripts build and check the mock Jira input: a recording of Jira Cloud REST v3 responses (decision 0010), used for developing and testing the factory. They use only the Python standard library.
 
-They are **interim tools**. The factory's own loader and plan checks (E0-S7-T1, E0-S7-T2) replace `check_recording.py` and `plan_rules.py`. After that, `factory check` is the authority.
+**Retired (E0-S7-T2).** `factory check <pack> --jira <recording-dir>` is now the authority (`src/factory/jira/`, `src/factory/checks/plan_checks.py`). These scripts are kept for reference only. Do not use them to decide whether a recording is ready.
 
 | File | Role |
 |---|---|
