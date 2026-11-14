@@ -2,14 +2,57 @@
 
 | Epic | Status | Tasks done |
 |---|---|---|
-| E0 | In progress | 11 of 13 |
+| E0 | In progress | 12 of 13 |
 | E1 | Not started | 0 of 15 |
 | E2 | Not started | 0 of 11 |
 | E3 | Not started | 0 of 13 |
 | E4 | Not started | 0 of 10 |
 | E5 | Not started | 0 of 5 |
 
-Next task: E0-S7-T2
+Next task: E0-S7-T3
+
+---
+
+## 2026-11-14 · E0-S7-T2 · Plan checks and `factory check` on the Jira plan · Done
+
+- Commit: 387c154
+- Files changed:
+  - New: src/factory/checks/plan_checks.py, tests/unit/test_plan_checks.py, tests/fixtures/jira/{ready-recording,broken-recording}/, docs/decisions/0021-plan-checks-interpretations.md.
+  - Changed: src/factory/cli.py (`--jira`), src/factory/checks/__init__.py (exports), tests/integration/test_cli_check.py, tests/fixtures/ready-pack/build-input/00-manifest.md (adds a "Target codebase root" section), tools/jira_mock/README.md (retired), CLAUDE.md, docs/build-plan.md (subtasks ticked).
+- API:
+  - `check_plan(plan, index, roots, allowed_root_files) -> PlanCheckResult(problems, findings)`, where `.ready` means no problems.
+  - `check_jira_plan(pack_path, jira_config, plan_checks_config)` parses the pack, loads the recording, and runs `check_plan`. Loader and index errors become problems.
+  - `codebase_roots(docs)` gives the folder entries (ending in `/`) in the fenced blocks of `00-manifest.md` sections whose heading contains "codebase root".
+  - `DriftFinding(stop_code, subject, message)`, where `str()` gives `STUCK-MISSING-INFO <task|AC>: <message>`.
+- Interpretations (decision 0021, flag if wrong):
+  - Roots come only from the manifest. Root files need `allowed_root_files`. The test folder is `tests/`.
+  - Globs match one path part at a time, so `*` does not cross `/`.
+  - Each task has 1 to 8 files, with no duplicates and only safe relative paths. A task depends only on tasks.
+  - An AC in no story is drift, not a readiness failure.
+  - The interim checker's cross-story file-conflict rule is not implemented.
+- Checks:
+  - `uv run pytest tests/unit/test_plan_checks.py` → 45 passed. `uv run pytest` → 242 passed, 1 skipped (PostgreSQL opt-in).
+  - `ruff check src/ tests/`, `ruff format --check src/ tests/` and `mypy src/` (strict) are clean.
+  - `uv run factory check tests/fixtures/ready-pack --config <template with project_key PROJ> --jira tests/fixtures/jira/broken-recording` → `NOT READY`, exit 1. It names these problems:
+    - PROJ-3 has 9 files, and `lib/extra.py` is outside the roots.
+    - PROJ-6 has no risk.
+    - AC-001 is in 2 stories.
+    - PROJ-5 has no plain tag for @AC-001 (a result of the same fault).
+    - The dependency cycle PROJ-3 -> PROJ-4 -> PROJ-3.
+  - With `--jira tests/fixtures/jira/ready-recording` it prints `READY`, exit 0.
+  - Done-when cases, each unit-tested:
+    - AC in two stories, cycle, more than 8 files, file outside the roots, and missing risk all fail.
+    - An unknown AC or BR on a task, and a pack AC with no task, are `STUCK-MISSING-INFO` findings, not problems.
+  - Real pack: `codebase_roots` gives `('src/', 'tests/')`.
+- Issues found: none
+- Open questions: none (interpretations in decision 0021)
+- Notes for the next task (E0-S7-T3):
+  - Run `uv run --env-file .env factory check <pack> --jira <recording-dir>`. It must print only `READY`. Any `Drift findings` block means the recording is not done.
+  - The search query uses `jira.project_key`. Set it in the local `factory.yaml` to the recording's key.
+  - Roots for the real pack are `src/` and `tests/`, from the manifest. Files under `tests/` always fail. `Cargo.toml`, `Cargo.lock`, `README.md`, `.gitignore` and `.github/workflows/*.yml` need `plan_checks.allowed_root_files`, as the manifest lists them.
+  - Every pack BR must be cited by some task. A task's BR IDs must include every BR its ACs cite in `03-acceptance-criteria.md`.
+  - Every story AC needs a plain `@AC-xxx` tag on one of that story's tasks.
+  - `tools/jira_mock/` is retired. Don't use it.
 
 ---
 
