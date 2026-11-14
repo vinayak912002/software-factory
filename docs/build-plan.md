@@ -297,11 +297,11 @@ This plan covers all six epics for building the software factory. Each task is s
 - **Depends on:** E1-S1-T1
 - **Brief sections:** 7.6, 7.16, 11
 - **Subtasks:**
-  - [ ] Define `AgentRunner` protocol: `run_session(role, context_bundle_path, task_id, model: ModelSpec, output_schema: type[BaseModel] | None) -> SessionResult`
-  - [ ] Define `SessionResult`: status, files_changed, checks, cost_usd, cost_method, input_tokens, output_tokens, model, structured_output, agent_notes
-  - [ ] Implement `FakeAgentRunner` with a dict of `{(task_id, role, attempt): SessionResult}` scripts, so research, plan, critique, and implement can be scripted separately
-  - [ ] Implement `ScriptMissingError` and `run_session` checking dict first
-  - [ ] Unit tests: returns scripted result, raises on missing, returns failed result
+  - [x] Define `AgentRunner` protocol: `run_session(role, context_bundle_path, task_id, model: ModelSpec, output_schema: type[BaseModel] | None) -> SessionResult`
+  - [x] Define `SessionResult`: status, files_changed, checks, cost_usd, cost_method, input_tokens, output_tokens, model, structured_output, agent_notes
+  - [x] Implement `FakeAgentRunner` with a dict of `{(task_id, role, attempt): SessionResult}` scripts, so research, plan, critique, and implement can be scripted separately
+  - [x] Implement `ScriptMissingError` and `run_session` checking dict first
+  - [x] Unit tests: returns scripted result, raises on missing, returns failed result
 
 #### E1-S2-T2. OpenHandsAgentRunner and proxy session keys
 - **Goal:** `OpenHandsAgentRunner` uses the OpenHands Software Agent SDK to run one role's session on the model tier from config, with every model call going through the LLM proxy on a short-lived, spend-limited session key.

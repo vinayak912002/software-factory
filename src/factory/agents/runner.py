@@ -1,0 +1,85 @@
+"""The agent runner interface (brief §7.6, §7.16, §11).
+
+One interface, two implementations: ``OpenHandsAgentRunner`` (real model sessions,
+E1-S2-T2) and :class:`~factory.agents.fake_runner.FakeAgentRunner` (scripted results, so
+graph logic is tested with no model calls). Graph code depends only on
+:class:`AgentRunner`, :class:`ModelSpec`, and :class:`SessionResult`.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any, Protocol
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from factory.config import FactoryConfig, Prices
+from factory.db.models import CostMethod, Role, SessionStatus
+
+
+class ModelSpec(BaseModel):
+    """The model one session runs on: a tier from ``factory.yaml`` plus its name (§7.16)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    tier: str = Field(min_length=1)
+    model: str = Field(min_length=1)
+    effort: str = Field(min_length=1)
+    max_turns: int = Field(gt=0)
+    price_per_mtok: Prices
+
+    @classmethod
+    def for_role(cls, config: FactoryConfig, role: Role, replan: bool = False) -> ModelSpec:
+        """The spec for ``role``. ``replan=True`` moves the implementer to the re-plan tier."""
+        tier_obj = config.model_for(role, replan=replan)  # raises ConfigError on unknown role
+        if replan and role == Role.IMPLEMENTER:
+            tier = config.models.implementer_replan_tier
+        else:
+            tier = config.models.roles[role]
+        return cls(tier=tier, **tier_obj.model_dump())
+
+
+class SessionResult(BaseModel):
+    """What one agent session returns to the orchestrator.
+
+    Every field is a plain JSON value, so a result can go into the run state and the
+    handoff record unchanged. ``structured_output`` is the role's output (research note,
+    plan, verdict) already validated against the requested schema and dumped to JSON;
+    ``agent_notes`` is the agent's ``agentNotes`` block (§7.8), validated by the records
+    layer (E1-S7-T1).
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    status: SessionStatus
+    files_changed: list[str] = Field(default_factory=list)
+    #: Check name to result, e.g. ``{"lint": "pass"}`` (§7.8 ``verified.checks``).
+    checks: dict[str, str] = Field(default_factory=dict)
+    cost_usd: float = Field(default=0.0, ge=0)
+    cost_method: CostMethod = CostMethod.SDK
+    input_tokens: int = Field(default=0, ge=0)
+    output_tokens: int = Field(default=0, ge=0)
+    #: The model ID the session actually ran on.
+    model: str = Field(min_length=1)
+    structured_output: dict[str, Any] | None = None
+    agent_notes: dict[str, Any] = Field(default_factory=dict)
+
+
+class AgentRunner(Protocol):
+    """Runs one role's session on one task and returns its result."""
+
+    def run_session(
+        self,
+        role: Role,
+        context_bundle_path: Path,
+        task_id: str,
+        model: ModelSpec,
+        output_schema: type[BaseModel] | None,
+    ) -> SessionResult:
+        """Run one session.
+
+        ``output_schema``, when given, is the Pydantic model the session's structured
+        output must validate against; the result's ``structured_output`` then holds the
+        validated output as JSON (``None`` if the session failed).
+        """
+        ...

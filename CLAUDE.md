@@ -39,6 +39,7 @@ _(Filled in as E0 builds them)_
 - `src/factory/jira/` — v3 response models (`api_models`), `ReplayTransport` (`transport`), `load_plan` (`plan_loader`); test recordings in `tests/fixtures/jira/` (`valid-recording` for the loader; `ready-recording` and `broken-recording` match `tests/fixtures/ready-pack`)
 - `src/factory/checks/` — `readiness` (pack checks) and `plan_checks` (§7.4 rules on a loaded Jira plan; codebase roots from the manifest's "codebase root" sections)
 - `src/factory/graph/` — `state` (`RunState` TypedDict of plain JSON values, `validate_run_state`, `new_run_state`), `nodes` (one stub per stage, `NODES`), `builder` (`build_graph`, `compile_graph`, `next_stage` routing), `checkpointer` (`open_checkpointer`, `run_graph` start-or-resume, `run_async`); decisions 0023, 0024
+- `src/factory/agents/` — `runner` (`AgentRunner` protocol, `ModelSpec.for_role`, `SessionResult` of plain JSON values), `fake_runner` (`FakeAgentRunner` scripted by `(task_id, role, attempt)`, `FakeSession` for file edits, `ScriptMissingError`); decision 0025
 - `tools/jira_mock/` — retired interim Jira recording checker (reference only)
 - `scripts/session_start.py` — session-start hook
 
