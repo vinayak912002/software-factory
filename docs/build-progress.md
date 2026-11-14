@@ -13,6 +13,37 @@ Next task: E1-S4-T1
 
 ---
 
+## 2026-11-14 · E1-S3-T2 follow-up · raise_question writes question files (owner chose option b) · Plan change
+
+- Commit: 88f22e8
+- Reason: the open question in the E1-S3-T2 entry below. The builder container has no route to PostgreSQL (§8). The owner chose option (b), files in the run directory imported by the factory, "as those questions will give research agent in the RPI cycle direction".
+- Files changed:
+  - New: docs/decisions/0029-raise-question-via-question-files.md.
+  - Changed: src/factory/escalation/questions.py, src/factory/spec/mcp_server.py, tests/unit/test_mcp_server.py, CLAUDE.md, docs/decisions/0028 (status line: item 6 superseded), docs/build-plan.md.
+- API (replaces the `--run-id` / `context=` / `env=` wiring from the entry below):
+  - Container side: `python -m factory.spec.mcp_server --pack /pack --questions-dir /questions`, which `spec_mcp_config(pack, python=, questions_dir=)` produces. `raise_question` writes `<escalation-id>.json` (keys `escalation_id`, `code`, `ids`, `question`, `options`; temporary name, then rename) and returns the same stop signal, whose `escalation_id` is the file's ID.
+  - Factory side: `import_questions(questions_dir(config.rpi_dir(run, story, task)), session_factory, QuestionContext(...), is_known_id) -> ImportResult(imported, already_imported, invalid)`. It re-checks each file (name equals the inner UUID, exact keys, `validate_question`, IDs known) and takes run, story, and task from the factory, never from the file. The row ID is the file ID, so importing twice adds nothing. Invalid files are reported and left in place.
+- Plan changes (docs/build-plan.md):
+  - E1-S5-T1: a fourth builder mount, `/questions` read-write (the task's questions dir; amends §7.13's three mounts), and the spec server launched with `questions_dir="/questions"` and no `DATABASE_URL` in the container.
+  - E2-S1-T2: run `import_questions` after every session. An imported row stops the task with its code; an invalid question file means STUCK-SAFETY.
+  - E1-S4-T1: research and plan bundles include the task's earlier questions, plus answers once recorded. A new subtask and a unit-test item.
+- Checks:
+  - `uv run pytest tests/unit/test_mcp_server.py` → `50 passed in 14.96s`. New tests cover:
+    - the exact file contents, and a stop-signal ID equal to the file name;
+    - import fields and context, the row ID equal to the file ID, and a second import adding nothing;
+    - eight tampered-file cases imported as nothing (bad name, bad JSON, non-object, extra key, ID mismatch, factory-only code, string ids, unknown ID);
+    - `.tmp` files ignored, and a missing directory importing nothing;
+    - stdio server, then import, end to end.
+  - Mutation check: with the ID-match check, the already-imported check, and the known-ID check removed, `3 failed, 47 passed`. Restored → `50 passed`.
+  - Real PostgreSQL (scratch, real pack, stdio): the config had no `env`. `raise_question` wrote `255bdc29-....json`. Import 1 imported that ID with no invalid files, and import 2 imported nothing (`already 1`). The row read back as `escalation STUCK-MISSING-INFO open ['BR-01'] ['a', 'b']` with the right task. The demo rows were deleted (`0 escalations, 0 runs`).
+  - `uv run pytest` → `473 passed, 5 skipped`. `uv run mypy src/` → `Success: no issues found in 35 source files`. The test file passes `mypy --strict`. `ruff check` → `All checks passed!`. `ruff format --check` → `68 files already formatted`.
+- Decisions: 0029.
+- Issues found: none.
+- Open questions: none.
+- Notes for the next task (E1-S4-T1): read the task's question files with `read_question_file(path)` for every `*.json` in `questions_dir(config.rpi_dir(...))`, and skip files that fail. Answers are not recorded yet (E2); leave room for an answer field in the bundle.
+
+---
+
 ## 2026-11-14 · E1-S3-T2 · MCP server: get_section, search_spec, raise_question · Done
 
 - Commit: 3411f1a
