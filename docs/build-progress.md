@@ -3,13 +3,75 @@
 | Epic | Status | Tasks done |
 |---|---|---|
 | E0 | Done | 13 of 13 |
-| E1 | In progress | 8 of 15 |
+| E1 | In progress | 9 of 15 |
 | E2 | Not started | 0 of 11 |
 | E3 | Not started | 0 of 13 |
 | E4 | Not started | 0 of 10 |
 | E5 | Not started | 0 of 5 |
 
-Next task: E1-S5-T2
+Next task: E1-S6-T1
+
+---
+
+## 2026-11-14 · E1-S5-T2 · Guards inside builder container · Done
+
+- Commit: 1560c12
+- Owner decisions (asked this session, both recommended options chosen), recorded in decision 0032:
+  - Blocked actions reach `events` from the SDK's own `HookExecutionEvent`s, not from files the agent could delete.
+  - The network guard allows the LLM proxy host plus a new `guards.package_registries` list in factory.yaml. It defaults to pypi.org, files.pythonhosted.org, registry.npmjs.org, crates.io, index.crates.io, and static.crates.io.
+- Files changed:
+  - New: hooks/guard_{edit,package,network,secrets,tests_run}.py, src/factory/agents/guard_checks.py, src/factory/agents/guards.py, src/factory/observability/events.py, tests/unit/test_hooks.py, docs/decisions/0032-builder-guards.md.
+  - Changed:
+    - src/factory/agents/openhands_runner.py (`ExecutionOutcome.guard_blocks`, `guard_blocked` events).
+    - src/factory/agents/builder_image.py (`GUARD_POLICY`; the spec server is imported lazily).
+    - src/factory/config.py (`GuardsConfig`), factory.yaml.example and the local factory.yaml (`guards` section).
+    - tests/unit/test_config.py, tests/integration/test_builder_container.py, hooks/README.md, CLAUDE.md, docs/build-plan.md.
+  - `guard_checks.py` and `events.py` are not in the plan's Files list. The plan entry now names them.
+- SDK mechanism (confirmed in the installed 1.62.0 source, table in 0032):
+  - `PreToolUse` hooks get the event JSON on stdin and run with `shell=True`. Only exit code 2 (or a deny JSON) blocks.
+  - The first block stops the rest. The blocked call is popped in `_ActionBatch.prepare` and never runs.
+  - Each hook run is recorded as a `HookExecutionEvent` in `state.events`.
+  - A hook timeout or a missing command does **not** block, so each hook command ends in `|| exit 2`.
+- API:
+  - `guard_hook_config()` returns a `HookConfig` with one `/regex/` matcher per guard: the terminal goes through all five; the file editors and `apply_patch` through secrets and edit; glob and grep through secrets.
+  - `policy_for_role(config, role, plan_files=)` builds the policy, and `write_policy` writes it to `/bundle/guard-policy.json` (`builder_image.GUARD_POLICY`). It is read-only to the agent, and a missing policy blocks everything.
+  - `run_hook` is the scripts' body. `guard_blocks_from_events` produces `ExecutionOutcome.guard_blocks`, and the runner turns each block into a `guard_blocked` event.
+  - `database_event_sink(session_factory, EventContext)` is an `on_event` sink that writes the event rows.
+- Checks:
+  - `uv run pytest tests/unit/test_hooks.py` → `160 passed`. The tests cover:
+    - each guard blocking its targets and passing allowed actions;
+    - `../` escapes; symlink escapes to outside, into locked tests, and from scratch back into the workspace; `/pack/../holdout`; and a symlink to a holdout folder;
+    - the five scripts run as subprocesses: exit 2 with `[guard_<name>]` deny JSON, exit 0 with no output, and exit 2 on a missing policy, a bad event, or an unknown guard;
+    - the SDK's real `HookManager` and `HookEventProcessor` with `guard_hook_config()`;
+    - `guard_blocked` rows in SQLite with run, story, and task.
+  - `FACTORY_TEST_BUILDER_IMAGE=factory-builder uv run pytest tests/integration/test_builder_container.py` → `7 passed` (after `docker build`). The new test runs the SDK `HookManager` inside the image, using the default commands under `/bin/sh` and real Linux symlinks. Example reasons:
+    - `edit blocked: /workspace/src/domain/new.py resolves to /etc, outside the workspace`;
+    - `tests/test_x.py is a locked test path`;
+    - pip, curl to example.com, `cat .env`, and `uv run pytest` blocked; the plan file, `curl http://llm-proxy:4000/...`, and `ls` allowed.
+  - Guard cost in the image: about 0.2 s per guard process, so 0.39 to 0.99 s per tool call.
+  - Mutation checks: `realpath` replaced by `normpath` → `4 failed`. Blocks exiting 1 instead of 2 → `8 failed`. Both were restored (`160 passed`).
+  - `uv run pytest` → `690 passed, 12 skipped`.
+  - `uv run mypy src/` → `Success: no issues found in 40 source files`. Both test files pass `mypy --strict`.
+  - `ruff check src/ tests/ hooks/` → `All checks passed!`, and `ruff format --check` is clean.
+  - `uv run --env-file .env factory check` → `READY`.
+- Decisions: 0032. Items 1 and 2 are the owner's. Items 3 to 10 were made inside the task; flag any that are wrong. Notable ones:
+  - `cd` outside a subshell is blocked, because the terminal keeps its directory between calls.
+  - Named installs are blocked even if the package is already in the lockfile.
+  - Read-only roles get no workspace edits.
+  - `DEFAULT_TEST_PATHS` does not include `pyproject.toml` or `package.json`.
+  - Shell comments are not skipped: shlex hides text after a mid-word `#`, which bash does not.
+- Issues found:
+  - shlex's comment handling would have hidden `; pip install x` after `a/#x`, so comments are turned off.
+  - `**` matched a "holdout" glob rule, so that rule was dropped. Holdout is never under `/workspace` or `/pack`, and the literal `holdout` path part is still blocked.
+  - The `_deny` JSON let the block's `reason` overwrite the `[guard_x]` prefix. The tests caught it, and it was fixed.
+- Open questions: none.
+- Notes for the next task (E1-S6-T1):
+  - Before each builder session, write the session's policy with `write_policy(policy_for_role(config, role, plan_files=...), <bundle dir>/guard-policy.json)`. Mount that directory read-only at `/bundle`, and pass `hook_config=guard_hook_config()` to `OpenHandsAgentRunner`.
+  - Bind the runner's `on_event` to `database_event_sink(session_factory, EventContext(run, story, task))`, so `guard_blocked`, `cost_mismatch`, and other events become rows.
+  - `ExecutionOutcome.guard_blocks` must survive the container-to-host result transport (stdout JSON or a file, still to be decided).
+  - Keep the proxy session key out of the terminal tool's environment if possible. `sanitized_env()` strips only the SDK's own variables.
+  - Read-only rootfs plus `--tmpfs` for `/tmp`: `/tmp` is the guards' default scratch dir.
+  - Each terminal call costs about 1 s of guard time. If that becomes a problem, run the five checks in one process per call.
 
 ---
 
