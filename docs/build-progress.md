@@ -3,13 +3,75 @@
 | Epic | Status | Tasks done |
 |---|---|---|
 | E0 | Done | 13 of 13 |
-| E1 | In progress | 9 of 15 |
+| E1 | In progress | 10 of 15 |
 | E2 | Not started | 0 of 11 |
 | E3 | Not started | 0 of 13 |
 | E4 | Not started | 0 of 10 |
 | E5 | Not started | 0 of 5 |
 
-Next task: E1-S6-T1
+Next task: E1-S6-T2
+
+---
+
+## 2026-11-14 · E1-S6-T1 · Workspace setup and test runner node · Done
+
+- Commit: a5963b5
+- Owner decisions (asked this session), recorded in decision 0033:
+  - Test and check commands come from a new `factory.yaml` `test_runner` section (recommended option).
+    - `test_command` contains `{name}` or `{tag}` and runs once per test ID.
+    - `checks` holds lint, typecheck, and build.
+    - `tests_ran_regex` (optional) makes a filter that matches no test fail.
+    - `timeout_seconds` defaults to 900, and `network` to `none`.
+  - `app_repo` may be `owner/repo` (GitHub HTTPS), a git URL, or an absolute local path (recommended option). An empty source gets one local empty commit on `app_default_branch`, and nothing is pushed.
+  - The MVP runs only in `host` mode. `container` mode waits until after the MVP, when the factory moves to Docker. The owner asked what container mode means before choosing. `run_task_tests` refuses `container`.
+- Files changed:
+  - New: src/factory/graph/worktree.py, src/factory/rpi/test_runner.py, tests/unit/test_worktree.py, tests/unit/test_test_runner.py, docs/decisions/0033-workspace-and-test-runner.md.
+  - Changed:
+    - src/factory/config.py (`TestRunnerConfig`, `app_dir`, `pack_snapshot_dir`, `logs_dir`).
+    - src/factory/agents/builder_image.py (`UID`, `GID`, `HOME`, `TMP`).
+    - factory.yaml.example and the brief's §6 template (`test_runner` block with placeholders). The local factory.yaml has the tldr pack's cargo commands.
+    - tests/integration/test_builder_container.py (2 new image tests), tests/unit/test_builder_image.py, CLAUDE.md, docs/build-plan.md (Files list extended, subtasks ticked).
+- API:
+  - `ensure_app_clone(config)`, `snapshot_pack(pack_path, config)`, `pack_sha(pack_path)`, and `create_worktree(run_id, story_id, config, summary=)`. They raise `WorkspaceError`.
+  - `run_task_tests(task, config, run_id=, worktree=, pack_snapshot=, label=, executor=None, fingerprinter=stub_fingerprint)` returns a `TestRunResult` with `tests`, `checks`, `failures`, `passed`, `failure_summary()`, `to_json()`, `log_path`, and `log_relpath`.
+  - Container seam: `ContainerExecutor` (`DockerExecutor`, `docker_run_args`). `filter_name(TestId)` gives the `{name}` value.
+- Checks:
+  - Done when: `uv run pytest tests/unit/test_worktree.py tests/unit/test_test_runner.py` → `77 passed in 12.10s`. They use real git on local bare repositories, and mocked container calls. Covered:
+    - mounts: the worktree read-write at `/workspace` and the pack read-only at `/pack`, with no `/bundle`, no env, and no socket;
+    - only the task's test IDs run, deduplicated, after lint, typecheck, and build;
+    - the log path is `runs/run-1/logs/PROJ-2/PROJ-3.baseline.log`;
+    - pass or fail per test and check, a timeout, and "no test ran" through `tests_ran_regex`;
+    - repeat-safe clone, snapshot, worktree, and log, including leftover `.partial` folders, a deleted worktree folder, and a removed worktree whose branch is kept.
+  - `FACTORY_TEST_BUILDER_IMAGE=factory-builder uv run pytest tests/integration/test_builder_container.py` → `9 passed` (7 old, 2 new). The new tests run the real `DockerExecutor` with a Windows host path that contains a space:
+    - `/pack` is readable and read-only, the root filesystem is read-only, the user is `builder`, and no secrets are in the environment;
+    - `/workspace`, `HOME`, and `/tmp` are writable, and `@AC-001:unit` passes while `@AC-002` fails;
+    - a 5 s timeout leaves no `factory-test-*` container behind.
+  - Mutation checks (originals restored, `77 passed` afterwards): ignoring `tests_ran_regex` → `1 failed`. Not skipping an existing snapshot → `1 failed`.
+  - Real pack (scratch workspace): `snapshot_pack` copied 11 `build-input/` files. No holdout or factory-tests files were copied, no file is writable, the snapshot's SHA equals the pack's (`1f457cf7…`), and a second call returns the same folder.
+  - `uv run pytest` → `768 passed, 14 skipped`.
+  - `uv run mypy src/` → `Success: no issues found in 42 source files`. The four test files pass `mypy --strict`.
+  - `ruff check src/ tests/ hooks/` → `All checks passed!`, and `ruff format --check` → `87 files already formatted`.
+  - `uv run --env-file .env factory check` → `READY`.
+- Decisions: 0033. Items 1 to 3 are the owner's. Items 4 to 10 were made inside the task; flag any that are wrong. Notable ones:
+  - Test names must contain `ac_<n>__<slice>__` (for example `ac_007__unit__`). The double underscores stop `ac_7` matching `ac_70`.
+  - Each command runs in its own container, and all of them run even after a failure.
+  - There is no `/bundle` mount in test containers.
+  - The tmpfs mounts are `exec,nosuid`, and HOME is owned by uid and gid 10001.
+  - A symbolic link in `build-input/` is refused.
+- Issues found:
+  - The image test showed that a plain `--tmpfs /home/builder` is root-owned (`touch: cannot touch '/home/builder/h': Permission denied`). It is now mounted with `uid=10001,gid=10001,mode=0700`. Docker's tmpfs is also `noexec` by default (confirmed: `/tmp/x: Permission denied`).
+  - The template's new `test_runner` section broke a test that assumed no section. That test now removes it.
+  - **The builder image has no Rust toolchain** (`command -v cargo rustc` finds nothing), so the tldr pack's cargo commands cannot run yet. This needs an owner decision before a Rust pack runs end to end. See decision 0033, Consequences.
+  - The local `factory.yaml` `app_repo` is still the placeholder `<your-github-org>/tldr-rust-client`. `ensure_app_clone` refuses it: `app_repo ... is not owner/repo, a git URL, or an absolute local path`.
+- Open questions:
+  - How should a pack's toolchain (for example Rust) get into the builder image? Options: a per-pack image or base, or a toolchain list in `factory.yaml`.
+  - Package downloads for builds with `network: none` are still open (since decision 0031).
+- Notes for the next task (E1-S6-T2):
+  - The workspace order is `ensure_app_clone(config)`, then `snapshot_pack(config.pack_path, config)`, then `create_worktree(run, story.key, config, summary=story.summary)`. Keep only paths in `RunState` (§7.1).
+  - Baseline: `run_task_tests(..., label="baseline")`, with failures expected. After each implement: `label=f"attempt-{n}"`. Each label rewrites its own log, so a rerun node is safe.
+  - Pass `result.log_relpath` to `BundleSpec.from_task(test_log_path=...)`, which is relative to `workspace_root`. Use `result.to_json()` for `verified.tests` and `verified.checks` (§7.8).
+  - `Failure.fingerprint` comes from `stub_fingerprint`. E2-S1-T1 passes the real normalizer through `fingerprinter=`.
+  - For graph tests, give `run_task_tests` a fake `executor=`, as in `FakeExecutor` in tests/unit/test_test_runner.py.
 
 ---
 
