@@ -54,7 +54,7 @@ def test_upgrade_creates_all_tables_and_downgrade_drops_them(engine: Engine) -> 
     command.upgrade(cfg, "head")
     try:
         assert _factory_tables(engine) == set(metadata.tables)
-        assert _version(engine) == "0004"
+        assert _version(engine) == "0005"
         with engine.connect() as conn:
             rows = conn.execute(
                 text(
@@ -87,6 +87,17 @@ def test_upgrade_creates_all_tables_and_downgrade_drops_them(engine: Engine) -> 
             {"name": u["name"], "column_names": u["column_names"]}
             for u in inspect(engine).get_unique_constraints("attempts")
         ]
+
+        session = {c["name"]: c for c in inspect(engine).get_columns("costs")}["session"]
+        assert session["nullable"] is False
+        assert {"name": "uq_costs_session", "column_names": ["session"]} in [
+            {"name": u["name"], "column_names": u["column_names"]}
+            for u in inspect(engine).get_unique_constraints("costs")
+        ]
+
+        command.downgrade(cfg, "-1")
+        assert _version(engine) == "0004"
+        assert "session" not in {c["name"] for c in inspect(engine).get_columns("costs")}
 
         command.downgrade(cfg, "-1")
         assert _version(engine) == "0003"
@@ -263,6 +274,40 @@ def test_upgrade_keys_existing_attempts_by_their_own_id(engine: Engine) -> None:
             conn.execute(text("DELETE FROM attempts"))
             conn.execute(text("DELETE FROM tasks"))
             conn.execute(text("DELETE FROM stories"))
+            conn.execute(text("DELETE FROM runs"))
+        command.downgrade(cfg, "base")
+    assert _factory_tables(engine) == set()
+
+
+def test_upgrade_keys_existing_costs_by_their_own_id(engine: Engine) -> None:
+    """0005 backfills ``costs.session`` with the row's ID, then makes it unique (0045)."""
+    cfg = Config(str(ALEMBIC_INI))
+    command.upgrade(cfg, "0004")
+    costs = ("56000000-0000-4000-8000-000000000001", "56000000-0000-4000-8000-000000000002")
+    insert = (
+        "INSERT INTO costs (id, run_id, role, tier, model, input_tokens, output_tokens,"
+        " cost_usd, cost_method{col}) VALUES (:id, :run, 'researcher', 'moderate', 'm', 0, 0,"
+        " 0.5, 'sdk'{val})"
+    )
+    try:
+        with engine.begin() as conn:
+            conn.execute(
+                text("INSERT INTO runs (id, status) VALUES (:id, 'running')"), {"id": RUN_ID}
+            )
+            for cost in costs:  # two rows for one session, as 0004 allowed
+                conn.execute(text(insert.format(col="", val="")), {"id": cost, "run": RUN_ID})
+        command.upgrade(cfg, "head")
+        with engine.connect() as conn:
+            rows = conn.execute(text("SELECT CAST(id AS TEXT), session FROM costs")).all()
+        assert sorted((str(i), str(s)) for i, s in rows) == [(c, c) for c in costs]
+        with pytest.raises(IntegrityError), engine.begin() as conn:
+            conn.execute(
+                text(insert.format(col=", session", val=", :session")),
+                {"id": str(uuid.uuid4()), "run": RUN_ID, "session": costs[0]},
+            )
+    finally:
+        with engine.begin() as conn:
+            conn.execute(text("DELETE FROM costs"))
             conn.execute(text("DELETE FROM runs"))
         command.downgrade(cfg, "base")
     assert _factory_tables(engine) == set()

@@ -50,10 +50,11 @@ from factory.agents.fake_runner import FakeAgentRunner, FakeSession
 from factory.agents.openhands_runner import OpenHandsAgentRunner
 from factory.agents.runner import SessionResult
 from factory.checks import ReadinessError, check_jira_plan, check_pack
+from factory.checks.limits import BudgetTracker, Limits, database_cost_sink, timers_path
 from factory.cli import app
 from factory.config import FactoryConfig, load_config
 from factory.db import metadata
-from factory.db.models import Event, PlanReview, Risk, Role, RunStatus, SessionStatus
+from factory.db.models import Cost, Event, PlanReview, Risk, Role, RunStatus, SessionStatus
 from factory.db.models import Run as RunRow
 from factory.db.models import SessionRecord as SessionRecordRow
 from factory.db.models import Story as StoryRow
@@ -433,6 +434,13 @@ class SmokeFactory:
                 )
             )
         context = EventContext(uuid.UUID(state["run_id"]), story_id, ids[task.key])
+        run_uuid = uuid.UUID(state["run_id"])
+        limits = Limits.for_run(
+            self.config,
+            state["run_id"],
+            budget=BudgetTracker(self.session_factory, run_uuid, self.config.limits),
+            on_event=database_event_sink(self.session_factory, context),
+        )
 
         def approve(key: str, plan_round: int) -> OwnerApproval:
             self.approvals.append((key, plan_round))
@@ -452,6 +460,9 @@ class SmokeFactory:
             on_record=database_record_sink(self.session_factory),
             handoff_lookup=database_handoff_lookup(self.session_factory),
             tracing=self.tracing,
+            stop_checks=limits.stop_checks(),
+            on_cost=database_cost_sink(self.session_factory, run_uuid),
+            on_task_end=limits.task_ended,
         )
         graph = compile_rpi_graph(make_rpi_nodes(ctx), checkpointer=self.checkpointer)
         thread: RunnableConfig = {
@@ -773,6 +784,13 @@ def test_smoke_run_completes_stages_0_to_5(
         assert kinds.count("rpi_tests") == 4
         assert "record_notes_dropped" not in kinds
 
+    # One cost row per session (10), with its role and tier; the limits stopped nothing.
+    with Session(engine) as session:
+        costs = {c.session: (c.role, c.tier) for c in session.scalars(select(Cost))}
+    assert sorted(costs) == sorted(expected_record_names(run_id))
+    assert costs[session_name(run_id, STORY, AUDIT, Role.CRITIC, 1)] == (Role.CRITIC, "strong")
+    assert timers_path(config, run_id).is_file()
+
     # Exactly one handoff record per session (10), in session order (§7.8).
     saved = record_rows(engine)
     assert [r.session for r in saved] == expected_record_names(run_id)
@@ -827,6 +845,7 @@ def test_run_killed_during_build_resumes_without_repeating_sessions(
     assert factory.executor.runs == 4
     with Session(engine) as session:
         assert session.scalar(select(func.count()).select_from(PlanReview)) == 3
+        assert session.scalar(select(func.count()).select_from(Cost)) == 10  # none twice
         assert session.scalar(select(func.count()).select_from(TaskRow)) == 2
     assert [r.session for r in record_rows(engine)] == expected_record_names(run_id)
 
@@ -847,6 +866,7 @@ def test_rerun_of_a_finished_run_changes_nothing(
         assert session.scalar(select(func.count()).select_from(StoryRow)) == 1
         assert session.scalar(select(func.count()).select_from(TaskRow)) == 2
         assert session.scalar(select(func.count()).select_from(PlanReview)) == 3
+        assert session.scalar(select(func.count()).select_from(Cost)) == 10  # none twice
     assert [r.session for r in record_rows(engine)] == expected_record_names(run_id)
 
 

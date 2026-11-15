@@ -448,12 +448,17 @@ class Decision(Base):
 
 
 class Cost(Base):
-    """Cost and tokens of one agent session (brief §7.11, §7.16, §7.17)."""
+    """Cost and tokens of one agent session (brief §7.11, §7.16, §7.17).
+
+    ``session`` is the session's name, ``<run>/<story>/<task or ->/<role>/<attempt>``, so
+    writing the same session's cost again adds no row (decision 0045).
+    """
 
     __tablename__ = "costs"
-    _repr_fields = ("role", "model", "cost_usd")
+    _repr_fields = ("session", "role", "model", "cost_usd")
 
     id: Mapped[uuid.UUID] = _uuid_pk()
+    session: Mapped[str] = mapped_column(String(512), nullable=False, unique=True)
     run_id: Mapped[uuid.UUID] = _audit_fk("runs.id")
     story_id: Mapped[uuid.UUID | None] = _audit_fk("stories.id", nullable=True)
     task_id: Mapped[uuid.UUID | None] = _audit_fk("tasks.id", nullable=True)

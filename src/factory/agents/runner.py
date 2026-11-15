@@ -75,6 +75,19 @@ class SessionResult(BaseModel):
     #: the session: ``secrets`` with ``STUCK-SAFETY``, the others with ``STUCK-POLICY``
     #: (decision 0044).
     guard_blocks: list[dict[str, Any]] = Field(default_factory=list)
+    #: Why a ``stopped`` session stopped, when a limit ended it: one of
+    #: :data:`STOP_REASONS`. A ``timeout`` escalates the task with ``STUCK-LIMIT``; the
+    #: others end the session ``stopped`` and it is tried again (decision 0045).
+    stop_reason: str | None = None
+
+
+#: The session hit its tier's ``max_turns`` (the SDK's ``MaxIterationsReached``).
+STOP_MAX_TURNS = "max_turns"
+#: The session hit its spend limit (the SDK's ``MaxBudgetReached``).
+STOP_MAX_BUDGET = "max_budget"
+#: The session ran past ``llm_proxy.session_key_ttl_minutes`` and its key was revoked.
+STOP_TIMEOUT = "timeout"
+STOP_REASONS: frozenset[str] = frozenset({STOP_MAX_TURNS, STOP_MAX_BUDGET, STOP_TIMEOUT})
 
 
 class AgentRunner(Protocol):

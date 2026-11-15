@@ -550,17 +550,17 @@ This plan covers all six epics for building the software factory. Each task is s
 
 #### E2-S2-T1. Story timer and budget tracker
 - **Goal:** Per-story elapsed time and total run cost are tracked; limits from `factory.yaml` are enforced.
-- **Files:** `src/factory/checks/limits.py`, `tests/unit/test_limits.py`
+- **Files:** `src/factory/checks/limits.py`, `tests/unit/test_limits.py`; also (decision 0045) `src/factory/db/models.py`, `src/factory/db/migrations/versions/0005_cost_session.py`, `src/factory/agents/runner.py`, `src/factory/agents/openhands_runner.py`, `src/factory/rpi/nodes.py`, `tests/unit/test_db_models.py`, `tests/integration/test_migrations.py`, `tests/integration/test_e2e_smoke.py`, `docs/decisions/0045-limits-timers-and-budget.md`
 - **Done when:** `uv run pytest tests/unit/test_limits.py` passes; a story exceeding `story_minutes` triggers `STUCK-LIMIT`; total cost exceeding `budget_usd * budget_stop_ratio` stops new work; a task reaching `task_budget_usd` triggers `STUCK-LIMIT` for that task only; a session reaching its tier's `max_turns` ends as `stopped`; a task running past `task_target_minutes` is not stopped and gets exactly one warning event (decision 0012); run time past `run_hours` stops new work with `STUCK-LIMIT`, and time spent waiting for the owner counts toward neither `run_hours` nor `story_minutes` (decision 0013).
 - **Depends on:** E2-S1-T2, E0-S2-T1
 - **Brief sections:** 6, 7.10, 7.16
 - **Subtasks:**
-  - [ ] `task_budget_usd` ($2.00) and `max_turns` (20/40/60) are set by decision 0013. Before this task ends, compare them with the smoke runs' measured per-task cost and turns, and tell the owner if they should change
-  - [ ] Implement `RunClock`: counts run working time against `run_hours`, pausing while the run waits for the owner (escalation, plan approval, go/no-go); `StoryTimer` pauses the same way (decision 0013)
-  - [ ] Implement `StoryTimer`: records start time per story, checks elapsed vs `story_minutes`; also records each task's elapsed time and writes one warning event when it passes `task_target_minutes`, never a stop (decision 0012)
-  - [ ] Implement `BudgetTracker`: sums cost from `costs` table, blocks new stories at 90% threshold; tracks cost per task against `task_budget_usd`; records role, tier, and model with each cost row
-  - [ ] Wire both into the `run_task` node as pre-checks
-  - [ ] Unit tests: timer fires at exactly the limit, budget fires at 90%, waiting time is not counted, no false positives
+  - [ ] `task_budget_usd` ($2.00) and `max_turns` (20/40/60) are set by decision 0013. Before this task ends, compare them with the smoke runs' measured per-task cost and turns, and tell the owner if they should change — **not possible yet:** no smoke run has used real agents, so nothing was measured (decision 0045); cost rows are now written for the check
+  - [x] Implement `RunClock`: counts run working time against `run_hours`, pausing while the run waits for the owner (escalation, plan approval, go/no-go); `StoryTimer` pauses the same way (decision 0013)
+  - [x] Implement `StoryTimer`: records start time per story, checks elapsed vs `story_minutes`; also records each task's elapsed time and writes one warning event when it passes `task_target_minutes`, never a stop (decision 0012)
+  - [x] Implement `BudgetTracker`: sums cost from `costs` table, blocks new stories at 90% threshold; tracks cost per task against `task_budget_usd`; records role, tier, and model with each cost row
+  - [x] Wire both into the `run_task` node as pre-checks
+  - [x] Unit tests: timer fires at exactly the limit, budget fires at 90%, waiting time is not counted, no false positives
 
 #### E2-S2-T2. Stall watchdog
 - **Goal:** A watchdog thread detects no events for `stall_minutes` and triggers `STUCK-LIMIT` after one restart attempt.

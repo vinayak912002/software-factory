@@ -203,6 +203,7 @@ def test_session_record_and_cost(session: Session) -> None:
     session.flush()
     session.add(
         Cost(
+            session="run/PROJ-2/PROJ-3/implementer/1",
             run_id=rec.run_id,
             task_id=task.id,
             session_record_id=rec.id,
@@ -247,6 +248,7 @@ def _audit_row(table: str, task: Task, level: str) -> object:
     if table == "costs":
         return Cost(
             **ids,
+            session=f"cost-{uuid.uuid4()}",
             role=Role.RESEARCHER,
             tier="cheap",
             model="m",

@@ -24,7 +24,13 @@ Rules the nodes apply (decision 0034):
   an error that carries ``STUCK-PERMISSION`` or ``STUCK-LIMIT`` (proxy down, budget
   gone) stops the task the same way. After every session it imports the task's question
   files (:attr:`RpiContext.question_importer`) and checks them and the session's guard
-  blocks. A ``STUCK-SAFETY`` signal wins over the others.
+  blocks. A ``STUCK-SAFETY`` signal wins over the others. A session that timed out
+  stops the task with ``STUCK-LIMIT`` (decision 0045).
+- **Limits (decision 0045).** ``factory.checks.limits.Limits`` gives the run budget, run
+  clock, story timer, and task budget as ``stop_checks``, and pauses its clocks from
+  :attr:`RpiContext.on_task_end` while the task waits for the owner. With
+  :attr:`RpiContext.on_cost` set, every session's cost is written once, also when a
+  rerun reuses the saved session.
 - **Critique gate.** ``pass`` continues (to the owner's approval if high risk);
   ``revise`` and a structurally invalid plan return to ``plan`` with the findings, and
   the ``attempts_per_check``-th revise of a planning cycle escalates with
@@ -65,6 +71,7 @@ from pydantic import BaseModel, TypeAdapter
 
 from factory.agents.runner import AgentRunner, ModelSpec, SessionResult
 from factory.checks.fingerprints import CHECK_NAME_MAX, error_fingerprint
+from factory.checks.limits import CostEntry, CostSink, session_limit
 from factory.checks.plan_checks import DriftFinding, glob_match
 from factory.config import FactoryConfig
 from factory.db.models import Role, SessionStatus, StopCode
@@ -289,6 +296,11 @@ class RpiContext:
     bound to the database). ``on_escalation`` receives each escalation the ``escalate``
     node records. ``on_attempt`` mirrors each failed check of a test run into
     ``attempts``; when set, its counts drive the retry ladder.
+
+    Limits (decision 0045): ``on_cost`` receives each session's cost (one ``costs`` row
+    per session name, so it may be called again on a rerun). ``on_task_end`` receives
+    the task's state whenever the chain ends (``done``, ``escalated``,
+    ``awaiting_approval``, ``stopped``); ``Limits.task_ended`` pauses the clocks there.
     """
 
     config: FactoryConfig
@@ -313,6 +325,8 @@ class RpiContext:
     question_importer: Callable[[Path], ImportResult] | None = None
     on_escalation: EscalationSink | None = None
     on_attempt: AttemptRecorder | None = None
+    on_cost: CostSink | None = None
+    on_task_end: Callable[[RpiState], None] | None = None
 
 
 #: The role that runs each session step.
@@ -504,7 +518,9 @@ class _Chain:
         n = state["sessions"].get(step, 0) + 1
         record = self.rpi_dir(state) / f"{step}-{n}.json"
         if record.is_file():
-            result = SessionResult.model_validate(_read_json(record)["result"])
+            saved = _read_json(record)
+            result = SessionResult.model_validate(saved["result"])
+            self.cost(state, n, role, str(saved["model"]["tier"]), result)
             return n, result, record
         bundle = make_bundle()
         model = ModelSpec.for_role(
@@ -528,6 +544,7 @@ class _Chain:
                 "worktree": changes,
             },
         )
+        self.cost(state, n, role, model.tier, result)
         self.emit(
             "rpi_session",
             f"{state['task_key']}: {step} session {n} ended {result.status}",
@@ -540,6 +557,15 @@ class _Chain:
             },
         )
         return n, result, record
+
+    def cost(self, state: RpiState, n: int, role: Role, tier: str, result: SessionResult) -> None:
+        """Send session ``n``'s cost to ``on_cost``; the sink writes it once per name."""
+        if self.ctx.on_cost is None:
+            return
+        name = session_name(state["run_id"], state["story_key"], state["task_key"], role, n)
+        self.ctx.on_cost(
+            CostEntry.from_result(name, state["story_key"], state["task_key"], role, tier, result)
+        )
 
     def run_traced(
         self,
@@ -663,6 +689,11 @@ class _Chain:
                 signal = replace(
                     signal, reason=f"{step} session {n} raised a question: {signal.reason}"
                 )
+            return self.stop(state, signal, sessions={**state["sessions"], step: n})
+        timeout = session_limit(result)
+        if timeout is not None:
+            reason = f"{step} session {n}: {timeout.reason}"
+            signal = replace(timeout, reason=reason)
             return self.stop(state, signal, sessions={**state["sessions"], step: n})
         if result.status != SessionStatus.DONE:
             return self.retry(state, step, n, f"session ended {result.status}")
@@ -985,6 +1016,8 @@ def make_rpi_nodes(ctx: RpiContext) -> dict[RpiStep, RpiNode]:
                         "escalation_id": update.get("escalation_id"),
                     },
                 )
+                if ctx.on_task_end is not None:
+                    ctx.on_task_end(validate_rpi_state(after))
             return update
 
         node.__name__ = step

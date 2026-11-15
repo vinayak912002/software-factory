@@ -49,7 +49,13 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError, c
 
 from factory.agents.guards import GUARD_EVENT_KIND, guard_blocks_from_events
 from factory.agents.proxy_keys import ProxyAdminClient, ProxyError, SessionKey
-from factory.agents.runner import ModelSpec, SessionResult
+from factory.agents.runner import (
+    STOP_MAX_BUDGET,
+    STOP_MAX_TURNS,
+    STOP_TIMEOUT,
+    ModelSpec,
+    SessionResult,
+)
 from factory.config import FactoryConfig, Prices
 from factory.db.models import CostMethod, Role, SessionStatus, StopCode
 from factory.observability.tracing import Scrubber
@@ -67,6 +73,11 @@ PROMPTS_DIR = Path(__file__).parent / "prompts"
 PROXY_MODEL_PREFIX = "litellm_proxy/"
 #: ``ConversationErrorEvent.code`` values the SDK emits when a run hits a limit.
 LIMIT_ERROR_CODES = frozenset({"MaxIterationsReached", "MaxBudgetReached"})
+#: Each limit error code to ``SessionResult.stop_reason`` (decision 0045).
+LIMIT_STOP_REASONS: dict[str, str] = {
+    "MaxIterationsReached": STOP_MAX_TURNS,
+    "MaxBudgetReached": STOP_MAX_BUDGET,
+}
 #: The name the SDK gives ``FinishTool`` (class name in snake case, minus ``_tool``).
 FINISH_TOOL_NAME = "finish"
 
@@ -252,6 +263,13 @@ def map_status(
     if execution_status in {"error", "stuck"}:
         return SessionStatus.FAILED
     return SessionStatus.STOPPED
+
+
+def stop_reason(outcome: ExecutionOutcome) -> str | None:
+    """``max_turns`` or ``max_budget`` when a limit stopped the session, else ``None``."""
+    if outcome.status != SessionStatus.STOPPED or outcome.error_code is None:
+        return None
+    return LIMIT_STOP_REASONS.get(outcome.error_code)
 
 
 def split_finish(
@@ -655,6 +673,7 @@ class OpenHandsAgentRunner:
                 cost_method=CostMethod.COMPUTED,
                 proxy_cost_usd=proxy_cost,
                 model=model.model,
+                stop_reason=STOP_TIMEOUT,
             )
 
         for block in outcome.guard_blocks:
@@ -689,4 +708,5 @@ class OpenHandsAgentRunner:
             agent_notes=outcome.agent_notes,
             tool_calls=outcome.tool_calls,
             guard_blocks=outcome.guard_blocks,
+            stop_reason=stop_reason(outcome),
         )
