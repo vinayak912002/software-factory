@@ -573,6 +573,21 @@ This plan covers all six epics for building the software factory. Each task is s
   - [ ] Single restart: resume graph from checkpoint once; second stall fires `STUCK-LIMIT`
   - [ ] Unit tests with mocked time: stall triggers after threshold, restart resets timer, second stall escalates
 
+
+#### E2-S2-T3. Context limit: end the session and start a fresh one
+- **Goal:** An agent session whose prompt reaches `limits.context_fraction` of its model's context window is ended as `stopped` and a fresh session runs the same step; past `limits.context_restarts` restarts the task escalates with `STUCK-LIMIT` (added by decision 0039).
+- **Files:** `src/factory/config.py`, `factory.yaml.example`, `tests/fixtures/smoke-pack/smoke-factory.yaml`, `src/factory/agents/runner.py`, `src/factory/agents/openhands_runner.py`, `src/factory/agents/fake_runner.py`, `src/factory/rpi/nodes.py`, `src/factory/spec/bundles.py`, `tests/unit/test_context_limit.py`, `docs/decisions/NNNN-openhands-context-usage.md` (next free number)
+- **Done when:** `uv run pytest tests/unit/test_context_limit.py` passes with FakeAgentRunner; a session over the limit ends `stopped` with reason `context_limit` and its handoff record is saved; the fresh session's bundle carries that record and the worktree keeps the ended session's edits; a context restart does not use up the step's `attempts_per_check`; restart number `context_restarts + 1` escalates with `STUCK-LIMIT`; a rerun after a crash does not repeat a finished session.
+- **Depends on:** E2-S2-T1, E1-S7-T3, E1-S2-T2
+- **Brief sections:** 7.5, 7.8, 7.10, 7.16
+- **Subtasks:**
+  - [ ] Add `limits.context_fraction` (0 < x <= 1, default 0.5) and `limits.context_restarts` (>= 0, default 2) to config, `factory.yaml.example`, and the smoke config; tell the owner to add them to the local `factory.yaml`
+  - [ ] Read the pinned `openhands-sdk` source to confirm: how to see the prompt size after each step (per-call token usage), how to stop a running conversation from a callback, where the model's context window size comes from, and whether a condenser is on by default (it must stay off, so context is never silently cut); record each in the decision record. If the SDK does not give the window size, stop and ask the owner where it should come from
+  - [ ] Runner: after each step, end the session when the prompt tokens reach `context_fraction x window`; result `stopped`, reason `context_limit`; write a `context_limit` event with the token counts
+  - [ ] RPI nodes: on a `context_limit` stop, save the handoff record (E1-S7-T3), keep the worktree as is, and run a fresh session of the same step with the same bundle plus a `previous_session` entry holding that record; count context restarts per step separately from tries
+  - [ ] Past `context_restarts` for one step: escalate with `STUCK-LIMIT` and the token counts in the event
+  - [ ] Unit tests: under the limit nothing happens; over it the session stops and restarts with the record in its bundle; edits survive; tries not used up; the cap escalates; repeat-safe on rerun
+
 ---
 
 ### E2-S3. Diagnosis session

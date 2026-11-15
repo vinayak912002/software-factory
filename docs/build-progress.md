@@ -4,12 +4,26 @@
 |---|---|---|
 | E0 | Done | 13 of 13 |
 | E1 | In progress | 13 of 16 |
-| E2 | Not started | 0 of 11 |
+| E2 | Not started | 0 of 12 |
 | E3 | Not started | 0 of 13 |
 | E4 | Not started | 0 of 10 |
 | E5 | Not started | 0 of 5 |
 
 Next task: E1-S7-T2
+
+---
+
+## 2026-11-15 · Context limit ends and restarts agent sessions · Plan change
+
+- Commit: the commit titled "Plan change: context limit restarts agent sessions (decision 0039)"
+- Files changed: docs/build-plan.md, docs/decisions/0039-context-limit-restart.md (new), docs/build-progress.md
+- Decision (owner, 2026-11-15, decision 0039): a factory agent session whose prompt reaches `limits.context_fraction` (default 0.5) of its model's context window is ended as `stopped` and a fresh session runs the same step. It starts with the same bundle plus the ended session's handoff record, and the worktree keeps its edits. Context restarts are capped separately by `limits.context_restarts` (default 2) per step, then escalate with `STUCK-LIMIT`.
+- Plan changes: new task E2-S2-T3 "Context limit: end the session and start a fresh one". E2 now has 12 tasks.
+- Checks: documentation only; no code changed.
+- Open questions:
+  - To check in E2-S2-T3: whether the pinned OpenHands SDK reports per-step prompt tokens and the model's context window. If it does not, ask the owner where the window size comes from.
+  - Carried over: decision 0038 item 5 (which limits count as budget stops); the Rust toolchain in the builder image; the placeholder `app_repo`; package downloads under `network: none`.
+- Notes for the next task (E1-S7-T2): unchanged.
 
 ---
 
