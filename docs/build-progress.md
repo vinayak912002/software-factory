@@ -13,6 +13,28 @@ Next task: E2-S2-T2
 
 ---
 
+## 2026-11-15 · Plan change · `story_minutes` optional, on by default
+
+- Asked by the owner after E2-S2-T1 ("make the story minutes optional but on by default"); recorded in decision 0046.
+- Change:
+  - `limits.story_minutes` may be left out (it is then 120) or set to `null` (no story time limit).
+  - Task times and the `task_over_target` warning are kept either way.
+  - With `null`, a pack policy that sets `story_minutes` fails readiness with `STUCK-CONFLICT`.
+- Commit: the commit titled "Plan change: story_minutes optional, on by default (decision 0046)"
+- Files changed:
+  - src/factory/config.py, src/factory/checks/limits.py, src/factory/checks/readiness.py
+  - factory.yaml.example, tests/fixtures/smoke-pack/smoke-factory.yaml
+  - docs/factory-brief.md (§6 comment, §7.10 row), docs/decisions/0046-story-minutes-optional.md, docs/build-plan.md (note on E2-S2-T1), CLAUDE.md
+  - tests/unit/test_config.py, tests/unit/test_readiness.py, tests/unit/test_limits.py
+- Checks:
+  - `uv run pytest tests/unit/test_config.py tests/unit/test_readiness.py tests/unit/test_limits.py` → `107 passed` (before the strict-typing fix in test_limits; `test_limits.py` alone → `31 passed` after it).
+  - `uv run --env-file .env pytest` → `1150 passed, 9 skipped in 124.83s`.
+  - `uv run mypy src/` → no issues in 56 files. `mypy --strict` on the three test files passes. `ruff check` passes.
+  - Real-pack `factory check` → `READY`. Smoke-pack `factory check` → `READY`.
+- Next task is unchanged: E2-S2-T2.
+
+---
+
 ## 2026-11-15 · E2-S2-T1 · Story timer and budget tracker · Done
 
 - Commit: the commit titled "E2-S2-T1: limits, timers, budget tracker, and cost rows"

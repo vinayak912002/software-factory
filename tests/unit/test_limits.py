@@ -239,6 +239,12 @@ def test_run_clock_does_not_count_waiting_for_the_owner(limits: LimitsConfig) ->
     assert run.check({}) is not None
 
 
+def _story(limits: LimitsConfig) -> int:
+    """``story_minutes``, which these tests need on."""
+    assert limits.story_minutes is not None
+    return limits.story_minutes
+
+
 # --- story timer -----------------------------------------------------------------------------
 
 
@@ -246,7 +252,7 @@ def test_story_timer_fires_at_exactly_story_minutes(limits: LimitsConfig) -> Non
     clock = FakeClock()
     timer = StoryTimer(limits, TimerStore(), clock)
     assert timer.check(_state()) is None
-    clock.advance(timedelta(minutes=limits.story_minutes) - SECOND)
+    clock.advance(timedelta(minutes=_story(limits)) - SECOND)
     assert timer.check(_state()) is None
     clock.advance(SECOND)
     signal = timer.check(_state())
@@ -254,8 +260,8 @@ def test_story_timer_fires_at_exactly_story_minutes(limits: LimitsConfig) -> Non
     assert signal.details == {
         "limit": "story_minutes",
         "story": STORY,
-        "elapsed_seconds": limits.story_minutes * 60,
-        "limit_seconds": limits.story_minutes * 60,
+        "elapsed_seconds": _story(limits) * 60,
+        "limit_seconds": _story(limits) * 60,
     }
 
 
@@ -266,10 +272,10 @@ def test_story_time_counts_across_its_tasks(limits: LimitsConfig) -> None:
     clock.advance(timedelta(minutes=70))
     timer.end_task(KEY)
     assert timer.check(_state(OTHER)) is None
-    clock.advance(timedelta(minutes=limits.story_minutes - 70))
+    clock.advance(timedelta(minutes=_story(limits) - 70))
     assert timer.check(_state(OTHER)) is not None
     assert timer.task_elapsed(KEY) == timedelta(minutes=70)
-    assert timer.task_elapsed(OTHER) == timedelta(minutes=limits.story_minutes - 70)
+    assert timer.task_elapsed(OTHER) == timedelta(minutes=_story(limits) - 70)
 
 
 def test_story_and_task_time_do_not_count_waiting(limits: LimitsConfig) -> None:
@@ -726,3 +732,39 @@ def test_a_session_stopped_at_max_turns_is_tried_again(
     h = _limited(config, index, dirs, factory, run_id, clock, script)
     assert h.start()["status"] == "done" and h.requests == []
     assert h.roles() == [R, P, P, C, IM]
+
+
+# --- story_minutes off (decision 0046) ------------------------------------------------------
+
+
+def test_story_minutes_off_never_stops_but_task_time_and_warning_stay(
+    limits: LimitsConfig,
+) -> None:
+    clock = FakeClock()
+    events: list[tuple[str, str, dict[str, Any]]] = []
+    off = limits.model_copy(update={"story_minutes": None})
+    timer = StoryTimer(off, TimerStore(), clock, lambda *e: events.append(e))
+    assert timer.check(_state()) is None
+    clock.advance(timedelta(days=2))
+    assert timer.check(_state()) is None and timer.limit_reached(STORY) is None
+    assert timer.story_elapsed(STORY) == timedelta(days=2)
+    assert [kind for kind, _, _ in events] == [TASK_OVER_TARGET_EVENT]
+
+
+def test_story_minutes_off_lets_a_long_story_finish_in_the_chain(
+    tmp_path: Path,
+    pack: Path,
+    index: SpecIndex,
+    dirs: tuple[Path, Path],
+    factory: sessionmaker[Session],
+    run_id: uuid.UUID,
+    clock: FakeClock,
+) -> None:
+    base = chain.make_config(tmp_path, pack)
+    off = chain.make_config(
+        tmp_path, pack, limits={**base.limits.model_dump(), "story_minutes": None}
+    )
+    assert off.limits.story_minutes is None
+    h = _limited(off, index, dirs, factory, run_id, clock)
+    h.before_session = _advance_during(clock, R, timedelta(hours=6))
+    assert h.start()["status"] == "done" and h.requests == []

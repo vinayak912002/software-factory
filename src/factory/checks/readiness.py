@@ -145,7 +145,6 @@ def _config_limits(config: FactoryConfig) -> dict[str, float]:
     values: dict[str, float] = {
         "attempts_per_check": limits.attempts_per_check,
         "stories_in_progress": limits.stories_in_progress,
-        "story_minutes": limits.story_minutes,
         "task_target_minutes": limits.task_target_minutes,
         "run_hours": limits.run_hours,
         "budget_usd": limits.budget_usd,
@@ -155,9 +154,15 @@ def _config_limits(config: FactoryConfig) -> dict[str, float]:
         "stall_minutes": limits.stall_minutes,
         "reminder_hours": config.escalation.reminder_hours,
     }
+    if limits.story_minutes is not None:  # null turns the limit off (decision 0046)
+        values["story_minutes"] = limits.story_minutes
     for tier_name, tier in config.models.tiers.items():
         values[f"max_turns.{tier_name}"] = tier.max_turns
     return values
+
+
+#: Limits ``factory.yaml`` may turn off with ``null``; a pack that sets one conflicts.
+_OPTIONAL_LIMITS = frozenset({"story_minutes"})
 
 
 def _config_path(key: str) -> str:
@@ -196,6 +201,12 @@ def _limit_problems(doc: str, text: str, config: FactoryConfig) -> list[str]:
         number = _NUMBER.search(cell)
         if number is None:
             problems.append(f"{doc}: limit {key} has no numeric value")
+            continue
+        if key in _OPTIONAL_LIMITS and key not in config_values:
+            problems.append(
+                f"{CONFLICT}: {doc} sets limit {key} = {number.group(0)}, "
+                f"but factory.yaml {_config_path(key)} is null (off)"
+            )
             continue
         if key not in config_values:
             problems.append(

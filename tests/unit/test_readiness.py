@@ -311,3 +311,27 @@ def test_all_problems_are_collected(tmp_path: Path, config: FactoryConfig) -> No
     message = str(ReadinessError(problems))
     assert message.startswith("Pack is NOT READY:")
     assert all(p in message for p in problems)
+
+
+def _story_minutes_off(config: FactoryConfig) -> FactoryConfig:
+    limits = config.limits.model_copy(update={"story_minutes": None})
+    return config.model_copy(update={"limits": limits})
+
+
+def test_story_minutes_off_is_ready_when_the_pack_sets_none(
+    tmp_path: Path, config: FactoryConfig
+) -> None:
+    check_pack(_make_pack(tmp_path), _story_minutes_off(config))
+
+
+def test_story_minutes_off_conflicts_with_a_pack_that_sets_it(
+    tmp_path: Path, config: FactoryConfig
+) -> None:
+    row = "| `budget_usd` | `150` |"
+    policy = POLICY.replace(row, row + "\n| `story_minutes` | `120` |")
+    check_pack(_make_pack(tmp_path, policy=policy), config)  # on and equal: ready
+    problems = _problems(_make_pack(tmp_path / "off", policy=policy), _story_minutes_off(config))
+    assert problems == [
+        "STUCK-CONFLICT: 24-policy.md sets limit story_minutes = 120, "
+        "but factory.yaml limits.story_minutes is null (off)"
+    ]

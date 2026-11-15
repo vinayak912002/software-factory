@@ -327,3 +327,26 @@ def test_guards_registry_must_be_a_bare_hostname(tmp_path: Path, host: str) -> N
     data["guards"] = {"package_registries": [host]}
     with pytest.raises(ConfigError, match="package_registries"):
         _load(tmp_path, data)
+
+
+# --- story_minutes: optional, on by default (decision 0046) ----------------------------
+
+
+def test_story_minutes_left_out_defaults_to_120(tmp_path: Path) -> None:
+    data = _template_data()
+    del data["limits"]["story_minutes"]
+    assert _load(tmp_path, data).limits.story_minutes == 120
+
+
+def test_story_minutes_null_turns_the_limit_off(tmp_path: Path) -> None:
+    data = _template_data()
+    data["limits"]["story_minutes"] = None
+    assert _load(tmp_path, data).limits.story_minutes is None
+
+
+@pytest.mark.parametrize("value", [0, -5])
+def test_story_minutes_must_be_positive_when_set(tmp_path: Path, value: int) -> None:
+    data = _template_data()
+    data["limits"]["story_minutes"] = value
+    with pytest.raises(ConfigError, match="story_minutes"):
+        _load(tmp_path, data)

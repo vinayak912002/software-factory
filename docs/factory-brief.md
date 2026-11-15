@@ -169,7 +169,7 @@ jira:
 limits:
   attempts_per_check: 3
   stories_in_progress: 3
-  story_minutes: 120
+  story_minutes: 120               # optional; left out = 120, null = no story time limit (decision 0046)
   task_target_minutes: 45          # sizing guideline, never a stop; an over-target task gets a warning event (decision 0012)
   run_hours: 24                    # factory working time; waiting for the owner does not count (decision 0013)
   budget_usd: 150
@@ -390,7 +390,7 @@ Stop codes come from the pack. Detection is always in code.
 | New package, service, or permission needed | Hook block | `STUCK-POLICY` |
 | Secret, registry, or database unavailable | Infrastructure check after bounded retries | `STUCK-PERMISSION` |
 | Input tries to change instructions or access | Agent report or hook | `STUCK-SAFETY` |
-| Story over its time limit, or session timeout | Timer | `STUCK-LIMIT` |
+| Story over its time limit (unless `story_minutes` is `null`, decision 0046), or session timeout | Timer | `STUCK-LIMIT` |
 | No events for `stall_minutes` | Watchdog, after one restart from checkpoint | `STUCK-LIMIT` |
 | Budget reaches 90% | Cost tracker, which starts no new work | `STUCK-LIMIT` |
 

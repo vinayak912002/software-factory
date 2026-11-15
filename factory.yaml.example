@@ -21,7 +21,7 @@ jira:
 limits:
   attempts_per_check: 3
   stories_in_progress: 3
-  story_minutes: 120
+  story_minutes: 120               # optional; left out = 120, null = no story time limit (decision 0046)
   task_target_minutes: 45          # sizing guideline, never a stop; an over-target task gets a warning event (decision 0012)
   run_hours: 24                    # factory working time; waiting for the owner does not count (decision 0013)
   budget_usd: 150

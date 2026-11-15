@@ -562,6 +562,8 @@ This plan covers all six epics for building the software factory. Each task is s
   - [x] Wire both into the `run_task` node as pre-checks
   - [x] Unit tests: timer fires at exactly the limit, budget fires at 90%, waiting time is not counted, no false positives
 
+- **Plan change (decision 0046):** `story_minutes` is optional and on by default: left out = 120, `null` = no story time limit.
+
 #### E2-S2-T2. Stall watchdog
 - **Goal:** A watchdog thread detects no events for `stall_minutes` and triggers `STUCK-LIMIT` after one restart attempt.
 - **Files:** `src/factory/checks/watchdog.py`, `tests/unit/test_watchdog.py`

@@ -12,6 +12,7 @@ run_check`                  budget_stop_ratio``                        no new wo
 :meth:`RunClock.check`      run working time >= ``run_hours``          ``STUCK-LIMIT``;
                                                                        no new work
 :meth:`StoryTimer.check`    story working time >= ``story_minutes``    ``STUCK-LIMIT``
+                            (``null`` turns this off, decision 0046)
                             task time > ``task_target_minutes``        one warning
                                                                        event, no stop
 :meth:`BudgetTracker.       task cost >= ``task_budget_usd``           ``STUCK-LIMIT``,
@@ -275,7 +276,9 @@ class StoryTimer:
         now: Now = utc_now,
         on_event: EventSink | None = None,
     ) -> None:
-        self.story_limit = timedelta(minutes=limits.story_minutes)
+        minutes = limits.story_minutes
+        #: ``None`` when ``story_minutes`` is ``null``: story time is kept but never stops.
+        self.story_limit = None if minutes is None else timedelta(minutes=minutes)
         self.task_target = timedelta(minutes=limits.task_target_minutes)
         self.store = store
         self.now = now
@@ -356,7 +359,12 @@ class StoryTimer:
         return True
 
     def limit_reached(self, story: str) -> StopSignal | None:
-        """``STUCK-LIMIT`` once ``story``'s working time reaches ``story_minutes``."""
+        """``STUCK-LIMIT`` once ``story``'s working time reaches ``story_minutes``.
+
+        Never, when ``story_minutes`` is ``null`` (decision 0046).
+        """
+        if self.story_limit is None:
+            return None
         elapsed = self.story_elapsed(story)
         if elapsed < self.story_limit:
             return None

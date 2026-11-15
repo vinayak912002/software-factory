@@ -85,10 +85,16 @@ class JiraConfig(_Section):
     custom_fields: JiraCustomFields
 
 
+#: ``limits.story_minutes`` when the key is left out (decision 0046).
+STORY_MINUTES_DEFAULT = 120
+
+
 class LimitsConfig(_Section):
     attempts_per_check: int = Field(gt=0)
     stories_in_progress: int = Field(gt=0)
-    story_minutes: int = Field(gt=0)
+    #: Optional, on by default (decision 0046): left out means 120; ``null`` turns the
+    #: story time limit off. Task times and the task-target warning are kept either way.
+    story_minutes: int | None = Field(default=STORY_MINUTES_DEFAULT, gt=0)
     task_target_minutes: int = Field(gt=0)
     run_hours: float = Field(gt=0)
     budget_usd: float = Field(gt=0)
