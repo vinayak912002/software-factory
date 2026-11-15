@@ -16,6 +16,15 @@ Rules the nodes apply (decision 0034):
   ``STUCK-RETRY-LIMIT``.
 - **Questions.** A session that leaves an unanswered question in the task's questions
   folder pauses the task with the question's stop code.
+- **Stop codes (decision 0044).** Every stop goes through the ``escalate`` node: a node
+  that detects one sets ``status`` to ``escalating`` and the router sends the task to
+  ``escalate``, which hands an :class:`~factory.escalation.stop_codes.EscalationRequest`
+  to :attr:`RpiContext.on_escalation` and ends the task ``escalated``. Before every step
+  the chain runs the drift check and :attr:`RpiContext.stop_checks` (limits, infra);
+  an error that carries ``STUCK-PERMISSION`` or ``STUCK-LIMIT`` (proxy down, budget
+  gone) stops the task the same way. After every session it imports the task's question
+  files (:attr:`RpiContext.question_importer`) and checks them and the session's guard
+  blocks. A ``STUCK-SAFETY`` signal wins over the others.
 - **Critique gate.** ``pass`` continues (to the owner's approval if high risk);
   ``revise`` and a structurally invalid plan return to ``plan`` with the findings, and
   the ``attempts_per_check``-th revise of a planning cycle escalates with
@@ -48,18 +57,32 @@ import json
 import logging
 import uuid
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal, Protocol, TypedDict
 
 from pydantic import BaseModel, TypeAdapter
 
 from factory.agents.runner import AgentRunner, ModelSpec, SessionResult
-from factory.checks.fingerprints import error_fingerprint
-from factory.checks.plan_checks import glob_match
+from factory.checks.fingerprints import CHECK_NAME_MAX, error_fingerprint
+from factory.checks.plan_checks import DriftFinding, glob_match
 from factory.config import FactoryConfig
 from factory.db.models import Role, SessionStatus, StopCode
-from factory.escalation.questions import QuestionError, questions_dir, read_question_file
+from factory.escalation.questions import ImportResult, questions_dir
+from factory.escalation.stop_codes import (
+    AttemptRecorder,
+    EscalationRequest,
+    EscalationSink,
+    StopCheck,
+    StopSignal,
+    escalation_id,
+    from_drift,
+    from_error,
+    from_guard_blocks,
+    from_questions,
+    from_verdict,
+    retry_limit,
+)
 from factory.jira.plan_loader import Task
 from factory.observability.events import EventSink
 from factory.observability.tracing import Tracing
@@ -92,7 +115,9 @@ RpiStep = Literal[
     "await_plan_approval",
     "implement",
     "test_run",
+    "escalate",
 ]
+#: The work steps, in order. ``escalate`` is not one: any step may hand over to it.
 RPI_STEPS: tuple[RpiStep, ...] = (
     "baseline_tests",
     "research",
@@ -103,8 +128,10 @@ RPI_STEPS: tuple[RpiStep, ...] = (
     "implement",
     "test_run",
 )
+#: Every node of the RPI graph: the work steps, then ``escalate``.
+RPI_NODES: tuple[RpiStep, ...] = (*RPI_STEPS, "escalate")
 NextStep = RpiStep | Literal["end"]
-RpiStatus = Literal["running", "awaiting_approval", "escalated", "stopped", "done"]
+RpiStatus = Literal["running", "awaiting_approval", "escalating", "escalated", "stopped", "done"]
 
 
 class RpiState(TypedDict):
@@ -115,7 +142,8 @@ class RpiState(TypedDict):
     task_key: str
     status: RpiStatus
     """``running`` until the task is ``done``, ``escalated``, ``awaiting_approval``, or
-    ``stopped`` by the owner's ``block``."""
+    ``stopped`` by the owner's ``block``. ``escalating`` lasts from the step that found
+    a stop code to the ``escalate`` node."""
     step: RpiStep | None
     """The step that last ran."""
     next_step: NextStep
@@ -146,11 +174,20 @@ class RpiState(TypedDict):
     """Test runs after an implementation (the baseline is not counted)."""
     latest_log: str | None
     fingerprint_counts: dict[str, int]
+    """Failures per check and fingerprint, keyed ``"<fingerprint> <check>"``, over the
+    task's test runs (the baseline is not counted)."""
     replan: bool
     """True once the ladder re-planned: implementation runs on the re-plan tier."""
     stop_code: str | None
     stop_reason: str | None
     question_id: str | None
+    stop_step: str | None
+    """The step that found the stop code."""
+    stop_detector: str | None
+    stop_details: dict[str, Any]
+    escalation_id: str | None
+    escalations: int
+    """Escalations recorded for this task; numbers the derived escalation IDs."""
 
 
 _RPI_STATE_ADAPTER: TypeAdapter[RpiState] = TypeAdapter(RpiState)
@@ -189,6 +226,11 @@ def new_rpi_state(run_id: str, story_key: str, task_key: str) -> RpiState:
         "stop_code": None,
         "stop_reason": None,
         "question_id": None,
+        "stop_step": None,
+        "stop_detector": None,
+        "stop_details": {},
+        "escalation_id": None,
+        "escalations": 0,
     }
 
 
@@ -240,6 +282,13 @@ class RpiContext:
 
     ``tracing`` puts each session that runs (not one reused on a rerun) in a session
     span, with a child span per tool call (decision 0042).
+
+    Stop codes (decision 0044): ``stop_checks`` run before every step, after the check
+    of ``drift_findings`` (the Jira import's, E0-S7-T2). ``question_importer`` writes the
+    task's question files as ``escalations`` rows after every session (``import_questions``
+    bound to the database). ``on_escalation`` receives each escalation the ``escalate``
+    node records. ``on_attempt`` mirrors each failed check of a test run into
+    ``attempts``; when set, its counts drive the retry ladder.
     """
 
     config: FactoryConfig
@@ -259,6 +308,11 @@ class RpiContext:
     handoff_lookup: HandoffLookup | None = None
     snapshot: Callable[[Path], WorktreeSnapshot] = snapshot_worktree
     tracing: Tracing | None = None
+    stop_checks: Sequence[StopCheck] = ()
+    drift_findings: Sequence[DriftFinding] = ()
+    question_importer: Callable[[Path], ImportResult] | None = None
+    on_escalation: EscalationSink | None = None
+    on_attempt: AttemptRecorder | None = None
 
 
 #: The role that runs each session step.
@@ -545,50 +599,71 @@ class _Chain:
             )
         self.ctx.on_record(built.record)
 
-    def open_question(self, state: RpiState) -> tuple[uuid.UUID, StopCode] | None:
-        """The oldest question in the task's questions folder with no answer yet."""
-        folder = questions_dir(self.rpi_dir(state))
-        if not folder.is_dir():
-            return None
-        files = sorted(folder.glob("*.json"), key=lambda p: (p.stat().st_mtime_ns, p.name))
-        for path in files:
-            try:
-                raised = read_question_file(path)
-            except QuestionError:
-                continue  # import_questions reports invalid files
-            if raised.escalation_id not in self.ctx.answers:
-                return raised.escalation_id, raised.question.code
+    def stop(self, state: RpiState, signal: StopSignal, **extra: Any) -> RpiUpdate:
+        """Stop the task with ``signal``: the router sends it to ``escalate`` next."""
+        return {
+            **extra,
+            "status": "escalating",
+            "stop_code": signal.code.value,
+            "stop_reason": signal.reason,
+            "stop_detector": signal.detector,
+            "stop_details": dict(signal.details),
+            "question_id": signal.question_id,
+            "next_step": "escalate",
+        }
+
+    def before_step(self, state: RpiState) -> StopSignal | None:
+        """The drift check, then each of :attr:`RpiContext.stop_checks`, before a step."""
+        signal = from_drift(self.ctx.drift_findings, self.ctx.task)
+        if signal is not None:
+            return signal
+        for check in self.ctx.stop_checks:
+            signal = check(state)
+            if signal is not None:
+                return signal
         return None
+
+    def is_known_id(self, ident: str) -> bool:
+        try:
+            self.ctx.index.get_by_id(ident)
+        except SpecLookupError:
+            return False
+        return True
+
+    def after_session(self, state: RpiState, result: SessionResult) -> StopSignal | None:
+        """Questions (imported first, decision 0029) and guard blocks; SAFETY wins."""
+        folder = questions_dir(self.rpi_dir(state))
+        importer = self.ctx.question_importer
+        imported = importer(folder) if importer is not None else None
+        found = (
+            from_questions(folder, self.ctx.answers, self.is_known_id, imported),
+            from_guard_blocks(result.guard_blocks),
+        )
+        signals = [signal for signal in found if signal is not None]
+        safety = [signal for signal in signals if signal.code == StopCode.SAFETY]
+        chosen = safety or signals
+        return chosen[0] if chosen else None
 
     def retry(self, state: RpiState, step: RpiStep, n: int, reason: str, **extra: Any) -> RpiUpdate:
         """Count one failed try of ``step``; run it again, or escalate at the limit."""
         tries = state["step_tries"] + 1
         sessions = {**state["sessions"], step: n}
-        if tries >= self.limit:
-            return self.halt(
-                "escalated",
-                stop_code=StopCode.RETRY_LIMIT.value,
-                reason=f"{step} failed {tries} times; last: {reason}",
-                sessions=sessions,
-                step_tries=tries,
-                **extra,
-            )
+        signal = retry_limit(tries, self.limit, f"{step} failed {tries} times; last: {reason}")
+        if signal is not None:
+            return self.stop(state, signal, sessions=sessions, step_tries=tries, **extra)
         return {"sessions": sessions, "step_tries": tries, "next_step": step, **extra}
 
     def checked(
         self, state: RpiState, step: RpiStep, n: int, result: SessionResult, needs_output: bool
     ) -> RpiUpdate | None:
-        """An update that pauses or retries after a session, or ``None`` if it is usable."""
-        question = self.open_question(state)
-        if question is not None:
-            escalation_id, code = question
-            return self.halt(
-                "escalated",
-                stop_code=code.value,
-                reason=f"{step} session {n} raised a question",
-                question_id=str(escalation_id),
-                sessions={**state["sessions"], step: n},
-            )
+        """An update that stops or retries after a session, or ``None`` if it is usable."""
+        signal = self.after_session(state, result)
+        if signal is not None:
+            if signal.detector == "question":
+                signal = replace(
+                    signal, reason=f"{step} session {n} raised a question: {signal.reason}"
+                )
+            return self.stop(state, signal, sessions={**state["sessions"], step: n})
         if result.status != SessionStatus.DONE:
             return self.retry(state, step, n, f"session ended {result.status}")
         if needs_output and result.structured_output is None:
@@ -606,14 +681,11 @@ class _Chain:
     ) -> RpiUpdate:
         """Send the plan back to the planner with ``findings``, or escalate at the cap."""
         count = state["revise_count"] + (1 if counts else 0)
-        if counts and count >= self.limit:
-            return self.halt(
-                "escalated",
-                stop_code=StopCode.RETRY_LIMIT.value,
-                reason=f"{count} revise verdicts in planning cycle {state['plan_cycle']}",
-                revise_count=count,
-                **extra,
-            )
+        signal = retry_limit(
+            count, self.limit, f"{count} revise verdicts in planning cycle {state['plan_cycle']}"
+        )
+        if counts and signal is not None:
+            return self.stop(state, signal, revise_count=count, **extra)
         previous = self.output(state["plan"]) if state["plan"] else None
         path = self.rpi_dir(state) / f"revision-{state['plan_round']}-{source}.json"
         _write_json(
@@ -747,14 +819,9 @@ class _Chain:
                 )
             )
         done: RpiUpdate = {"sessions": {**state["sessions"], "critique": n}, "step_tries": 0}
-        if verdict.verdict == "block":
-            assert verdict.stop_code is not None  # the schema requires it
-            return self.halt(
-                "escalated",
-                stop_code=verdict.stop_code.value,
-                reason=verdict.reason or "blocked by the critic",
-                **done,
-            )
+        blocked = from_verdict(verdict)
+        if blocked is not None:
+            return self.stop(state, blocked, **done)
         if verdict.verdict == "revise":
             return self.revise(state, "critic", findings, **done)
         if state["high_risk"]:
@@ -810,18 +877,18 @@ class _Chain:
         if data["passed"]:
             return {**done, "status": "done", "next_step": "end"}
         counts = dict(state["fingerprint_counts"])
-        seen = {f["fingerprint"] for f in data["failures"]}
-        for fingerprint in seen:
-            counts[fingerprint] = counts.get(fingerprint, 0) + 1
-        level = max(counts[f] for f in seen)
+        seen = sorted({(_check_name(f), f["fingerprint"]) for f in data["failures"]})
+        for check_name, fingerprint in seen:
+            key = f"{fingerprint} {check_name}"
+            if self.ctx.on_attempt is not None:
+                counts[key] = self.ctx.on_attempt(check_name, fingerprint, f"attempt-{number}")
+            else:
+                counts[key] = counts.get(key, 0) + 1
+        level = max(counts[f"{fp} {name}"] for name, fp in seen)
         done["fingerprint_counts"] = counts
-        if level >= self.limit:
-            return self.halt(
-                "escalated",
-                stop_code=StopCode.RETRY_LIMIT.value,
-                reason=f"the same test failure was seen {level} times",
-                **done,
-            )
+        signal = retry_limit(level, self.limit, f"the same test failure was seen {level} times")
+        if signal is not None:
+            return self.stop(state, signal, **done)
         if level == 2:
             names = sorted({f"{f['kind']} {f['name']}" for f in data["failures"]})
             text = "The same failure repeated after implementing this plan: " + ", ".join(names)
@@ -840,25 +907,82 @@ class _Chain:
             )
         return {**done, "next_step": "implement"}
 
+    def escalate(self, state: RpiState) -> RpiUpdate:
+        """Record the stop the previous step found and end the task ``escalated``.
+
+        The escalation ID is the question's, or derived from the run, task, and the
+        task's escalation number, so a rerun hands on the same request.
+        """
+        number = state["escalations"] + 1
+        code = state["stop_code"]
+        if code is None:
+            raise RuntimeError(f"{state['task_key']}: escalate reached with no stop code")
+        ident = state["question_id"] or escalation_id(state["run_id"], state["task_key"], number)
+        request = EscalationRequest(
+            escalation_id=ident,
+            run_id=state["run_id"],
+            story_key=state["story_key"],
+            task_key=state["task_key"],
+            step=state["stop_step"] or "",
+            code=StopCode(code),
+            reason=state["stop_reason"] or "",
+            detector=state["stop_detector"] or "",
+            details=state["stop_details"],
+            question_id=state["question_id"],
+        )
+        if self.ctx.on_escalation is not None:
+            self.ctx.on_escalation(request)
+        return {
+            "status": "escalated",
+            "escalation_id": ident,
+            "escalations": number,
+            "next_step": "end",
+        }
+
+
+def _check_name(failure: Mapping[str, Any]) -> str:
+    """The ``attempts.check_name`` of one failure, such as ``test @AC-007:unit``."""
+    return f"{failure['kind']} {failure['name']}"[:CHECK_NAME_MAX]
+
 
 def make_rpi_nodes(ctx: RpiContext) -> dict[RpiStep, RpiNode]:
     """One node per RPI step, bound to ``ctx``. Each records the step it ran."""
     chain = _Chain(ctx)
 
-    def wrap(step: RpiStep) -> RpiNode:
+    def run_step(step: RpiStep, state: RpiState) -> RpiUpdate:
         body: Callable[[RpiState], RpiUpdate] = getattr(chain, step)
+        if step == "escalate":
+            return body(state)
+        try:
+            signal = chain.before_step(state)
+            if signal is not None:
+                return chain.stop(state, signal, stop_step=step)
+            update = body(state)
+        except Exception as error:
+            signal = from_error(error)
+            if signal is None:
+                raise
+            logger.warning("task %s: %s stopped by %r", state["task_key"], step, error)
+            return chain.stop(state, signal, stop_step=step)
+        if update.get("status") == "escalating":
+            update["stop_step"] = step
+        return update
 
+    def wrap(step: RpiStep) -> RpiNode:
         def node(state: RpiState) -> RpiUpdate:
             logger.info("task %s: RPI step %s", state["task_key"], step)
-            update = {"step": step, **body(state)}
+            update = {"step": step, **run_step(step, state)}
             if update.get("status") in ("escalated", "stopped", "awaiting_approval", "done"):
+                origin = state["stop_step"] if step == "escalate" else step
+                after = {**state, **update}
                 chain.emit(
                     "rpi_task_" + str(update["status"]),
-                    f"{state['task_key']}: {update['status']} after {step}",
+                    f"{state['task_key']}: {update['status']} after {origin}",
                     {
-                        "step": step,
-                        "stop_code": update.get("stop_code"),
-                        "reason": update.get("stop_reason"),
+                        "step": origin,
+                        "stop_code": after.get("stop_code"),
+                        "reason": after.get("stop_reason"),
+                        "escalation_id": update.get("escalation_id"),
                     },
                 )
             return update
@@ -867,10 +991,11 @@ def make_rpi_nodes(ctx: RpiContext) -> dict[RpiStep, RpiNode]:
         node.__qualname__ = step
         return node
 
-    return {step: wrap(step) for step in RPI_STEPS}
+    return {step: wrap(step) for step in RPI_NODES}
 
 
 __all__ = [
+    "RPI_NODES",
     "RPI_STEPS",
     "STEP_ROLES",
     "NextStep",

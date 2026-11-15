@@ -15,7 +15,9 @@ Routing rules (decision 0023):
 
 The RPI chain of one task (§7.15) is its own graph, :func:`build_rpi_graph`: each node
 names the next step in code, and the router follows it only along :data:`RPI_ROUTES`
-(decision 0034).
+(decision 0034). Any step may hand the task to the ``escalate`` node instead: when
+:func:`~factory.escalation.stop_codes.should_escalate` is true the router goes there
+before anything else, and ``escalate`` always ends the chain (decision 0044).
 """
 
 from __future__ import annotations
@@ -27,9 +29,10 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.types import Checkpointer
 
+from factory.escalation.stop_codes import should_escalate
 from factory.graph.nodes import NODES, Node
 from factory.graph.state import STAGES, RunState, Stage
-from factory.rpi.nodes import RPI_STEPS, RpiNode, RpiState, RpiStep
+from factory.rpi.nodes import RPI_NODES, RPI_STEPS, RpiNode, RpiState, RpiStep
 
 Route = Stage | Literal["__end__"]
 
@@ -112,11 +115,16 @@ RPI_ROUTES: dict[RpiStep, tuple[RpiStep, ...]] = {
 
 
 def next_rpi_step(after: RpiStep, state: RpiState) -> RpiStep | Literal["__end__"]:
-    """The route out of RPI step ``after``: the node's ``next_step``, or the end.
+    """The route out of RPI step ``after``: ``escalate``, the node's ``next_step``, or the end.
 
-    The chain ends when the task is no longer ``running`` (done, escalated, waiting for
-    the owner, or stopped) or the node chose ``end``.
+    A task a step stopped (``escalating``) goes to ``escalate``. The chain ends when the
+    task is no longer ``running`` (done, escalated, waiting for the owner, or stopped),
+    the node chose ``end``, or ``escalate`` ran.
     """
+    if after == "escalate":
+        return cast(Literal["__end__"], END)
+    if should_escalate(state):
+        return "escalate"
     chosen = state["next_step"]
     if state["status"] != "running" or chosen == "end":
         return cast(Literal["__end__"], END)
@@ -135,14 +143,16 @@ def _rpi_router(after: RpiStep) -> Any:
 
 def build_rpi_graph(nodes: Mapping[RpiStep, RpiNode]) -> StateGraph[RpiState]:
     """The uncompiled RPI graph for one task; ``nodes`` from ``make_rpi_nodes(ctx)``."""
-    if set(nodes) != set(RPI_STEPS):
-        raise ValueError(f"nodes must name every RPI step: {sorted(RPI_STEPS)}")
+    if set(nodes) != set(RPI_NODES):
+        raise ValueError(f"nodes must name every RPI node: {sorted(RPI_NODES)}")
     graph: StateGraph[RpiState] = StateGraph(RpiState)
-    for step in RPI_STEPS:
+    for step in RPI_NODES:
         graph.add_node(step, nodes[step])
     graph.add_edge(START, "baseline_tests")
     for step in RPI_STEPS:
-        graph.add_conditional_edges(step, _rpi_router(step), [*RPI_ROUTES[step], END])
+        targets = [*RPI_ROUTES[step], "escalate", END]
+        graph.add_conditional_edges(step, _rpi_router(step), targets)
+    graph.add_conditional_edges("escalate", _rpi_router("escalate"), [END])
     return graph
 
 

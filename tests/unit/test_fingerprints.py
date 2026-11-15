@@ -215,9 +215,9 @@ def _task(db: Session, key: str = "SMOKE-3") -> uuid.UUID:
 def test_count_increments_for_the_same_task_check_and_fingerprint(db: Session) -> None:
     task = _task(db)
     assert attempt_count(task, "test @AC-001:unit", FP_A, db) == 0
-    assert record_attempt(task, "test @AC-001:unit", FP_A, db) == 1
-    assert record_attempt(task, "test @AC-001:unit", FP_A, db) == 2
-    assert record_attempt(task, "test @AC-001:unit", FP_A, db) == 3
+    assert record_attempt(task, "test @AC-001:unit", FP_A, db, source="attempt-1") == 1
+    assert record_attempt(task, "test @AC-001:unit", FP_A, db, source="attempt-2") == 2
+    assert record_attempt(task, "test @AC-001:unit", FP_A, db, source="attempt-3") == 3
     assert attempt_count(task, "test @AC-001:unit", FP_A, db) == 3
     db.commit()
     rows = db.scalars(select(Attempt)).all()
@@ -228,18 +228,19 @@ def test_count_increments_for_the_same_task_check_and_fingerprint(db: Session) -
 
 def test_path_varying_failures_count_as_one(db: Session) -> None:
     task = _task(db)
-    for text in SAME_ERROR[1]:
-        record_attempt(task, "test @AC-007:unit", error_fingerprint(text), db)
+    for n, text in enumerate(SAME_ERROR[1], 1):
+        fp = error_fingerprint(text)
+        record_attempt(task, "test @AC-007:unit", fp, db, source=f"attempt-{n}")
     assert attempt_count(task, "test @AC-007:unit", error_fingerprint(SAME_ERROR[1][0]), db) == 2
 
 
 def test_counts_are_kept_per_task_per_check_and_per_fingerprint(db: Session) -> None:
     put, get = _task(db, "SMOKE-3"), _task(db, "SMOKE-4")
-    record_attempt(put, "lint", FP_A, db)
-    record_attempt(put, "lint", FP_A, db)
-    record_attempt(put, "typecheck", FP_A, db)
-    record_attempt(put, "lint", FP_B, db)
-    record_attempt(get, "lint", FP_A, db)
+    record_attempt(put, "lint", FP_A, db, source="attempt-1")
+    record_attempt(put, "lint", FP_A, db, source="attempt-2")
+    record_attempt(put, "typecheck", FP_A, db, source="attempt-3")
+    record_attempt(put, "lint", FP_B, db, source="attempt-4")
+    record_attempt(get, "lint", FP_A, db, source="attempt-5")
     assert attempt_count(put, "lint", FP_A, db) == 2
     assert attempt_count(put, "typecheck", FP_A, db) == 1
     assert attempt_count(put, "lint", FP_B, db) == 1
@@ -249,7 +250,7 @@ def test_counts_are_kept_per_task_per_check_and_per_fingerprint(db: Session) -> 
 
 def test_record_attempt_only_flushes(db: Session) -> None:
     task = _task(db)
-    record_attempt(task, "build", FP_A, db)
+    record_attempt(task, "build", FP_A, db, source="attempt-1")
     db.rollback()
     assert attempt_count(task, "build", FP_A, db) == 0
 
@@ -258,13 +259,13 @@ def test_count_is_right_without_autoflush(db: Session) -> None:
     """``record_attempt`` flushes itself, so a caller with autoflush off still counts."""
     task = _task(db)
     with db.no_autoflush:
-        assert record_attempt(task, "build", FP_A, db) == 1
-        assert record_attempt(task, "build", FP_A, db) == 2
+        assert record_attempt(task, "build", FP_A, db, source="attempt-1") == 1
+        assert record_attempt(task, "build", FP_A, db, source="attempt-2") == 2
 
 
 def test_unknown_task_is_refused(db: Session) -> None:
     with pytest.raises(AttemptError, match="no task"):
-        record_attempt(uuid.uuid4(), "lint", FP_A, db)
+        record_attempt(uuid.uuid4(), "lint", FP_A, db, source="attempt-1")
     assert db.scalars(select(Attempt)).all() == []
 
 
@@ -283,11 +284,37 @@ def test_malformed_arguments_are_refused(
 ) -> None:
     task = _task(db)
     with pytest.raises(AttemptError, match=message):
-        record_attempt(task, check_name, fp, db)
+        record_attempt(task, check_name, fp, db, source="attempt-1")
     with pytest.raises(AttemptError, match=message):
         attempt_count(task, check_name, fp, db)
 
 
 def test_task_id_must_be_a_uuid(db: Session) -> None:
     with pytest.raises(AttemptError, match="UUID"):
-        record_attempt("SMOKE-3", "lint", FP_A, db)  # type: ignore[arg-type]
+        record_attempt("SMOKE-3", "lint", FP_A, db, source="attempt-1")  # type: ignore[arg-type]
+
+
+def test_recording_the_same_attempt_again_adds_nothing(db: Session) -> None:
+    """A rerun node records its attempt again; the count stays the same (decision 0044)."""
+    task = _task(db)
+    assert record_attempt(task, "check lint", FP_A, db, source="attempt-1") == 1
+    assert record_attempt(task, "check lint", FP_A, db, source="attempt-1") == 1
+    assert record_attempt(task, "check lint", FP_A, db, source="attempt-2") == 2
+    assert record_attempt(task, "check lint", FP_A, db, source="attempt-2") == 2
+    db.commit()
+    rows = db.scalars(select(Attempt).order_by(Attempt.source)).all()
+    assert [r.source for r in rows] == ["attempt-1", "attempt-2"]
+
+
+def test_one_attempt_may_fail_several_checks(db: Session) -> None:
+    task = _task(db)
+    assert record_attempt(task, "check lint", FP_A, db, source="attempt-1") == 1
+    assert record_attempt(task, "check build", FP_A, db, source="attempt-1") == 1
+    assert record_attempt(task, "check lint", FP_B, db, source="attempt-1") == 1
+    assert len(db.scalars(select(Attempt)).all()) == 3
+
+
+@pytest.mark.parametrize("source", ["", "x" * 129, None])
+def test_malformed_source_is_refused(db: Session, source: object) -> None:
+    with pytest.raises(AttemptError, match="source"):
+        record_attempt(_task(db), "lint", FP_A, db, source=source)  # type: ignore[arg-type]

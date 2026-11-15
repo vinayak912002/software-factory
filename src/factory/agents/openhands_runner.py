@@ -688,4 +688,5 @@ class OpenHandsAgentRunner:
             structured_output=outcome.structured_output,
             agent_notes=outcome.agent_notes,
             tool_calls=outcome.tool_calls,
+            guard_blocks=outcome.guard_blocks,
         )

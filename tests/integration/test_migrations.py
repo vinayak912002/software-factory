@@ -8,6 +8,7 @@ the factory's tables. The test creates and drops them, so it never runs against
 from __future__ import annotations
 
 import os
+import uuid
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -53,7 +54,7 @@ def test_upgrade_creates_all_tables_and_downgrade_drops_them(engine: Engine) -> 
     command.upgrade(cfg, "head")
     try:
         assert _factory_tables(engine) == set(metadata.tables)
-        assert _version(engine) == "0003"
+        assert _version(engine) == "0004"
         with engine.connect() as conn:
             rows = conn.execute(
                 text(
@@ -76,6 +77,20 @@ def test_upgrade_creates_all_tables_and_downgrade_drops_them(engine: Engine) -> 
         for table in ("events", "session_records"):
             columns = {c["name"]: c for c in inspect(engine).get_columns(table)}
             assert columns["trace_id"]["nullable"] is False, table
+        source = {c["name"]: c for c in inspect(engine).get_columns("attempts")}["source"]
+        assert source["nullable"] is False
+        key = ["task_id", "check_name", "fingerprint", "source"]
+        assert {
+            "name": "uq_attempts_task_id_check_name_fingerprint_source",
+            "column_names": key,
+        } in [
+            {"name": u["name"], "column_names": u["column_names"]}
+            for u in inspect(engine).get_unique_constraints("attempts")
+        ]
+
+        command.downgrade(cfg, "-1")
+        assert _version(engine) == "0003"
+        assert "source" not in {c["name"] for c in inspect(engine).get_columns("attempts")}
 
         command.downgrade(cfg, "-1")
         assert _version(engine) == "0002"
@@ -191,6 +206,62 @@ def test_upgrade_gives_existing_rows_their_run_trace_id(engine: Engine) -> None:
         with engine.begin() as conn:
             conn.execute(text("DELETE FROM events"))
             conn.execute(text("DELETE FROM session_records"))
+            conn.execute(text("DELETE FROM stories"))
+            conn.execute(text("DELETE FROM runs"))
+        command.downgrade(cfg, "base")
+    assert _factory_tables(engine) == set()
+
+
+def test_upgrade_keys_existing_attempts_by_their_own_id(engine: Engine) -> None:
+    """0004 backfills ``attempts.source`` with the row's ID, then keys attempts (0044)."""
+    cfg = Config(str(ALEMBIC_INI))
+    command.upgrade(cfg, "0003")
+    task = "54000000-0000-4000-8000-000000000001"
+    attempts = ("55000000-0000-4000-8000-000000000001", "55000000-0000-4000-8000-000000000002")
+    try:
+        with engine.begin() as conn:
+            conn.execute(
+                text("INSERT INTO runs (id, status) VALUES (:id, 'running')"), {"id": RUN_ID}
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO stories (id, run_id, jira_key, title, status) "
+                    "VALUES (:id, :run, 'SMOKE-2', 'T', 'pending')"
+                ),
+                {"id": STORIES[0], "run": RUN_ID},
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO tasks (id, story_id, jira_key, title, risk, status, files,"
+                    " test_ids, linked_ids, depends_on, subtasks) VALUES (:id, :story,"
+                    " 'SMOKE-3', 'T', 'low', 'pending', '[]', '[]', '[]', '[]', '[]')"
+                ),
+                {"id": task, "story": STORIES[0]},
+            )
+            for attempt in attempts:  # the same failure twice, as 0003 allowed
+                conn.execute(
+                    text(
+                        "INSERT INTO attempts (id, task_id, check_name, fingerprint)"
+                        " VALUES (:id, :task, 'check lint', :fp)"
+                    ),
+                    {"id": attempt, "task": task, "fp": "a" * 64},
+                )
+        command.upgrade(cfg, "head")
+        with engine.connect() as conn:
+            rows = conn.execute(text("SELECT CAST(id AS TEXT), source FROM attempts")).all()
+        assert sorted((str(i), str(s)) for i, s in rows) == [(a, a) for a in attempts]
+        with pytest.raises(IntegrityError), engine.begin() as conn:
+            conn.execute(
+                text(
+                    "INSERT INTO attempts (id, task_id, check_name, fingerprint, source)"
+                    " VALUES (:id, :task, 'check lint', :fp, :source)"
+                ),
+                {"id": str(uuid.uuid4()), "task": task, "fp": "a" * 64, "source": attempts[0]},
+            )
+    finally:
+        with engine.begin() as conn:
+            conn.execute(text("DELETE FROM attempts"))
+            conn.execute(text("DELETE FROM tasks"))
             conn.execute(text("DELETE FROM stories"))
             conn.execute(text("DELETE FROM runs"))
         command.downgrade(cfg, "base")

@@ -4,12 +4,91 @@
 |---|---|---|
 | E0 | Done | 13 of 13 |
 | E1 | Done | 16 of 16 |
-| E2 | In progress | 1 of 12 |
+| E2 | In progress | 2 of 12 |
 | E3 | Not started | 0 of 13 |
 | E4 | Not started | 0 of 10 |
 | E5 | Not started | 0 of 5 |
 
-Next task: E2-S1-T2
+Next task: E2-S2-T1
+
+---
+
+## 2026-11-15 · E2-S1-T2 · Stop code detection and graph integration · Done
+
+- Commit: the commit titled "E2-S1-T2: stop-code detection and the escalate node"
+- Files changed:
+  - New: src/factory/escalation/stop_codes.py, src/factory/db/migrations/versions/0004_attempt_source.py, tests/unit/test_stop_codes.py, docs/decisions/0044-stop-code-detection.md.
+  - Changed: src/factory/rpi/nodes.py, src/factory/graph/builder.py, src/factory/agents/runner.py, src/factory/agents/openhands_runner.py, src/factory/db/models.py, src/factory/checks/fingerprints.py, tests/unit/test_fingerprints.py, tests/unit/test_hooks.py, tests/unit/test_db_models.py, tests/integration/test_migrations.py, CLAUDE.md (layout), docs/build-plan.md (subtasks ticked, Files extended).
+  - Outside the Files list, and why (decision 0044, "Files outside"): tasks run and stop in the RPI chain (`rpi/nodes.py`, `graph/builder.py`), not in the stage stubs. `src/factory/graph/nodes.py`, which is on the Files list, is unchanged. Guard blocks needed `SessionResult.guard_blocks`. The owner's choice of a key column needed migration 0004 and the `record_attempt` change.
+- Owner's answers this session (recorded in decision 0044, items 3, 4, 9):
+  - Any guard block escalates the task after the session, even a `done` session.
+  - `secrets` → `STUCK-SAFETY`; `package`, `network`, `edit`, `tests_run` → `STUCK-POLICY`; an unknown guard → `STUCK-SAFETY`.
+  - Double counting on a rerun is prevented by a key column: `attempts.source` with a unique `(task_id, check_name, fingerprint, source)`.
+- Design (decision 0044):
+  - `stop_codes.py` detects stops with pure functions that return a `StopSignal`. `StopCode` is the existing `db.models` enum, re-exported.
+  - A step that finds a stop sets `status: escalating`. The router checks `should_escalate` first from every step and goes to the new `escalate` node. That node hands an `EscalationRequest` to `RpiContext.on_escalation`, then ends `escalated`. The request ID is the question's ID, or a UUID5 of run, task, and escalation number. `database_escalation_sink` writes one `escalations` row per code-detected stop.
+  - Before every work step: the drift check (`drift_findings`), then `stop_checks` (the seam for E2-S2's timers and budgets, and for infra checks).
+  - After every session: `question_importer`, then `from_questions` (an invalid file or unknown ID → SAFETY), then guard blocks. SAFETY wins.
+  - Errors whose class `stop_code` is PERMISSION or LIMIT stop the task: `ProxyUnavailableError`, `BudgetExhaustedError`, and the new `InfrastructureUnavailableError` and `LimitReachedError`. Any other error propagates.
+  - The ladder counts per check and fingerprint (`"<fp> <kind> <name>"`). With `on_attempt` (`database_attempt_recorder`), each failure of test run `attempt-N` is recorded once with source `attempt-N`, and the table's counts drive the ladder.
+- Checks:
+  - Done-when: `uv run pytest tests/unit/test_stop_codes.py` → `72 passed in 4.97s`. Each of the seven codes is triggered on the real RPI graph with `FakeAgentRunner` and routes to `escalate` (last node in the checkpoint history, `step == "escalate"`, one `EscalationRequest`, one `rpi_task_escalated` event naming the step that stopped):
+    - RETRY_LIMIT: same failure 3×, failed sessions 3×, 3 revises, 3 invalid plans.
+    - The critic's `block` with each of its 4 codes. Critique `pass`, and `revise, revise, pass`, do not escalate.
+    - MISSING_INFO: a drift finding (before any work), and a question.
+    - CONFLICT: a question.
+    - POLICY: a question, and `package`/`network` guard blocks.
+    - SAFETY: a `secrets` block, a tampered question file, an agent's SAFETY question, and SAFETY winning over a question.
+    - PERMISSION: `ProxyUnavailableError` from the runner, and an infra check raising.
+    - LIMIT: `BudgetExhaustedError`, 3 limit checks (story time, run budget, task budget), and `LimitReachedError`.
+    - Also: question rows imported after every session; `attempts` rows per check, written once on a node rerun; the `escalate` node is repeat-safe; the sink writes one row.
+  - Mutation checks (18; originals restored, file diff unchanged after). Failures per mutation:
+
+    | Mutation | Failed |
+    |---|---|
+    | guard blocks ignored | 4 |
+    | invalid questions ignored | 3 |
+    | router skips `escalate` | 35 |
+    | errors never stop | 8 |
+    | stop checks not run | 5 |
+    | `on_attempt` ignored | 2 |
+    | secrets → POLICY | 4 |
+    | drift not checked | 1 |
+    | no escalation handed on | 27 |
+    | errors may claim RETRY_LIMIT | 6 |
+    | SAFETY does not win | 1 |
+    | sink writes question rows | 1 |
+    | random escalation ID | 1 |
+    | attempts not idempotent | 2 |
+    | count not per check | 3 |
+    | drift ignores ACs | 1 |
+    | questions not imported | 4 |
+    | unknown guard → POLICY | 1 |
+  - `uv run --env-file .env pytest` → `1112 passed, 9 skipped in 113.80s` (the skips are the builder-image tests). This includes the PostgreSQL migration tests: head is 0004, 0004 backfills `source` with the row ID, and the unique key refuses a duplicate. Dev database upgraded `0003 -> 0004`; `alembic check` → `No new upgrade operations detected.`
+  - `uv run mypy src/` → `Success: no issues found in 54 source files`. `mypy --strict` on test_stop_codes, test_fingerprints, and test_migrations passes. test_db_models has the same 2 `no-untyped-call` errors it had before this task.
+  - `ruff check src/ tests/ hooks/` → `All checks passed!`. `ruff format --check` → `118 files already formatted`. Real-pack `factory check` → `READY`.
+- Decisions: 0044. Items 1, 2, and 5–8 were decided inside the task, so flag any that are wrong. Notable ones:
+  - The ladder now keys counts per check, so one output failing a test and lint counts twice, separately.
+  - Errors may carry only PERMISSION or LIMIT.
+  - A blocked session is not tested.
+- Issues found: none outside the task.
+- Open questions:
+  - New (decision 0044, "Known limits"):
+    - A session timeout is still retried, not `STUCK-LIMIT`; E2-S2-T1 can mark it.
+    - An invalid question file stays in the folder and stops the task again after an answer; E2-S5 must move it aside.
+    - A limit tripped between `implement` and `test_run` drops that session's handoff record.
+  - Carried over:
+    - Decision 0041's strictness for planner and critic notes.
+    - The Rust toolchain in the builder image.
+    - The placeholder `app_repo`.
+    - Package downloads under `network: none`.
+    - Which task commits a task's code (`commit_sha`).
+    - To check in E2-S2-T3: the SDK's per-step prompt tokens and the model's context window.
+- Notes for the next task (E2-S2-T1):
+  - Plug the story timer, run clock, run budget (90%), and task budget into `RpiContext.stop_checks`. Each is a `Callable[[state], StopSignal | None]`, run before every work step, and may raise `LimitReachedError` instead of returning a signal.
+  - `BudgetExhaustedError` from the runner already stops with `STUCK-LIMIT`.
+  - `StopSignal(StopCode.LIMIT, reason, "check")` is the shape to return.
+  - The e2e smoke test (`tests/integration/test_e2e_smoke.py`) does not wire `question_importer`, `on_escalation`, or `on_attempt` yet. Do that when the build stage wires the database.
 
 ---
 

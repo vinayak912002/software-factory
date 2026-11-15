@@ -11,9 +11,11 @@ failures count as "the same" when their **fingerprints** match:
 - :func:`fingerprint` is the SHA-256 hex digest of the text it is given.
   :func:`error_fingerprint` normalizes and then hashes; it is the test runner's
   ``Fingerprinter``.
-- :func:`record_attempt` writes one ``attempts`` row per failed check, and
-  :func:`attempt_count` counts the rows for one task, check, and fingerprint. Both take
-  an open SQLAlchemy ``Session`` and only flush; the caller commits.
+- :func:`record_attempt` writes one ``attempts`` row per failed check of one attempt,
+  and :func:`attempt_count` counts the rows for one task, check, and fingerprint. Both
+  take an open SQLAlchemy ``Session`` and only flush; the caller commits. The attempt is
+  named by ``source`` (such as the test run ``attempt-2``), so recording it again, as a
+  rerun graph node does, adds nothing (decision 0044).
 """
 
 from __future__ import annotations
@@ -29,6 +31,8 @@ from factory.db.models import Attempt, Task
 
 #: Longest ``attempts.check_name``.
 CHECK_NAME_MAX = 64
+#: Longest ``attempts.source``.
+SOURCE_MAX = 128
 
 _FINGERPRINT = re.compile(r"[0-9a-f]{64}")
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
@@ -115,18 +119,38 @@ def _check(task_id: uuid.UUID, check_name: str, fp: str) -> None:
 
 
 def record_attempt(
-    task_id: uuid.UUID, check_name: str, fingerprint: str, db_session: Session
+    task_id: uuid.UUID,
+    check_name: str,
+    fingerprint: str,
+    db_session: Session,
+    *,
+    source: str,
 ) -> int:
-    """Write one ``attempts`` row and return the new count for this task, check, and fingerprint.
+    """Record that attempt ``source`` failed ``check_name`` with ``fingerprint``.
+
+    Returns the count for this task, check, and fingerprint. The row is written once per
+    ``source``: recording the same attempt again writes nothing and returns the same
+    count, so a rerun node never counts a failure twice (decision 0044).
 
     ``task_id`` is ``tasks.id``. Raises :class:`AttemptError` when no such task exists or
     an argument is malformed. Only flushes.
     """
     _check(task_id, check_name, fingerprint)
+    if not isinstance(source, str) or not source or len(source) > SOURCE_MAX:
+        raise AttemptError(f"source must be 1 to {SOURCE_MAX} characters: {source!r}")
     if db_session.get(Task, task_id) is None:
         raise AttemptError(f"no task {task_id}")
-    db_session.add(Attempt(task_id=task_id, check_name=check_name, fingerprint=fingerprint))
-    db_session.flush()
+    seen = select(Attempt.id).where(
+        Attempt.task_id == task_id,
+        Attempt.check_name == check_name,
+        Attempt.fingerprint == fingerprint,
+        Attempt.source == source,
+    )
+    if db_session.scalar(seen) is None:
+        db_session.add(
+            Attempt(task_id=task_id, check_name=check_name, fingerprint=fingerprint, source=source)
+        )
+        db_session.flush()
     return attempt_count(task_id, check_name, fingerprint, db_session)
 
 

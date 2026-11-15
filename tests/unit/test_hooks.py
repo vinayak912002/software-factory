@@ -862,8 +862,10 @@ def test_runner_writes_a_guard_blocked_event_row_per_block(
     runner = _make_runner(url, ScriptedExecutor(url, outcome), prompts, Budget(1.0, 1.0))
     runner._on_event = database_event_sink(factory, context)
     spec = ModelSpec.for_role(runner.config, Role.IMPLEMENTER)
-    runner.run_session(Role.IMPLEMENTER, Path("b/T1.json"), "T1", spec, None)
+    result = runner.run_session(Role.IMPLEMENTER, Path("b/T1.json"), "T1", spec, None)
 
+    # The blocks also reach the chain on the result, which escalates on them (0044).
+    assert [b["action_id"] for b in result.guard_blocks] == ["a1", "a2"]
     with factory() as session:
         rows = session.scalars(select(Event).where(Event.kind == GUARD_EVENT_KIND)).all()
     assert len(rows) == 2
@@ -887,10 +889,11 @@ def test_runner_writes_no_guard_event_without_blocks(
     url, _ = proxy
     events: list[tuple[str, str, dict[str, Any]]] = []
     runner = _make_runner(url, ScriptedExecutor(url), prompts, events=events)
-    runner.run_session(
+    result = runner.run_session(
         Role.PLANNER, Path("b/T1.json"), "T1", ModelSpec.for_role(runner.config, Role.PLANNER), None
     )
     assert [kind for kind, _, _ in events if kind == GUARD_EVENT_KIND] == []
+    assert result.guard_blocks == []
 
 
 def test_record_event_rejects_non_json_data(engine: Engine) -> None:

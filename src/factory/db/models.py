@@ -316,10 +316,17 @@ class Task(Base):
 
 
 class Attempt(Base):
-    """One failed check, by error fingerprint (brief §7.10)."""
+    """One failed check, by error fingerprint (brief §7.10).
+
+    ``source`` names the attempt that failed, such as the test run ``attempt-2``, so
+    recording the same failure of the same attempt twice adds no row (decision 0044).
+    """
 
     __tablename__ = "attempts"
-    __table_args__ = (Index(None, "task_id", "check_name", "fingerprint"),)
+    __table_args__ = (
+        Index(None, "task_id", "check_name", "fingerprint"),
+        UniqueConstraint("task_id", "check_name", "fingerprint", "source"),
+    )
     _repr_fields = ("check_name", "fingerprint")
 
     id: Mapped[uuid.UUID] = _uuid_pk()
@@ -327,6 +334,7 @@ class Attempt(Base):
     check_name: Mapped[str] = mapped_column(String(64), nullable=False)
     #: SHA-256 hex digest of the normalized error.
     fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+    source: Mapped[str] = mapped_column(String(128), nullable=False)
     created_at: Mapped[datetime] = _created_at()
 
     task: Mapped[Task] = relationship(back_populates="attempts")

@@ -533,16 +533,16 @@ This plan covers all six epics for building the software factory. Each task is s
 
 #### E2-S1-T2. Stop code detection and graph integration
 - **Goal:** Graph nodes detect all seven stop codes from §7.10 and route to escalation.
-- **Files:** `src/factory/escalation/stop_codes.py`, `src/factory/graph/nodes.py`, `tests/unit/test_stop_codes.py`
+- **Files:** `src/factory/escalation/stop_codes.py`, `src/factory/graph/nodes.py`, `tests/unit/test_stop_codes.py`; also `src/factory/rpi/nodes.py`, `src/factory/graph/builder.py` (the `escalate` node), `src/factory/agents/runner.py`, `src/factory/agents/openhands_runner.py`, `tests/unit/test_hooks.py` (`SessionResult.guard_blocks`), `src/factory/db/models.py`, `src/factory/db/migrations/versions/0004_attempt_source.py`, `src/factory/checks/fingerprints.py`, `tests/unit/test_fingerprints.py`, `tests/unit/test_db_models.py`, `tests/integration/test_migrations.py` (`attempts.source`), decision 0044
 - **Done when:** `uv run pytest tests/unit/test_stop_codes.py` passes using `FakeAgentRunner`; each of the seven stop codes is triggered by its corresponding condition and routes to the escalation node.
 - **Depends on:** E2-S1-T1, E1-S6-T1
 - **Brief sections:** 7.10
 - **Subtasks:**
-  - [ ] Define `StopCode` enum: MISSING_INFO, CONFLICT, RETRY_LIMIT, LIMIT, PERMISSION, POLICY, SAFETY
-  - [ ] Implement detection for each: attempt count ≥ 3 → RETRY_LIMIT; raise_question → after every session run `import_questions(questions_dir(config.rpi_dir(...)), ...)` with the index's IDs, then any imported row → its code, and any invalid question file → SAFETY (decision 0029); hook block → POLICY; infra check → PERMISSION; agent flag → SAFETY; timer → LIMIT; budget → LIMIT
-  - [ ] Add the §7.10 critique rows: 3 `revise` verdicts → RETRY_LIMIT; `block` → the code in the verdict; Jira drift findings (E0-S7-T2) → MISSING_INFO; task budget → LIMIT
-  - [ ] Add conditional edge: `should_escalate(state) -> bool` routing to escalation node
-  - [ ] Unit tests with FakeAgentRunner scripted to trigger each stop code and each critique verdict; assert correct code and routing
+  - [x] Define `StopCode` enum: MISSING_INFO, CONFLICT, RETRY_LIMIT, LIMIT, PERMISSION, POLICY, SAFETY
+  - [x] Implement detection for each: attempt count ≥ 3 → RETRY_LIMIT; raise_question → after every session run `import_questions(questions_dir(config.rpi_dir(...)), ...)` with the index's IDs, then any imported row → its code, and any invalid question file → SAFETY (decision 0029); hook block → POLICY; infra check → PERMISSION; agent flag → SAFETY; timer → LIMIT; budget → LIMIT
+  - [x] Add the §7.10 critique rows: 3 `revise` verdicts → RETRY_LIMIT; `block` → the code in the verdict; Jira drift findings (E0-S7-T2) → MISSING_INFO; task budget → LIMIT
+  - [x] Add conditional edge: `should_escalate(state) -> bool` routing to escalation node
+  - [x] Unit tests with FakeAgentRunner scripted to trigger each stop code and each critique verdict; assert correct code and routing
 
 ---
 

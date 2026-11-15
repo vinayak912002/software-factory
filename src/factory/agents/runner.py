@@ -70,6 +70,11 @@ class SessionResult(BaseModel):
     #: ``ok``, ``error``, ``rejected``, or ``none`` (no result seen); times are ISO strings
     #: or ``None``; long argument strings are shortened.
     tool_calls: list[dict[str, Any]] = Field(default_factory=list)
+    #: Tool calls a builder guard blocked, as ``guards.guard_blocks_from_events`` reads
+    #: them (``guard``, ``rule``, ``reason``, ...). Any block escalates the task after
+    #: the session: ``secrets`` with ``STUCK-SAFETY``, the others with ``STUCK-POLICY``
+    #: (decision 0044).
+    guard_blocks: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class AgentRunner(Protocol):

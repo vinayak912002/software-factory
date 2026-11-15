@@ -129,7 +129,7 @@ def test_jira_key_unique_per_story(session: Session) -> None:
 
 def test_enum_stores_value(engine: Engine, session: Session) -> None:
     task = _task(session)
-    session.add(Attempt(task=task, check_name="lint", fingerprint="a" * 64))
+    session.add(Attempt(task=task, check_name="lint", fingerprint="a" * 64, source="attempt-1"))
     session.commit()
     with engine.connect() as conn:
         assert conn.exec_driver_sql("SELECT risk FROM tasks").scalar() == "high"
@@ -221,7 +221,7 @@ def test_session_record_and_cost(session: Session) -> None:
 
 def test_deleting_run_without_audit_rows_cascades(session: Session) -> None:
     task = _task(session)
-    session.add(Attempt(task=task, check_name="lint", fingerprint="b" * 64))
+    session.add(Attempt(task=task, check_name="lint", fingerprint="b" * 64, source="attempt-1"))
     session.add(PlanReview(task=task, round=1, reviewer=Reviewer.CRITIC, verdict=Verdict.PASS))
     session.commit()
     session.delete(session.scalars(select(Run)).one())
