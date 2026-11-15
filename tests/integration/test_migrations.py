@@ -1,4 +1,4 @@
-"""Alembic upgrade/downgrade against a real PostgreSQL 17 (E0-S3-T2, E1-S7-T2).
+"""Alembic upgrade/downgrade against a real PostgreSQL 17 (E0-S3-T2, E1-S7-T2, E1-S8-T1).
 
 Opt-in: set ``FACTORY_TEST_DATABASE_URL`` to a PostgreSQL database that holds none of
 the factory's tables. The test creates and drops them, so it never runs against
@@ -53,7 +53,7 @@ def test_upgrade_creates_all_tables_and_downgrade_drops_them(engine: Engine) -> 
     command.upgrade(cfg, "head")
     try:
         assert _factory_tables(engine) == set(metadata.tables)
-        assert _version(engine) == "0002"
+        assert _version(engine) == "0003"
         with engine.connect() as conn:
             rows = conn.execute(
                 text(
@@ -72,6 +72,15 @@ def test_upgrade_creates_all_tables_and_downgrade_drops_them(engine: Engine) -> 
         assert {"name": "uq_session_records_story_id_seq", "column_names": ["story_id", "seq"]} in [
             {"name": u["name"], "column_names": u["column_names"]} for u in uniques
         ]
+
+        for table in ("events", "session_records"):
+            columns = {c["name"]: c for c in inspect(engine).get_columns(table)}
+            assert columns["trace_id"]["nullable"] is False, table
+
+        command.downgrade(cfg, "-1")
+        assert _version(engine) == "0002"
+        for table in ("events", "session_records"):
+            assert "trace_id" not in {c["name"] for c in inspect(engine).get_columns(table)}
 
         command.downgrade(cfg, "-1")
         assert _version(engine) == "0001"
@@ -150,6 +159,37 @@ def test_upgrade_numbers_existing_records_in_their_old_order(engine: Engine) -> 
             conn.execute(text("UPDATE session_records SET seq = 1 WHERE seq = 2"))
     finally:
         with engine.begin() as conn:
+            conn.execute(text("DELETE FROM session_records"))
+            conn.execute(text("DELETE FROM stories"))
+            conn.execute(text("DELETE FROM runs"))
+        command.downgrade(cfg, "base")
+    assert _factory_tables(engine) == set()
+
+
+def test_upgrade_gives_existing_rows_their_run_trace_id(engine: Engine) -> None:
+    """0003 backfills ``trace_id`` with the run UUID's 32 hex digits (decision 0042)."""
+    cfg = Config(str(ALEMBIC_INI))
+    command.upgrade(cfg, "0001")
+    try:
+        _insert_0001_records(engine)
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "INSERT INTO events (id, run_id, kind, message, data) VALUES"
+                    " ('53000000-0000-4000-8000-000000000001', :run, 'k', 'm', '{}')"
+                ),
+                {"run": RUN_ID},
+            )
+        command.upgrade(cfg, "head")
+        with engine.connect() as conn:
+            ids = {
+                table: set(conn.execute(text(f"SELECT trace_id FROM {table}")).scalars())
+                for table in ("events", "session_records")
+            }
+        assert ids == {t: {RUN_ID.replace("-", "")} for t in ("events", "session_records")}
+    finally:
+        with engine.begin() as conn:
+            conn.execute(text("DELETE FROM events"))
             conn.execute(text("DELETE FROM session_records"))
             conn.execute(text("DELETE FROM stories"))
             conn.execute(text("DELETE FROM runs"))

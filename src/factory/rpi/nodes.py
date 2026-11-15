@@ -61,6 +61,7 @@ from factory.db.models import Role, SessionStatus, StopCode
 from factory.escalation.questions import QuestionError, questions_dir, read_question_file
 from factory.jira.plan_loader import Task
 from factory.observability.events import EventSink
+from factory.observability.tracing import Tracing
 from factory.records.schema import session_name
 from factory.records.sink import (
     HandoffLookup,
@@ -236,6 +237,9 @@ class RpiContext:
     ``on_record`` receives each session's handoff record, and ``handoff_lookup`` gives the
     records each bundle carries (in place of the fixed ``handoff_records``). ``snapshot``
     reads the worktree for ``verified``; it is used only when ``on_record`` is set.
+
+    ``tracing`` puts each session that runs (not one reused on a rerun) in a session
+    span, with a child span per tool call (decision 0042).
     """
 
     config: FactoryConfig
@@ -254,6 +258,7 @@ class RpiContext:
     on_record: RecordSink | None = None
     handoff_lookup: HandoffLookup | None = None
     snapshot: Callable[[Path], WorktreeSnapshot] = snapshot_worktree
+    tracing: Tracing | None = None
 
 
 #: The role that runs each session step.
@@ -452,7 +457,7 @@ class _Chain:
             self.ctx.config, role, replan=state["replan"] and role == Role.IMPLEMENTER
         )
         before = self.ctx.snapshot(self.ctx.worktree) if self.ctx.on_record else None
-        result = self.ctx.runner.run_session(role, bundle, state["task_key"], model, schema)
+        result = self.run_traced(state, step, n, role, bundle, model, schema)
         changes = None
         if before is not None:
             after = self.ctx.snapshot(self.ctx.worktree)
@@ -481,6 +486,37 @@ class _Chain:
             },
         )
         return n, result, record
+
+    def run_traced(
+        self,
+        state: RpiState,
+        step: str,
+        n: int,
+        role: Role,
+        bundle: Path,
+        model: ModelSpec,
+        schema: type[BaseModel] | None,
+    ) -> SessionResult:
+        """Run the session, inside a session span when tracing is on."""
+        tracing = self.ctx.tracing
+        task = state["task_key"]
+        if tracing is None:
+            return self.ctx.runner.run_session(role, bundle, task, model, schema)
+        name = session_name(state["run_id"], state["story_key"], task, role, n)
+        with tracing.session(
+            state["run_id"],
+            name,
+            role=role.value,
+            task=task,
+            story=state["story_key"],
+            attempt=n,
+            model=model.model,
+            tier=model.tier,
+            step=step,
+        ) as span:
+            result = self.ctx.runner.run_session(role, bundle, task, model, schema)
+            tracing.end_session(span, result)
+        return result
 
     def record(
         self, state: RpiState, step: str, n: int, tests: dict[str, Any] | None = None

@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import functools
+import json
 import logging
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
@@ -51,6 +52,7 @@ from factory.agents.proxy_keys import ProxyAdminClient, ProxyError, SessionKey
 from factory.agents.runner import ModelSpec, SessionResult
 from factory.config import FactoryConfig, Prices
 from factory.db.models import CostMethod, Role, SessionStatus, StopCode
+from factory.observability.tracing import Scrubber
 from factory.records.schema import AgentNotes
 
 if TYPE_CHECKING:
@@ -142,6 +144,8 @@ class ExecutionOutcome(BaseModel):
     error_detail: str | None = None
     #: Tool calls a guard blocked, as ``guards.guard_blocks_from_events`` reads them.
     guard_blocks: list[dict[str, Any]] = Field(default_factory=list)
+    #: Every tool call, as :func:`tool_calls_from_events` reads them (decision 0042).
+    tool_calls: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class SessionExecutor(Protocol):
@@ -290,6 +294,78 @@ def _finish_response(
     return dict(parsed)
 
 
+#: Longest argument string kept in a tool-call record.
+MAX_TOOL_ARGUMENT_CHARS = 500
+
+
+def _short_arguments(value: Any) -> Any:
+    if isinstance(value, str) and len(value) > MAX_TOOL_ARGUMENT_CHARS:
+        return f"{value[:MAX_TOOL_ARGUMENT_CHARS]}... [{len(value)} chars]"
+    if isinstance(value, dict):
+        return {str(k): _short_arguments(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_short_arguments(v) for v in value]
+    return value
+
+
+def _tool_arguments(event: Any) -> dict[str, Any]:
+    raw = getattr(getattr(event, "tool_call", None), "arguments", None)
+    try:
+        parsed = json.loads(raw) if isinstance(raw, str) else None
+    except ValueError:
+        parsed = None
+    if not isinstance(parsed, dict):
+        action = getattr(event, "action", None)
+        parsed = action.model_dump(mode="json", exclude={"kind"}) if action is not None else {}
+    return dict(parsed)
+
+
+def tool_calls_from_events(events: Sequence[Any]) -> list[dict[str, Any]]:
+    """One plain-JSON record per tool call, in call order (decision 0042).
+
+    The result of each call is matched by ``tool_call_id``. Argument strings are
+    shortened and credential shapes removed. The ``finish`` call's arguments are left
+    out, because they hold the agent's free-text notes.
+    """
+    from openhands.sdk.event import (
+        ActionEvent,
+        AgentErrorEvent,
+        ObservationEvent,
+        UserRejectObservation,
+    )
+
+    scrubber = Scrubber()
+    calls: list[dict[str, Any]] = []
+    by_id: dict[str, dict[str, Any]] = {}
+    for event in events:
+        if isinstance(event, ActionEvent):
+            arguments = {} if event.tool_name == FINISH_TOOL_NAME else _tool_arguments(event)
+            call: dict[str, Any] = {
+                "tool": event.tool_name,
+                "call_id": event.tool_call_id,
+                "arguments": scrubber.value(_short_arguments(arguments)),
+                "status": "none",
+                "started_at": event.timestamp,
+                "ended_at": None,
+            }
+            calls.append(call)
+            by_id[event.tool_call_id] = call
+            continue
+        if isinstance(event, ObservationEvent):
+            status = "error" if getattr(event.observation, "is_error", False) else "ok"
+        elif isinstance(event, UserRejectObservation):
+            status = "rejected"
+        elif isinstance(event, AgentErrorEvent):
+            status = "error"
+        else:
+            continue
+        found = by_id.get(event.tool_call_id)
+        if found is not None and found["ended_at"] is None:
+            found["status"] = status
+            found["ended_at"] = event.timestamp
+    return calls
+
+
 def outcome_from_conversation(
     conversation: LocalConversation,
     output_schema: type[BaseModel] | None,
@@ -324,6 +400,7 @@ def outcome_from_conversation(
         error_code=error_code,
         error_detail=error_detail,
         guard_blocks=guard_blocks_from_events(events),
+        tool_calls=tool_calls_from_events(events),
     )
 
 
@@ -610,4 +687,5 @@ class OpenHandsAgentRunner:
             model=model.model,
             structured_output=outcome.structured_output,
             agent_notes=outcome.agent_notes,
+            tool_calls=outcome.tool_calls,
         )

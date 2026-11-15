@@ -501,16 +501,16 @@ This plan covers all six epics for building the software factory. Each task is s
 
 #### E1-S8-T1. OpenTelemetry setup and Langfuse exporter
 - **Goal:** Every run, stage, story, agent session, and tool call has an OTel span exported to Langfuse.
-- **Files:** `src/factory/observability/tracing.py`, `src/factory/observability/__init__.py`, `tests/integration/test_tracing.py`
+- **Files:** `src/factory/observability/tracing.py`, `src/factory/observability/__init__.py`, `tests/integration/test_tracing.py`; extended in the task (decision 0042): `src/factory/agents/runner.py` and `src/factory/agents/openhands_runner.py` (`SessionResult.tool_calls`), `src/factory/rpi/nodes.py` (`RpiContext.tracing`), `src/factory/db/models.py` and migration `0003_trace_ids.py` (`trace_id` columns), `tests/unit/test_openhands_runner.py`, `tests/integration/test_e2e_smoke.py`, `tests/integration/test_migrations.py`
 - **Done when:** Running the smoke-pack end-to-end test with `LANGFUSE_HOST` set produces visible traces in Langfuse; `uv run pytest tests/integration/test_tracing.py` passes; secrets never appear in span attributes.
 - **Depends on:** E1-S6-T3
 - **Brief sections:** 7.11
 - **Subtasks:**
-  - [ ] Configure OTLP exporter pointing at `LANGFUSE_HOST`
-  - [ ] Define span hierarchy: run → stage → story → session → tool call
-  - [ ] Scrub `password`, `token`, `secret`, `key` from all span attributes before export
-  - [ ] Add `trace_id` to every `events` row and `session_records` row
-  - [ ] Integration test: run smoke pack, assert spans exist in Langfuse via API; assert no secret values in attributes
+  - [x] Configure OTLP exporter pointing at `LANGFUSE_HOST`
+  - [x] Define span hierarchy: run → stage → story → session → tool call
+  - [x] Scrub `password`, `token`, `secret`, `key` from all span attributes before export
+  - [x] Add `trace_id` to every `events` row and `session_records` row
+  - [x] Integration test: run smoke pack, assert spans exist in Langfuse via API; assert no secret values in attributes
 
 ---
 

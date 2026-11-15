@@ -65,6 +65,11 @@ class SessionResult(BaseModel):
     model: str = Field(min_length=1)
     structured_output: dict[str, Any] | None = None
     agent_notes: dict[str, Any] = Field(default_factory=dict)
+    #: The session's tool calls in order, for tracing (decision 0042). Each is
+    #: ``{tool, call_id, arguments, status, started_at, ended_at}``: ``status`` is
+    #: ``ok``, ``error``, ``rejected``, or ``none`` (no result seen); times are ISO strings
+    #: or ``None``; long argument strings are shortened.
+    tool_calls: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class AgentRunner(Protocol):

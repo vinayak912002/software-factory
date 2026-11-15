@@ -3,13 +3,63 @@
 | Epic | Status | Tasks done |
 |---|---|---|
 | E0 | Done | 13 of 13 |
-| E1 | In progress | 15 of 16 |
+| E1 | Done | 16 of 16 |
 | E2 | Not started | 0 of 12 |
 | E3 | Not started | 0 of 13 |
 | E4 | Not started | 0 of 10 |
 | E5 | Not started | 0 of 5 |
 
-Next task: E1-S8-T1
+Next task: E2-S1-T1
+
+---
+
+## 2026-11-15 · E1-S8-T1 · OpenTelemetry setup and Langfuse exporter · Done
+
+- Commit: the commit titled "E1-S8-T1: tracing with Langfuse export and secret scrubbing"
+- Files changed:
+  - New: src/factory/observability/tracing.py, src/factory/db/migrations/versions/0003_trace_ids.py, tests/integration/test_tracing.py, docs/decisions/0042-tracing-and-langfuse-export.md.
+  - Changed: src/factory/observability/__init__.py (exports), CLAUDE.md (layout, tracing command), docs/build-plan.md (subtasks ticked, Files extended).
+  - Outside the Files list, and why (decision 0042 items 3, 4, 8):
+    - src/factory/agents/runner.py, src/factory/agents/openhands_runner.py, and tests/unit/test_openhands_runner.py: tool-call spans need the session's tool calls, so `SessionResult.tool_calls` and `tool_calls_from_events` were added.
+    - src/factory/rpi/nodes.py: the session span is opened through `RpiContext(tracing=)` in `run_traced`.
+    - src/factory/db/models.py and migration 0003: the `trace_id` columns.
+    - tests/integration/test_migrations.py: head is now 0003, and a backfill test was added.
+    - tests/integration/test_e2e_smoke.py: `SmokeFactory(tracing=)` opens the run, stage, and story spans.
+- Design (decision 0042):
+  - A run's trace ID is its run UUID, and the run span's span ID is derived from the run ID. A resume in a new process therefore stays in one trace, and each stage span always names the run span as its parent.
+  - The levels are run → stage (`traced_stage_nodes`) → story → session (`RpiContext.tracing`) → tool call (one span per `SessionResult.tool_calls` entry, at the SDK's times).
+  - A session reused from its saved file gets no new span.
+  - Agent notes, structured outputs, and the `finish` call's arguments never go on a span.
+  - Scrubbing happens when an attribute is set and again in the exporter (`ScrubbingSpanExporter`). It removes secret-named keys (by whole words, so `input_tokens` is kept), every `SecretStr` value in the environment plus the Langfuse keys, and credential shapes such as Bearer tokens, `sk-` keys, GitHub tokens, URL passwords, and `password=`.
+  - `trace_id` on `events` and `session_records` is filled from `run_id` by a column default, and older rows are backfilled exactly.
+- Checks:
+  - Done-when: `uv run pytest tests/integration/test_tracing.py` → `23 passed, 1 skipped in 12.83s` (the skip is the Langfuse export). With `--env-file .env`, together with the smoke tests: `36 passed in 40.87s`. That run includes `test_smoke_run_trace_is_visible_in_langfuse`: the smoke run was exported over OTLP to the local Langfuse 4.70.1, and `GET /api/public/v2/observations?traceId=<run hex>` returned exactly 20 observations (1 run, 6 stages, 1 story, 10 sessions as `AGENT`, 2 tool calls as `TOOL`) with the right parent links. None of the 6 planted secrets, the Langfuse secret key, or the agent's note text appear in the returned JSON. The `events` and `session_records` rows carry the same trace ID. Latest smoke trace: `http://localhost:3000/project/software-factory/traces/e3b1c3cbadb94af0b7e8364daaaed92e`.
+  - In-memory tests: the hierarchy and parents; one trace equal to the run UUID; tool-span times from the SDK (1.5 s); secrets and notes absent; a stage opened with no run span, or under an unrelated span, still joins the run; a kill and resume give 2 run spans with the same ID (the first `ERROR`), 2 build spans, and still exactly 10 session spans; the exporter scrubs spans written straight through the tracer (attributes, events, status).
+  - Runner: `tests/unit/test_openhands_runner.py` → `32 passed`. Real SDK events (`ActionEvent`, `ObservationEvent`, `UserRejectObservation`, `AgentErrorEvent`) give call order and ok, rejected, error, and none statuses; arguments are scrubbed and shortened; `finish` has empty arguments; a call whose JSON does not parse falls back to the action.
+  - Migrations on PostgreSQL: `test_migrations.py` → `3 passed`. On the dev database: `alembic upgrade head` (0002 → 0003), then `check` gave "No new upgrade operations detected." The dev database is at `0003`.
+  - Mutation checks (originals restored): exporter does not scrub `1 failed`; secret names matched by substring `2 failed`; stage parent taken from the context `1 failed` (after a test was added; it survived at first); run span IDs not forced `2 failed`; no tool spans `1 failed`; tool times ignored `1 failed`; story always under the run `2 failed`; random `trace_id` `1 failed`; runner drops tool calls `1 failed`; `finish` arguments kept `1 failed`; runner arguments not scrubbed `1 failed`; RPI sessions not traced `2 failed`.
+  - `uv run --env-file .env pytest` → `952 passed, 9 skipped in 119.57s` (the skips are the builder-image tests). `uv run mypy src/` → `Success: no issues found in 51 source files`. `mypy --strict` on the 4 changed or new test files passes. `ruff check src/ tests/ hooks/` → `All checks passed!`. `ruff format --check` → `113 files already formatted`. Real-pack `factory check` → `READY`.
+- **E1 done criteria (§12.3)**, all run this session:
+  - *One smoke-pack task runs through research, plan, critique, implement, and the test runner in a container*:
+    - `tests/integration/test_e2e_smoke.py` passes, and with PostgreSQL it also runs the checkpointer variant. Both tasks run all four RPI steps and the test runner.
+    - The smoke run's test-runner commands go to a scripted executor, not Docker. The real container path was rebuilt and run separately: `docker build -f containers/builder/Dockerfile -t factory-builder .`, then `FACTORY_TEST_BUILDER_IMAGE=factory-builder uv run --env-file .env pytest tests/integration/test_builder_container.py` → `9 passed in 34.40s`. Those tests cover the test runner in the image, the guards as SDK hooks, the spec server, the non-root user, the read-only runtime, and no secrets in the image.
+    - No run puts a real model session in the container yet: `BuilderContainerExecutor` is a stub, and the smoke run uses `FakeAgentRunner`.
+  - *Its full trace appears in Langfuse*: yes, as above (20 observations read back through the API).
+  - *A test killed mid-run resumes correctly*: `tests/integration/test_checkpointer.py` (PostgreSQL) → `12 passed in 8.82s`, including `test_killed_after_node_2_resumes_from_node_3`. The smoke run's kill-during-build test passes too, and so does its traced variant (no session repeated).
+- Decisions: 0042. Every item was decided inside the task, so flag any that are wrong. Notable ones:
+  - The trace ID is the run UUID itself.
+  - The factory uses its own `TracerProvider`, not the global one.
+  - Tool-call spans are built after the session returns, from the SDK's event times.
+  - Test runs and bundle builds get no span, because they are not one of §7.11's levels.
+- Issues found: Langfuse 4 runs in "events_only" mode, so `/api/public/traces`, `/sessions`, and v1 `/observations` return 404. Only `/api/public/v2/observations` reads traces back (decision 0042).
+- Open questions:
+  - Carried over: decision 0041's strictness for planner and critic notes; the Rust toolchain in the builder image; the placeholder `app_repo`; package downloads under `network: none`; which task commits a task's code (`commit_sha`). To check in E2-S2-T3: the SDK's per-step prompt tokens and the model's context window.
+- Notes for the next task (E2-S1-T1):
+  - E1 is done.
+  - `events` and `session_records` rows now have a `trace_id`, filled automatically.
+  - Any new driver of the run graph should open `Tracing.run(run_id)` around each `invoke` and call `tracing.shutdown()` at exit.
+  - `RpiContext(tracing=)` traces sessions.
+  - When `BuilderContainerExecutor` is built, it must return `ExecutionOutcome.tool_calls`.
 
 ---
 

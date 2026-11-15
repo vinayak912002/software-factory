@@ -39,6 +39,7 @@ from factory.agents.openhands_runner import (
     sdk_model_name,
     session_cost,
     split_finish,
+    tool_calls_from_events,
 )
 from factory.agents.proxy_keys import ProxyAdminClient
 from factory.agents.runner import AgentRunner, ModelSpec
@@ -381,6 +382,113 @@ def test_session_result_carries_the_agent_notes(
     result, _ = _run_with_spend(url, state, prompts, outcome, spend=0.05)
     assert result.agent_notes == FULL_NOTES
     assert result.structured_output is None
+
+
+def test_session_result_carries_the_tool_calls(
+    proxy: tuple[str, FakeProxyState], prompts: Path
+) -> None:
+    url, state = proxy
+    calls = [
+        {
+            "tool": "terminal",
+            "call_id": "c1",
+            "arguments": {"command": "ls"},
+            "status": "ok",
+            "started_at": None,
+            "ended_at": None,
+        }
+    ]
+    outcome = ExecutionOutcome(
+        status=SessionStatus.DONE,
+        llm_calls=1,
+        priced_calls=1,
+        sdk_cost_usd=0.05,
+        tool_calls=calls,
+    )
+    result, _ = _run_with_spend(url, state, prompts, outcome, spend=0.05)
+    assert result.tool_calls == calls
+
+
+def test_tool_calls_are_read_from_sdk_events_in_call_order() -> None:
+    """Each call is matched to its result by call ID; secrets and ``finish`` notes stay out."""
+    from openhands.sdk.event import (
+        ActionEvent,
+        AgentErrorEvent,
+        ObservationEvent,
+        UserRejectObservation,
+    )
+    from openhands.sdk.llm.message import MessageToolCall
+    from openhands.tools.terminal import TerminalAction, TerminalObservation
+
+    def action(call_id: str, tool: str, arguments: str, at: str) -> ActionEvent:
+        return ActionEvent(
+            thought=[],
+            action=TerminalAction(command="ignored when arguments parse"),
+            tool_name=tool,
+            tool_call_id=call_id,
+            tool_call=MessageToolCall(
+                id=call_id, name=tool, arguments=arguments, origin="completion"
+            ),
+            llm_response_id="r1",
+            timestamp=at,
+        )
+
+    secret = "sk-" + "s" * 30
+    events = [
+        action("c1", "terminal", '{"command": "ls src"}', "2026-11-15T10:00:00"),
+        action(
+            "c2",
+            "terminal",
+            '{"command": "echo ' + secret + '", "api_key": "abc12345"}',
+            "2026-11-15T10:00:02",
+        ),
+        action(
+            "c3",
+            "file_editor",
+            '{"path": "a.py", "file_text": "' + "x" * 900 + '"}',
+            "2026-11-15T10:00:04",
+        ),
+        action("c4", "terminal", "not json", "2026-11-15T10:00:06"),
+        action("c5", "finish", '{"agentNotes": {"summary": "free text"}}', "2026-11-15T10:00:08"),
+        ObservationEvent(
+            tool_name="terminal",
+            tool_call_id="c1",
+            action_id="a1",
+            observation=TerminalObservation.from_text("src", command="ls src"),
+            timestamp="2026-11-15T10:00:01",
+        ),
+        UserRejectObservation(
+            tool_name="terminal",
+            tool_call_id="c2",
+            action_id="a2",
+            rejection_reason="guard",
+            timestamp="2026-11-15T10:00:03",
+        ),
+        AgentErrorEvent(
+            tool_name="file_editor",
+            tool_call_id="c3",
+            error="boom",
+            timestamp="2026-11-15T10:00:05",
+        ),
+    ]
+    calls = tool_calls_from_events(events)
+    assert [(c["tool"], c["call_id"], c["status"]) for c in calls] == [
+        ("terminal", "c1", "ok"),
+        ("terminal", "c2", "rejected"),
+        ("file_editor", "c3", "error"),
+        ("terminal", "c4", "none"),
+        ("finish", "c5", "none"),
+    ]
+    assert calls[0]["arguments"] == {"command": "ls src"}
+    assert (calls[0]["started_at"], calls[0]["ended_at"]) == (
+        "2026-11-15T10:00:00",
+        "2026-11-15T10:00:01",
+    )
+    assert secret not in str(calls[1]) and calls[1]["arguments"]["api_key"] == "[REDACTED]"
+    assert len(calls[2]["arguments"]["file_text"]) < 600
+    assert calls[3]["arguments"]["command"] == "ignored when arguments parse"  # from the action
+    assert calls[4]["arguments"] == {}  # the finish call holds the agent's notes
+    assert calls[3]["ended_at"] is None
 
 
 def test_proxy_spend_mismatch_logs_event_with_both_numbers(

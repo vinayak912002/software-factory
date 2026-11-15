@@ -2,7 +2,9 @@
 
 Every session saves its §7.8 handoff record to ``session_records`` through
 ``database_record_sink``, and each bundle carries the records ``database_handoff_lookup``
-finds (E1-S7-T3), so SMOKE-4's bundles hold SMOKE-3's records.
+finds (E1-S7-T3), so SMOKE-4's bundles hold SMOKE-3's records. With ``tracing`` set,
+the run, each stage, the story, each session, and each tool call get a span (E1-S8-T1;
+``tests/integration/test_tracing.py``).
 
 The smoke pack (``tests/fixtures/smoke-pack/``) has the format of a full pack: 3 BRs,
 4 ACs, 2 hidden scenarios, and a Jira Cloud v3 recording with 1 epic, 1 story, and 2
@@ -28,6 +30,7 @@ import subprocess
 import sys
 import uuid
 from collections.abc import Callable, Iterator, Mapping
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, cast
@@ -69,6 +72,7 @@ from factory.graph.state import (
 from factory.graph.worktree import create_worktree, ensure_app_clone, snapshot_pack
 from factory.jira.plan_loader import Task, load_plan_from_recording
 from factory.observability.events import EventContext, database_event_sink
+from factory.observability.tracing import Tracing, traced_stage_nodes
 from factory.records.schema import session_name
 from factory.records.sink import database_handoff_lookup, database_record_sink
 from factory.rpi.nodes import (
@@ -259,6 +263,7 @@ class SmokeFactory:
     )
     approvals: list[tuple[str, int]] = field(default_factory=list)
     runners: list[FakeAgentRunner] = field(default_factory=list)
+    tracing: Tracing | None = None
     _index: SpecIndex | None = None
 
     @property
@@ -279,7 +284,13 @@ class SmokeFactory:
         out: dict[Stage, Node] = dict(NODES)
         for stage, body in real.items():
             out[stage] = cast(Node, _stage_node(stage, body))
-        return out
+        return traced_stage_nodes(out, self.tracing)
+
+    def run_span(self, run_id: str) -> AbstractContextManager[object]:
+        return self.tracing.run(run_id) if self.tracing else nullcontext()
+
+    def story_span(self, run_id: str, story: str) -> AbstractContextManager[object]:
+        return self.tracing.story(run_id, story) if self.tracing else nullcontext()
 
     def run_row(self, session: Session, state: RunState) -> RunRow:
         row = session.get(RunRow, uuid.UUID(state["run_id"]))
@@ -380,16 +391,21 @@ class SmokeFactory:
             runner = FakeAgentRunner(self.scripts, workdir=worktree)
             self.runners.append(runner)
             current = {k: state["tasks"][k] for k in story["task_keys"]}
-            for key in _dependency_order(current):
-                task_state = current[key]
-                if task_state["status"] == "done":
-                    continue
-                if any(current[d]["status"] != "done" for d in task_state["depends_on"]):
-                    continue
-                final = self.run_task(state, plan[key], runner, worktree, snapshot)
-                status = _TASK_STATUS[final["status"]]
-                current[key] = {**task_state, "status": status, "attempts": final["test_runs"]}
-                tasks[key] = current[key]
+            with self.story_span(state["run_id"], story_key):
+                for key in _dependency_order(current):
+                    task_state = current[key]
+                    if task_state["status"] == "done":
+                        continue
+                    if any(current[d]["status"] != "done" for d in task_state["depends_on"]):
+                        continue
+                    final = self.run_task(state, plan[key], runner, worktree, snapshot)
+                    status = _TASK_STATUS[final["status"]]
+                    current[key] = {
+                        **task_state,
+                        "status": status,
+                        "attempts": final["test_runs"],
+                    }
+                    tasks[key] = current[key]
             blocked = any(t["status"] == "escalated" for t in current.values())
             stories[story_key] = {
                 **story,
@@ -435,6 +451,7 @@ class SmokeFactory:
             on_verdict=database_verdict_sink(self.session_factory, ids),
             on_record=database_record_sink(self.session_factory),
             handoff_lookup=database_handoff_lookup(self.session_factory),
+            tracing=self.tracing,
         )
         graph = compile_rpi_graph(make_rpi_nodes(ctx), checkpointer=self.checkpointer)
         thread: RunnableConfig = {
@@ -599,12 +616,14 @@ def make_factory(
     checkpointer: Checkpointer,
     crash_on: int | None = None,
     scripts: Mapping[tuple[str, Role, int], SessionResult | FakeSession] | None = None,
+    tracing: Tracing | None = None,
 ) -> SmokeFactory:
     factory = SmokeFactory(
         config=config,
         session_factory=sessionmaker(engine),
         executor=SmokeExecutor(crash_on),
         checkpointer=checkpointer,
+        tracing=tracing,
     )
     if scripts is not None:
         factory.scripts = scripts
@@ -613,7 +632,8 @@ def make_factory(
 
 def run_to_end(factory: SmokeFactory, run_id: str) -> RunState:
     graph = compile_smoke_graph(factory)
-    graph.invoke(new_run_state(run_id), stage_thread(run_id))
+    with factory.run_span(run_id):
+        graph.invoke(new_run_state(run_id), stage_thread(run_id))
     return validate_run_state(dict(graph.get_state(stage_thread(run_id)).values))
 
 

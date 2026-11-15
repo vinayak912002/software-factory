@@ -195,6 +195,19 @@ def _created_at() -> Mapped[datetime]:
     return mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
 
+def _run_trace_id(context: Any) -> str:
+    """The run's trace ID: its run UUID as 32 hex digits (decision 0042).
+
+    The same value as ``factory.observability.tracing.trace_id_hex(run_id)``, which is
+    the ID of the run's trace in Langfuse.
+    """
+    return uuid.UUID(str(context.get_current_parameters()["run_id"])).hex
+
+
+def _trace_id() -> Mapped[str]:
+    return mapped_column(String(32), nullable=False, default=_run_trace_id)
+
+
 def _updated_at() -> Mapped[datetime]:
     return mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
@@ -333,6 +346,8 @@ class Event(Base):
     kind: Mapped[str] = mapped_column(String(64), nullable=False)
     message: Mapped[str] = mapped_column(Text, nullable=False, default="")
     data: Mapped[dict[str, Any]] = mapped_column(JsonType, default=dict, nullable=False)
+    #: The run's trace in Langfuse; set from ``run_id`` on insert.
+    trace_id: Mapped[str] = _trace_id()
     created_at: Mapped[datetime] = _created_at()
 
 
@@ -368,6 +383,8 @@ class SessionRecord(Base):
     agent_notes: Mapped[dict[str, Any]] = mapped_column(JsonType, default=dict, nullable=False)
     #: True once trimmed to ``verified`` + ``followUps`` (brief §7.8).
     trimmed: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    #: The run's trace in Langfuse; set from ``run_id`` on insert.
+    trace_id: Mapped[str] = _trace_id()
     created_at: Mapped[datetime] = _created_at()
 
 
