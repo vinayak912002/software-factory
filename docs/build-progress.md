@@ -3,13 +3,39 @@
 | Epic | Status | Tasks done |
 |---|---|---|
 | E0 | Done | 13 of 13 |
-| E1 | In progress | 12 of 15 |
+| E1 | In progress | 13 of 15 |
 | E2 | Not started | 0 of 11 |
 | E3 | Not started | 0 of 13 |
 | E4 | Not started | 0 of 10 |
 | E5 | Not started | 0 of 5 |
 
-Next task: E1-S7-T1
+Next task: E1-S7-T2
+
+---
+
+## 2026-11-15 · E1-S7-T1 · Session record write, read, and validate · Done
+
+- Commit: 3800750
+- Files changed:
+  - New: src/factory/records/schema.py, src/factory/records/store.py, tests/unit/test_records.py, docs/decisions/0036-session-handoff-records.md.
+  - Changed: CLAUDE.md (layout), docs/build-plan.md (subtasks ticked).
+- Checks:
+  - `uv run pytest tests/unit/test_records.py` → `54 passed in 0.70s`. A note naming `src/app/cache.py` that is not in `filesChanged` raises `ValidationError` ("agentNotes.summary names file 'src/app/cache.py', not in filesChanged"). A valid record round-trips through `session_records` on SQLite with foreign keys on, and `get_records` returns the identical `SessionRecord`.
+  - Mutation checks (originals restored): notes check off `8 failed`; test tags unchecked `3 failed`; file suffix not at a `/` boundary `1 failed`; no task filter in lookup `1 failed`; no idempotency `2 failed`; story lookup ignores the run `1 failed`; task lookup ignores the story `1 failed`.
+  - `uv run pytest` → `885 passed, 15 skipped in 64.68s`. `uv run mypy src/` → `Success: no issues found in 47 source files`; `mypy --strict tests/unit/test_records.py` passes. `ruff check src/ tests/ hooks/` → `All checks passed!`; `ruff format --check` → `106 files already formatted`. Real-pack `factory check` → `READY`.
+  - Not run: PostgreSQL (JSONB) round-trip, because `FACTORY_TEST_DATABASE_URL` is not set. Docker was not running; this task does not need it.
+- Decisions: 0036. Every item was decided inside the task, so flag any that are wrong. Notable ones:
+  - Session name `<run-uuid>/<story-key>/<task-key or ->/<role>/<attempt>`.
+  - The §7.8 reference check runs inside Pydantic validation (so a bad record is never saved). `unverified_references` gives the same findings without raising. Files are tokens with a known extension; tests are `@AC-xxx[:slice]` tags; a bare `@AC-xxx` covers a ran slice.
+  - `commit` may be `null` (sessions with no commit).
+  - The plan's `get_record` is `get_records` (a list), because a task has a record per role and attempt. There is no "latest" helper.
+- Issues found:
+  - `created_at` ties: SQLite has one-second resolution, and PostgreSQL's `now()` is the transaction start. Records saved together are ordered by attempt, then session name, not by save order.
+- Open questions:
+  - **New:** should records keep their save order with a sequence column (a migration), for E1-S7-T2's "oldest"?
+  - **New:** no task yet saves a record at the end of each session, passes records into bundles, or renders them into the story's progress file in git (§7.8). Which task should own each?
+  - Carried over: which task commits a task's code (`commit_sha`); the Rust toolchain in the builder image; the placeholder `app_repo`; package downloads under `network: none`.
+- Notes for the next task: `factory.records.store` takes an open `Session` and only flushes. `SessionRecordRow.trimmed` exists and is still always `false`. A trimmed record (only `session`, `status`, `verified.commit`, `verified.filesChanged`, `agentNotes.followUps`) still validates as a `SessionRecord`, because every other field has a default. `get_records` reads rows through `SessionRecord.model_validate`, so the reference check runs again on read: trimming keeps `followUps` and `filesChanged`, and a follow-up naming a test that ran will fail on read once `tests` is dropped. Handle this in T2, for example by reading trimmed rows without the check. Order within one `created_at` is attempt, then session name.
 
 ---
 
