@@ -462,11 +462,11 @@ This plan covers all six epics for building the software factory. Each task is s
 - **Depends on:** E0-S3-T2, E1-S2-T1
 - **Brief sections:** 7.8
 - **Subtasks:**
-  - [ ] Define `SessionRecord` Pydantic model matching the schema in §7.8
-  - [ ] Implement `save_record(record, db_session)` writing to `session_records`
-  - [ ] Implement `get_record(story_id, task_id, db_session)` by exact ID lookup (never similarity)
-  - [ ] Implement validator: flag notes naming files not in diff or tests not in checks
-  - [ ] Unit tests: valid round-trip, invalid file reference raises, exact lookup
+  - [x] Define `SessionRecord` Pydantic model matching the schema in §7.8
+  - [x] Implement `save_record(record, db_session)` writing to `session_records`
+  - [x] Implement `get_record(story_id, task_id, db_session)` by exact ID lookup (never similarity)
+  - [x] Implement validator: flag notes naming files not in diff or tests not in checks
+  - [x] Unit tests: valid round-trip, invalid file reference raises, exact lookup
 
 #### E1-S7-T2. Record trimming for long stories
 - **Goal:** When a story accumulates more than 10 records, older ones are trimmed to `verified` + `followUps` only.
