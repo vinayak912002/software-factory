@@ -73,6 +73,7 @@ from factory.agents.runner import AgentRunner, ModelSpec, SessionResult
 from factory.checks.fingerprints import CHECK_NAME_MAX, error_fingerprint
 from factory.checks.limits import CostEntry, CostSink, session_limit
 from factory.checks.plan_checks import DriftFinding, glob_match
+from factory.checks.watchdog import SESSION_STARTED_EVENT
 from factory.config import FactoryConfig
 from factory.db.models import Role, SessionStatus, StopCode
 from factory.escalation.questions import ImportResult, questions_dir
@@ -527,6 +528,11 @@ class _Chain:
             self.ctx.config, role, replan=state["replan"] and role == Role.IMPLEMENTER
         )
         before = self.ctx.snapshot(self.ctx.worktree) if self.ctx.on_record else None
+        self.emit(
+            SESSION_STARTED_EVENT,
+            f"{state['task_key']}: {step} session {n} started",
+            {"step": step, "session": n, "role": role.value, "model": model.model},
+        )
         result = self.run_traced(state, step, n, role, bundle, model, schema)
         changes = None
         if before is not None:

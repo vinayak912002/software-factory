@@ -566,14 +566,14 @@ This plan covers all six epics for building the software factory. Each task is s
 
 #### E2-S2-T2. Stall watchdog
 - **Goal:** A watchdog thread detects no events for `stall_minutes` and triggers `STUCK-LIMIT` after one restart attempt.
-- **Files:** `src/factory/checks/watchdog.py`, `tests/unit/test_watchdog.py`
+- **Files:** `src/factory/checks/watchdog.py`, `tests/unit/test_watchdog.py`; also (decision 0047) `src/factory/rpi/nodes.py` (`rpi_session_started` event), `docs/decisions/0047-stall-watchdog.md`
 - **Done when:** `uv run pytest tests/unit/test_watchdog.py` passes; with no events written for `stall_minutes * 60` seconds, the watchdog fires `STUCK-LIMIT`; a single restart is attempted before escalation.
 - **Depends on:** E2-S2-T1
 - **Brief sections:** 7.10
 - **Subtasks:**
-  - [ ] Implement `StallWatchdog`: polls `events` table for latest timestamp; fires after stall threshold
-  - [ ] Single restart: resume graph from checkpoint once; second stall fires `STUCK-LIMIT`
-  - [ ] Unit tests with mocked time: stall triggers after threshold, restart resets timer, second stall escalates
+  - [x] Implement `StallWatchdog`: polls `events` table for latest timestamp; fires after stall threshold
+  - [x] Single restart: resume graph from checkpoint once; second stall fires `STUCK-LIMIT`
+  - [x] Unit tests with mocked time: stall triggers after threshold, restart resets timer, second stall escalates
 
 
 #### E2-S2-T3. Context limit: end the session and start a fresh one
