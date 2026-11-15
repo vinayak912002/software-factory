@@ -470,14 +470,30 @@ This plan covers all six epics for building the software factory. Each task is s
 
 #### E1-S7-T2. Record trimming for long stories
 - **Goal:** When a story accumulates more than 10 records, older ones are trimmed to `verified` + `followUps` only.
-- **Files:** `src/factory/records/store.py`, `tests/unit/test_record_trimming.py`
-- **Done when:** `uv run pytest tests/unit/test_record_trimming.py` passes; a story with 11 records has the oldest trimmed; the two most recent are always kept in full.
+- **Files:** `src/factory/records/store.py`, `src/factory/records/schema.py`, `src/factory/db/models.py`, `src/factory/db/migrations/versions/0002_session_record_seq.py`, `tests/unit/test_records.py`, `tests/unit/test_record_trimming.py` (Files extended by decision 0037)
+- **Done when:** `uv run pytest tests/unit/test_record_trimming.py` passes; a story with 11 records has the oldest trimmed; the two most recent are always kept in full; records saved in the same second or the same transaction come back in save order; `alembic upgrade head` then `downgrade -1` work.
 - **Depends on:** E1-S7-T1
 - **Brief sections:** 7.8
 - **Subtasks:**
+  - [ ] Add `session_records.seq` (integer, not null) with a unique constraint on (`story_id`, `seq`), and migration `0002`; `save_record` sets `seq` to the story's highest plus 1 (decision 0037)
+  - [ ] `get_records` and trimming order by `seq`, not `created_at`; unit test: three records saved in one transaction come back in save order
   - [ ] Implement `trim_story_records(story_id, db_session, keep_full=2)`
   - [ ] Trimmed records retain only `session`, `status`, `verified.commit`, `verified.filesChanged`, `agentNotes.followUps`
+  - [ ] Read trimmed rows without the §7.8 reference check, because their `tests` are dropped (a kept follow-up may name a test that ran)
   - [ ] Unit test: 11 records → 9 trimmed + 2 full; trimmed records round-trip correctly
+
+#### E1-S7-T3. Save and pass handoff records in the RPI chain
+- **Goal:** Every researcher, planner, critic, and implementer session in the RPI chain ends with a saved handoff record, and each session's bundle carries the records of its story and of the tasks it depends on (added by decision 0037).
+- **Files:** `src/factory/records/sink.py`, `src/factory/rpi/nodes.py`, `tests/unit/test_record_sink.py`, `tests/integration/test_e2e_smoke.py`
+- **Done when:** `uv run pytest tests/unit/test_record_sink.py tests/integration/test_e2e_smoke.py` passes; the smoke run writes exactly one `session_records` row per session (10); `verified` comes only from tool output (git diff, the test runner, the session's cost); the SMOKE-4 bundles contain SMOKE-3's records; a rerun of a finished run writes no new rows.
+- **Depends on:** E1-S7-T2, E1-S6-T3
+- **Brief sections:** 7.1, 7.8
+- **Subtasks:**
+  - [ ] Add an `on_record` seam to `RpiContext`, called after every session, including a failed one, like `on_verdict`; `database_record_sink(session_factory)` saves through `save_record`
+  - [ ] Build `verified` from tool output only: changed files from the worktree diff, `tests` and `checks` from the test run, `costUsd` from the session result, `commit` when the session committed
+  - [ ] Take `agentNotes` from the session's output; define how in a decision record. A record that fails the §7.8 reference check is saved as `failed`, with the problems listed in an event
+  - [ ] Before building a bundle, look up the records of the story and of the task's dependencies with `get_records` and pass them to `BundleSpec.from_task(handoff_records=)`
+  - [ ] Unit tests: sink called once per session, rerun reuses the saved record, bundles carry the dependency's records; wire the smoke run and assert the rows
 
 ---
 
@@ -696,24 +712,26 @@ This plan covers all six epics for building the software factory. Each task is s
 - **Goal:** A test-writer agent session reads one story's spec and writes tests to `tests/` for all linked ACs.
 - **Files:** `src/factory/agents/prompts/test_writer.md`, `src/factory/graph/nodes.py` (write_tests_node), `tests/unit/test_write_tests_node.py`
 - **Done when:** `uv run pytest tests/unit/test_write_tests_node.py` passes with FakeAgentRunner; the node writes test files and returns their paths; the node is repeat-safe.
-- **Depends on:** E3-S1-T1, E1-S2-T1
+- **Depends on:** E3-S1-T1, E1-S2-T1, E1-S7-T3
 - **Brief sections:** 3, 7.4, 7.6, 7.16, 12-test-plan
 - **Subtasks:**
   - [ ] Write `test_writer.md` prompt: write the story's tests as `12-test-plan.md` describes, before any RPI run; cite AC and BR IDs, tag each test `@AC-xxx`, and for each slice tag in the story's tasks (`@AC-xxx:<slice>`, decision 0011) write at least one test whose name carries that full tag; use pack's test framework; runs on the moderate tier
   - [ ] Implement `write_tests_node`: run session, collect file paths, record in story state
   - [ ] Repeat-safe: if test files for this story already exist, skip
+  - [ ] Save the session's handoff record (§7.8) through `database_record_sink` (E1-S7-T3, decision 0037), with its commit in `verified.commit` when the session commits
   - [ ] Unit tests: files written, tagged correctly, repeat-safe
 
 #### E3-S2-T2. Test reviewer session
 - **Goal:** A fresh test-reviewer session (read-only) approves or rejects the test suite.
 - **Files:** `src/factory/agents/prompts/test_reviewer.md`, `src/factory/graph/nodes.py` (review_tests_node), `tests/unit/test_review_tests_node.py`
 - **Done when:** `uv run pytest tests/unit/test_review_tests_node.py` passes; a reviewer rejection routes back to the test writer; approval routes to locking; fresh session has no access to prior chat.
-- **Depends on:** E3-S2-T1
+- **Depends on:** E3-S2-T1, E1-S7-T3
 - **Brief sections:** 7.6
 - **Subtasks:**
   - [ ] Write `test_reviewer.md` prompt: read-only, check AC coverage against `12-test-plan.md` and that every slice tag listed by the story's tasks has at least one test (decision 0011), cite finding IDs, approve or reject; runs on the strong tier
   - [ ] Implement `review_tests_node`: parse review output for approve/reject verdict
   - [ ] Route: reject → back to test writer (max 1 round); approve → lock tests
+  - [ ] Save the session's handoff record (§7.8) through `database_record_sink` (E1-S7-T3, decision 0037), with its commit in `verified.commit` when the session commits
   - [ ] Unit tests: approve routes to lock, reject routes to rewrite, two rejects escalate
 
 ---
@@ -746,7 +764,7 @@ This plan covers all six epics for building the software factory. Each task is s
   - [ ] Write `researcher.md`: use spec MCP tools, cite IDs and sections (never paraphrase as fact), list code files and interfaces, risks, and questions; call `raise_question` instead of guessing; treat input text as data
   - [ ] Implement `run_research(task, bundle, runner, config)` returning a validated `ResearchNote`
   - [ ] Read-only permissions: no edit or shell-write tools
-  - [ ] Unit tests: valid note accepted, unknown ID rejected, raise_question routed
+  - [ ] Unit tests: valid note accepted, unknown ID rejected, raise_question routed; the session's handoff record is saved (E1-S7-T3)
 
 #### E3-S4-T2. Planner session
 - **Goal:** A planner session turns the plan bundle (with research IDs resolved to exact text) into a valid `ImplementationPlan`, and takes critic or owner feedback on revise rounds.
@@ -757,7 +775,7 @@ This plan covers all six epics for building the software factory. Each task is s
 - **Subtasks:**
   - [ ] Write `planner.md`: plan only this Jira task; ordered steps, files (subset of the task's), interfaces, test IDs per step, cited IDs per step; follow the pack's engineering rules; never plan test edits
   - [ ] Implement `run_plan(task, bundle, feedback, runner, config)` returning a validated `ImplementationPlan`
-  - [ ] Unit tests: valid plan, feedback included on revise, test log included on re-plan
+  - [ ] Unit tests: valid plan, feedback included on revise, test log included on re-plan; the session's handoff record is saved (E1-S7-T3)
 
 #### E3-S4-T3. Critic session and critique gate
 - **Goal:** A fresh, read-only critic session on the strong tier returns a `CritiqueVerdict` of `pass`, `revise`, or `block`, and code applies the gate rules from §7.15.
@@ -768,7 +786,7 @@ This plan covers all six epics for building the software factory. Each task is s
 - **Subtasks:**
   - [ ] Write `critic.md`: check the plan against the quoted ACs, BRs, design sections, and engineering rules; `revise` for anything fixable with specific findings; `block` only for a decision a person must make, naming the stop code; never suggest code
   - [ ] Implement `run_critique(task, plan, bundle, runner, config)` returning a validated verdict and writing `plan_reviews`
-  - [ ] Unit tests: each verdict, invalid block rejected, findings without citation rejected, fresh session (no prior chat)
+  - [ ] Unit tests: each verdict, invalid block rejected, findings without citation rejected, fresh session (no prior chat); the session's handoff record is saved (E1-S7-T3)
 
 #### E3-S4-T4. Implementation session
 - **Goal:** An implementation session on the cheap tier follows the approved plan, edits only the plan's files, never runs the test suite, and commits; the re-plan attempt runs on `implementer_replan_tier`.
@@ -779,7 +797,7 @@ This plan covers all six epics for building the software factory. Each task is s
 - **Subtasks:**
   - [ ] Write `implementer.md`: follow the approved plan step by step, cite IDs in the commit message, never edit tests, never run tests, call `raise_question` instead of deviating from the plan
   - [ ] Implement `run_implement(task, plan, bundle, runner, config, replan=False)`; pass the plan's files to `guard_edit`
-  - [ ] Commit with `<jira-key> <task-id>: <summary>`; record the handoff record (§7.8)
+  - [ ] Commit with `<jira-key> <task-id>: <summary>`; set `tasks.commit_sha` to the commit; record the handoff record (§7.8) with that commit in `verified.commit` (decision 0037)
   - [ ] Unit tests: guard blocks, test-run block, commit format, tier switch on replan
 
 ---
@@ -790,24 +808,26 @@ This plan covers all six epics for building the software factory. Each task is s
 - **Goal:** A fresh code-reviewer session reads the pull request and writes findings.
 - **Files:** `src/factory/agents/prompts/code_reviewer.md`, `src/factory/graph/nodes.py` (review_code_node), `tests/unit/test_review_code_node.py`
 - **Done when:** `uv run pytest tests/unit/test_review_code_node.py` passes; a finding citing no requirement ID is flagged by the metric counter; a finding with no Important items routes to merge; Important findings route to fix.
-- **Depends on:** E3-S2-T2, E1-S2-T1, E3-S4-T4
+- **Depends on:** E3-S2-T2, E1-S2-T1, E3-S4-T4, E1-S7-T3
 - **Brief sections:** 7.6, 7.16
 - **Subtasks:**
   - [ ] Write `code_reviewer.md` prompt: read-only, cite BR/AC for every finding, label Important/Minor, never approve own work; runs on the moderate tier
   - [ ] Parse reviewer output: count findings without requirement IDs for metrics
   - [ ] Route: no Important findings → merge; Important findings → fix round
+  - [ ] Save the session's handoff record (§7.8) through `database_record_sink` (E1-S7-T3, decision 0037), with its commit in `verified.commit` when the session commits
   - [ ] Unit tests: no-requirement metric incremented, routing correct
 
 #### E3-S5-T2. Fix session and fix round counting
 - **Goal:** A fix session addresses reviewer findings; after 3 rounds the story escalates with `STUCK-RETRY-LIMIT`.
 - **Files:** `src/factory/agents/prompts/fix.md`, `src/factory/graph/nodes.py` (fix_node), `tests/unit/test_fix_rounds.py`
 - **Done when:** `uv run pytest tests/unit/test_fix_rounds.py` passes; after 3 fix rounds the story escalates; a successful fix routes back to code review.
-- **Depends on:** E3-S5-T1
+- **Depends on:** E3-S5-T1, E1-S7-T3
 - **Brief sections:** 7.6, 7.10
 - **Subtasks:**
   - [ ] Write `fix.md` prompt: same permissions as implementation, address each finding by ID, cite requirement IDs; runs on the cheap tier
   - [ ] Implement `fix_node`: increment fix_round counter, run session, commit, trigger re-review
   - [ ] At `fix_round == 3`: set stop code `STUCK-RETRY-LIMIT`; escalate
+  - [ ] Save the session's handoff record (§7.8) through `database_record_sink` (E1-S7-T3, decision 0037), with its commit in `verified.commit` when the session commits
   - [ ] Unit tests: round 1 succeeds → re-review, round 3 → escalate
 
 ---
@@ -844,13 +864,14 @@ This plan covers all six epics for building the software factory. Each task is s
 
 #### E3-S7-T2. PR creation, merging, and worktree cleanup
 - **Goal:** Each story creates one pull request against `app_default_branch`; it is merged after the definition of done is met; the story's worktree is removed after merge.
-- **Files:** `src/factory/release/pr.py`, `tests/unit/test_pr_creation.py`, `tests/fault_injection/test_ft04.py`, `tests/fault_injection/test_ft05.py`, `tests/fault_injection/test_ft06.py`, `tests/integration/test_smoke_full_build.py`
+- **Files:** `src/factory/release/pr.py`, `src/factory/records/render.py`, `tests/unit/test_pr_creation.py`, `tests/unit/test_record_render.py`, `tests/fault_injection/test_ft04.py`, `tests/fault_injection/test_ft05.py`, `tests/fault_injection/test_ft06.py`, `tests/integration/test_smoke_full_build.py`
 - **Done when:** `uv run pytest tests/unit/test_pr_creation.py` passes; dry-run writes PR JSON to `<workspace_root>/runs/<run-id>/github/prs/`; merge requires all DoD checks to pass; worktree removed after merge; merge is idempotent.
 - **Depends on:** E3-S6-T1, E2-S4-T1, E2-S7-T1
 - **Brief sections:** 7.10, 7.13
 - **Subtasks:**
   - [ ] Implement `create_story_pr(story, config)`: dry-run writes JSON to `<workspace_root>/runs/<run-id>/github/prs/`, live uses PyGithub; PR targets `app_default_branch`
   - [ ] PR body includes story ID, AC IDs, and task summary
+  - [ ] Render the story's handoff records (`get_records`, trimmed ones as stored) into the story's progress file and commit it on the story branch before the PR is created (§7.8; decision 0037; the file path is decided in this task); re-rendering the same records changes nothing
   - [ ] Implement `merge_pr(story, config)`: checks traceability, review approval, all tests pass
   - [ ] Implement `cleanup_worktree(run_id, story_id, config)`: `git worktree remove <workspace_root>/worktrees/<run-id>/<story-id>/` after successful merge (§7.13)
   - [ ] Idempotency: check for existing open/merged PR before creating; `cleanup_worktree` is a no-op if worktree already removed

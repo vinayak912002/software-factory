@@ -25,4 +25,4 @@
 
 ## Open
 
-- **Order within one `created_at`.** SQLite's `CURRENT_TIMESTAMP` has one-second resolution, and PostgreSQL's `now()` is the transaction start, so records saved together tie. E1-S7-T2's "oldest" trimming may need a sequence column (a migration) or a rule based on role and attempt.
+- **Answered by decision 0037** (a `seq` column in E1-S7-T2). **Order within one `created_at`.** SQLite's `CURRENT_TIMESTAMP` has one-second resolution, and PostgreSQL's `now()` is the transaction start, so records saved together tie. E1-S7-T2's "oldest" trimming may need a sequence column (a migration) or a rule based on role and attempt.

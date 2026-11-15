@@ -3,13 +3,32 @@
 | Epic | Status | Tasks done |
 |---|---|---|
 | E0 | Done | 13 of 13 |
-| E1 | In progress | 13 of 15 |
+| E1 | In progress | 13 of 16 |
 | E2 | Not started | 0 of 11 |
 | E3 | Not started | 0 of 13 |
 | E4 | Not started | 0 of 10 |
 | E5 | Not started | 0 of 5 |
 
 Next task: E1-S7-T2
+
+---
+
+## 2026-11-15 · Handoff record order and wiring (owner's answers to E1-S7-T1) · Plan change
+
+- Commit: the commit titled "Plan change: handoff record order and wiring (decision 0037)"
+- Files changed: docs/build-plan.md, docs/decisions/0037-record-order-and-wiring.md (new), docs/decisions/0036-session-handoff-records.md (pointer), docs/build-progress.md
+- Decision (owner, 2026-11-15, decision 0037): both of E1-S7-T1's new open questions are answered, and so is the carried question about which task commits a task's code.
+- Plan changes (docs/build-plan.md):
+  - E1-S7-T2: add a `seq` column (migration `0002`) and order records by it. Files list extended. Trimmed rows are read without the reference check.
+  - New E1-S7-T3 "Save and pass handoff records in the RPI chain". E1 now has 16 tasks.
+  - E3-S2-T1, E3-S2-T2, E3-S5-T1, E3-S5-T2: save their record through the sink, and depend on E1-S7-T3. E3-S4-T1 to T3: test that the record is saved.
+  - E3-S4-T4: set `tasks.commit_sha` and `verified.commit`.
+  - E3-S7-T2: render records into the story's progress file on the story branch. Files list extended.
+- Checks: documentation only; no code changed.
+- Open questions:
+  - **New:** retro, holdout test writer, and diagnosis sessions are not tied to one story, but `session_records.story_id` is not null. Should they have records, and where?
+  - Carried over: the Rust toolchain in the builder image; the placeholder `app_repo`; package downloads under `network: none`.
+- Notes for the next task (E1-S7-T2): build the `seq` column first. Then `get_records` orders by `seq`, and "oldest" for trimming is the lowest `seq`. Keep `alembic check` clean after the migration.
 
 ---
 
