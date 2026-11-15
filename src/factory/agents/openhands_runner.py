@@ -26,6 +26,11 @@ include_default_tools=[], mcp_config)``; ``Conversation(agent, workspace,
 max_iteration_per_run, max_budget_per_run, hook_config, visualizer=None)``;
 ``send_message`` then ``run``; ``conversation_stats.get_combined_metrics()``.
 
+Every session's ``finish`` tool carries a response schema (decision 0041): the role's
+output under ``output`` (when the role has one) and the agent's handoff notes under
+``agentNotes`` (§7.8), built by :func:`finish_schema`. The runner splits the two into
+``SessionResult.structured_output`` and ``SessionResult.agent_notes``.
+
 The SDK is imported lazily, so importing :mod:`factory` does not load it. The factory never
 reads ``ANTHROPIC_API_KEY``.
 """
@@ -33,18 +38,20 @@ reads ``ANTHROPIC_API_KEY``.
 from __future__ import annotations
 
 import concurrent.futures
+import functools
 import logging
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError, create_model
 
 from factory.agents.guards import GUARD_EVENT_KIND, guard_blocks_from_events
 from factory.agents.proxy_keys import ProxyAdminClient, ProxyError, SessionKey
 from factory.agents.runner import ModelSpec, SessionResult
 from factory.config import FactoryConfig, Prices
 from factory.db.models import CostMethod, Role, SessionStatus, StopCode
+from factory.records.schema import AgentNotes
 
 if TYPE_CHECKING:
     from openhands.sdk import LLM, Agent, LocalConversation, Tool
@@ -123,6 +130,8 @@ class ExecutionOutcome(BaseModel):
 
     status: SessionStatus
     structured_output: dict[str, Any] | None = None
+    #: The agent's ``agentNotes`` from its ``finish`` call, wire names; empty if none.
+    agent_notes: dict[str, Any] = Field(default_factory=dict)
     #: Model calls made, and how many of them the SDK priced.
     llm_calls: int = Field(default=0, ge=0)
     priced_calls: int = Field(default=0, ge=0)
@@ -169,25 +178,61 @@ def build_llm(settings: LlmSettings) -> LLM:
     )
 
 
+_NOTES_DESCRIPTION = (
+    "Your handoff notes for the sessions that come after you: a short summary, the "
+    "decisions you made, the interfaces you added or rely on, follow-ups, and open "
+    "questions. Name only files you changed and test tags (@AC-xxx) that ran in this "
+    "session; anything else makes the record fail its check."
+)
+_OUTPUT_DESCRIPTION = "Your role's result, in the schema your instructions give."
+
+
+@functools.cache
+def finish_schema(output_schema: type[BaseModel] | None) -> type[BaseModel]:
+    """The ``finish`` tool's response schema for a session (decision 0041).
+
+    ``{output: <output_schema>, agentNotes: AgentNotes}``, or ``{agentNotes: AgentNotes}``
+    for a role with no output schema (the implementer). Both fields are required; the
+    notes' own fields may be empty. Cached, so each role schema gets one class and the
+    SDK's per-class schema cache holds.
+    """
+    fields: dict[str, Any] = {
+        "agent_notes": (AgentNotes, Field(alias="agentNotes", description=_NOTES_DESCRIPTION)),
+    }
+    if output_schema is not None:
+        fields["output"] = (output_schema, Field(description=_OUTPUT_DESCRIPTION))
+    name = f"{output_schema.__name__}Finish" if output_schema is not None else "NotesFinish"
+    model: type[BaseModel] = create_model(
+        name,
+        __config__=ConfigDict(
+            extra="forbid",
+            frozen=True,
+            validate_by_name=True,
+            validate_by_alias=True,
+            serialize_by_alias=True,
+        ),
+        **fields,
+    )
+    return model
+
+
 def build_agent(
     llm: LLM,
     output_schema: type[BaseModel] | None,
     mcp_config: Mapping[str, Any] | None = None,
     tools: Sequence[Tool] = (),
 ) -> Agent:
-    """An agent whose ``finish`` tool carries ``output_schema`` when one is given."""
+    """An agent whose ``finish`` tool carries :func:`finish_schema` of ``output_schema``."""
     from openhands.sdk import Agent, Tool
 
-    specs = list(tools)
-    if output_schema is not None:
-        specs.append(Tool(name="FinishTool", params={"response_schema": output_schema}))
-        defaults: list[str] = []
-    else:
-        defaults = ["FinishTool"]
+    specs = [
+        *tools,
+        Tool(name="FinishTool", params={"response_schema": finish_schema(output_schema)}),
+    ]
     return Agent(
         llm=llm,
         tools=specs,
-        include_default_tools=defaults,
+        include_default_tools=[],
         mcp_config=dict(mcp_config or {}),
     )
 
@@ -205,8 +250,33 @@ def map_status(
     return SessionStatus.STOPPED
 
 
-def _structured_output(
-    conversation: LocalConversation, output_schema: type[BaseModel], events: Sequence[Any]
+def split_finish(
+    raw: Mapping[str, Any] | None, output_schema: type[BaseModel] | None
+) -> tuple[dict[str, Any] | None, dict[str, Any]]:
+    """``(structured_output, agent_notes)`` from a ``finish`` response.
+
+    Either part is empty (``None``, ``{}``) when it is missing or does not validate; a
+    bad output never discards good notes, and the reverse.
+    """
+    if raw is None:
+        return None, {}
+    notes: dict[str, Any] = {}
+    if "agentNotes" in raw:
+        try:
+            notes = AgentNotes.model_validate(raw["agentNotes"]).model_dump(mode="json")
+        except ValidationError:
+            notes = {}
+    output: dict[str, Any] | None = None
+    if output_schema is not None and "output" in raw:
+        try:
+            output = output_schema.model_validate(raw["output"]).model_dump(mode="json")
+        except ValidationError:
+            output = None
+    return output, notes
+
+
+def _finish_response(
+    conversation: LocalConversation, events: Sequence[Any]
 ) -> dict[str, Any] | None:
     try:
         finish = conversation.agent.tools_map[FINISH_TOOL_NAME]
@@ -215,11 +285,9 @@ def _structured_output(
         return None
     if parsed is None:
         return None
-    raw = parsed.model_dump(mode="json") if isinstance(parsed, BaseModel) else parsed
-    try:
-        return output_schema.model_validate(raw).model_dump(mode="json")
-    except ValidationError:
-        return None
+    if isinstance(parsed, BaseModel):
+        return parsed.model_dump(mode="json", by_alias=True)
+    return dict(parsed)
 
 
 def outcome_from_conversation(
@@ -232,7 +300,7 @@ def outcome_from_conversation(
 
     events = list(conversation.state.events)
     last_error = next((e for e in reversed(events) if isinstance(e, ConversationErrorEvent)), None)
-    structured = _structured_output(conversation, output_schema, events) if output_schema else None
+    structured, notes = split_finish(_finish_response(conversation, events), output_schema)
     metrics = conversation.conversation_stats.get_combined_metrics()
     usage = metrics.accumulated_token_usage
     error_code = last_error.code if last_error else None
@@ -247,6 +315,7 @@ def outcome_from_conversation(
     return ExecutionOutcome(
         status=status,
         structured_output=structured,
+        agent_notes=notes,
         llm_calls=len(metrics.token_usages),
         priced_calls=len(metrics.costs),
         sdk_cost_usd=metrics.accumulated_cost,
@@ -540,4 +609,5 @@ class OpenHandsAgentRunner:
             output_tokens=outcome.output_tokens,
             model=model.model,
             structured_output=outcome.structured_output,
+            agent_notes=outcome.agent_notes,
         )

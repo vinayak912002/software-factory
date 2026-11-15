@@ -26,6 +26,15 @@ Rules the nodes apply (decision 0034):
   ``implementer_replan_tier`` from then on. Level ``attempts_per_check``: escalate with
   ``STUCK-RETRY-LIMIT``.
 
+Handoff records (§7.8; decision 0041). With :attr:`RpiContext.on_record` set, every
+session ends with one record, including a failed one: research, plan, and critique
+sessions right after the session; an implementation session after its test run, whose
+``tests`` and ``checks`` it carries (or right away when the session is not usable). The
+worktree is snapshotted with git around each session, and the diff and any new commit
+are saved in the session file, so a rerun rebuilds the same record. With
+:attr:`RpiContext.handoff_lookup` set, each bundle carries the records it returns,
+looked up just before the bundle is built.
+
 Every node is safe to repeat (§7.1). A session's result is saved to
 ``rpi_dir/<step>-<n>.json`` before the node returns, where ``n`` comes from the state the
 node started from; a rerun finds the file and reuses it instead of starting a new
@@ -52,6 +61,15 @@ from factory.db.models import Role, SessionStatus, StopCode
 from factory.escalation.questions import QuestionError, questions_dir, read_question_file
 from factory.jira.plan_loader import Task
 from factory.observability.events import EventSink
+from factory.records.schema import session_name
+from factory.records.sink import (
+    HandoffLookup,
+    RecordSink,
+    WorktreeSnapshot,
+    build_record,
+    git_changes,
+    snapshot_worktree,
+)
 from factory.rpi.schemas import CritiqueVerdict, ImplementationPlan, ResearchNote
 from factory.rpi.test_runner import (
     ContainerExecutor,
@@ -214,6 +232,10 @@ class RpiContext:
     ``worktree`` and ``pack_snapshot`` come from ``factory.graph.worktree``. ``answers``
     maps an escalation ID to the owner's answer. ``plan_approval`` is the stub for
     E2-S4's plan-approval issue; without it a high-risk task waits.
+
+    ``on_record`` receives each session's handoff record, and ``handoff_lookup`` gives the
+    records each bundle carries (in place of the fixed ``handoff_records``). ``snapshot``
+    reads the worktree for ``verified``; it is used only when ``on_record`` is set.
     """
 
     config: FactoryConfig
@@ -229,6 +251,18 @@ class RpiContext:
     plan_approval: PlanApprovalLookup | None = None
     on_event: EventSink | None = None
     on_verdict: VerdictSink | None = None
+    on_record: RecordSink | None = None
+    handoff_lookup: HandoffLookup | None = None
+    snapshot: Callable[[Path], WorktreeSnapshot] = snapshot_worktree
+
+
+#: The role that runs each session step.
+STEP_ROLES: dict[str, Role] = {
+    "research": Role.RESEARCHER,
+    "plan": Role.PLANNER,
+    "critique": Role.CRITIC,
+    "implement": Role.IMPLEMENTER,
+}
 
 
 RpiUpdate = dict[str, Any]
@@ -369,11 +403,14 @@ class _Chain:
     # --- shared pieces --------------------------------------------------------------
 
     def spec(self, state: RpiState) -> BundleSpec:
+        """The task's bundle spec; called only when a bundle is about to be built."""
         log = state["latest_log"]
+        lookup = self.ctx.handoff_lookup
+        records = lookup(state["run_id"], self.ctx.task) if lookup else self.ctx.handoff_records
         return BundleSpec.from_task(
             self.ctx.task,
             test_log_path=self.abs(log) if log else None,
-            handoff_records=self.ctx.handoff_records,
+            handoff_records=records,
         )
 
     def bundles(self, state: RpiState) -> BundleBuilder:
@@ -414,7 +451,12 @@ class _Chain:
         model = ModelSpec.for_role(
             self.ctx.config, role, replan=state["replan"] and role == Role.IMPLEMENTER
         )
+        before = self.ctx.snapshot(self.ctx.worktree) if self.ctx.on_record else None
         result = self.ctx.runner.run_session(role, bundle, state["task_key"], model, schema)
+        changes = None
+        if before is not None:
+            after = self.ctx.snapshot(self.ctx.worktree)
+            changes = git_changes(self.ctx.worktree, before, after)
         _write_json(
             record,
             {
@@ -424,6 +466,7 @@ class _Chain:
                 "bundle": self.rel(bundle),
                 "model": model.model_dump(mode="json"),
                 "result": result.model_dump(mode="json"),
+                "worktree": changes,
             },
         )
         self.emit(
@@ -438,6 +481,33 @@ class _Chain:
             },
         )
         return n, result, record
+
+    def record(
+        self, state: RpiState, step: str, n: int, tests: dict[str, Any] | None = None
+    ) -> None:
+        """Send session ``n`` of ``step``'s handoff record to ``on_record`` (§7.8).
+
+        Built from the saved session file, so a rerun sends the same record again.
+        """
+        if self.ctx.on_record is None:
+            return
+        saved = _read_json(self.rpi_dir(state) / f"{step}-{n}.json")
+        name = session_name(
+            state["run_id"], state["story_key"], state["task_key"], STEP_ROLES[step], n
+        )
+        built = build_record(
+            name,
+            SessionResult.model_validate(saved["result"]),
+            worktree_changes=saved.get("worktree"),
+            tests=tests,
+        )
+        if built.problems:
+            self.emit(
+                "record_notes_dropped",
+                f"{name}: agent notes failed the record check; saved as failed",
+                {"session": name, "problems": built.problems},
+            )
+        self.ctx.on_record(built.record)
 
     def open_question(self, state: RpiState) -> tuple[uuid.UUID, StopCode] | None:
         """The oldest question in the task's questions folder with no answer yet."""
@@ -554,14 +624,14 @@ class _Chain:
         return {"latest_log": data["log"], "next_step": "research"}
 
     def research(self, state: RpiState) -> RpiUpdate:
-        spec = self.spec(state)
         n, result, record = self.session(
             state,
             "research",
             Role.RESEARCHER,
             ResearchNote,
-            lambda: self.bundles(state).research(spec, state["note_problems"]),
+            lambda: self.bundles(state).research(self.spec(state), state["note_problems"]),
         )
+        self.record(state, "research", n)
         stop = self.checked(state, "research", n, result, needs_output=True)
         if stop is not None:
             return stop
@@ -578,11 +648,11 @@ class _Chain:
         }
 
     def plan(self, state: RpiState) -> RpiUpdate:
-        spec = self.spec(state)
         note = self.output(state["research_note"])
         revision = _read_json(self.abs(state["revision"])) if state["revision"] else None
 
         def bundle() -> Path:
+            spec = self.spec(state)
             if revision is None:
                 return self.bundles(state).plan(spec, note)
             return self.bundles(state).plan(
@@ -590,6 +660,7 @@ class _Chain:
             )
 
         n, result, record = self.session(state, "plan", Role.PLANNER, ImplementationPlan, bundle)
+        self.record(state, "plan", n)
         stop = self.checked(state, "plan", n, result, needs_output=True)
         if stop is not None:
             return stop
@@ -614,15 +685,15 @@ class _Chain:
         }
 
     def critique(self, state: RpiState) -> RpiUpdate:
-        spec = self.spec(state)
         plan = self.output(state["plan"])
         n, result, record = self.session(
             state,
             "critique",
             Role.CRITIC,
             CritiqueVerdict,
-            lambda: self.bundles(state).critique(spec, plan),
+            lambda: self.bundles(state).critique(self.spec(state), plan),
         )
+        self.record(state, "critique", n)
         stop = self.checked(state, "critique", n, result, needs_output=True)
         if stop is not None:
             return stop
@@ -673,7 +744,6 @@ class _Chain:
         return self.halt("stopped", reason=f"the owner blocked the plan: {answer.text}")
 
     def implement(self, state: RpiState) -> RpiUpdate:
-        spec = self.spec(state)
         plan = self.output(state["approved_plan"])
         findings: list[dict[str, Any]] = []
         if state["critique"]:
@@ -683,10 +753,11 @@ class _Chain:
             "implement",
             Role.IMPLEMENTER,
             None,
-            lambda: self.bundles(state).implement(spec, plan, findings),
+            lambda: self.bundles(state).implement(self.spec(state), plan, findings),
         )
         stop = self.checked(state, "implement", n, result, needs_output=False)
         if stop is not None:
+            self.record(state, "implement", n)  # no test run follows this session
             return stop
         return {
             "sessions": {**state["sessions"], "implement": n},
@@ -698,6 +769,7 @@ class _Chain:
         """§7.15 step 7 and the retry ladder."""
         number = state["test_runs"] + 1
         data = self.tests(state, f"attempt-{number}")
+        self.record(state, "implement", state["sessions"]["implement"], tests=data)
         done: RpiUpdate = {"test_runs": number, "latest_log": data["log"]}
         if data["passed"]:
             return {**done, "status": "done", "next_step": "end"}
@@ -764,6 +836,7 @@ def make_rpi_nodes(ctx: RpiContext) -> dict[RpiStep, RpiNode]:
 
 __all__ = [
     "RPI_STEPS",
+    "STEP_ROLES",
     "NextStep",
     "OwnerApproval",
     "PlanApprovalLookup",

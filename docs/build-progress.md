@@ -3,13 +3,42 @@
 | Epic | Status | Tasks done |
 |---|---|---|
 | E0 | Done | 13 of 13 |
-| E1 | In progress | 14 of 16 |
+| E1 | In progress | 15 of 16 |
 | E2 | Not started | 0 of 12 |
 | E3 | Not started | 0 of 13 |
 | E4 | Not started | 0 of 10 |
 | E5 | Not started | 0 of 5 |
 
-Next task: E1-S7-T3
+Next task: E1-S8-T1
+
+---
+
+## 2026-11-15 · E1-S7-T3 · Save and pass handoff records in the RPI chain · Done
+
+- Commit: the commit titled "E1-S7-T3: save and pass handoff records in the RPI chain"
+- Owner decision (asked this session, recommended option; decision 0041 item 1): agents return `agentNotes` through the `finish` tool. Every session's `finish` schema is `{output: <role schema>, agentNotes}`, or `{agentNotes}` for the implementer. The runner splits it into `SessionResult.structured_output` and `.agent_notes`. This extended the task's Files list with `openhands_runner.py` and `test_openhands_runner.py`.
+- Files changed:
+  - New: src/factory/records/sink.py, tests/unit/test_record_sink.py, docs/decisions/0041-handoff-records-in-the-rpi-chain.md.
+  - Changed: src/factory/rpi/nodes.py (`on_record`, `handoff_lookup`, and `snapshot` seams, `STEP_ROLES`, the git diff in session files, one record per session), src/factory/agents/openhands_runner.py (`finish_schema`, `split_finish`, `ExecutionOutcome.agent_notes`), tests/unit/test_openhands_runner.py (finish-tool tests rewritten, notes carried to `SessionResult`), tests/integration/test_e2e_smoke.py (sink and lookup wired, SMOKE-3 implementer notes, row assertions), CLAUDE.md (layout), docs/build-plan.md (subtasks ticked, Files extended).
+- Checks:
+  - Done-when: `uv run pytest tests/unit/test_record_sink.py tests/integration/test_e2e_smoke.py` → `27 passed, 1 skipped in 27.88s`. With `--env-file .env` (PostgreSQL checkpointer variant): `28 passed in 35.11s`.
+  - The smoke run writes exactly 10 `session_records` rows, one per session, in session order, all `done` and none trimmed. SMOKE-3's implementer record has `filesChanged` `["src/tempconv/__init__.py", "src/tempconv/convert.py"]` from the git diff, `tests` `@AC-001..003` pass and `checks` lint/typecheck/build pass from the test run, and `costUsd` from the session. SMOKE-4's fake implementer claims `convert.py` too but rewrites it unchanged, so its record shows only `src/tempconv/audit.py`. All four SMOKE-4 bundles carry SMOKE-3's 6 records in order, and SMOKE-3's bundles carry none. After a kill during the build and after a rerun of the finished run, the rows are still exactly those 10.
+  - Unit (`test_record_sink.py`, 16 tests): git diff of edited, added, and deleted files, with ignored files and same-text rewrites not counted, and the worktree's index untouched; a commit made in the session is reported; agent claims are ignored; a failed research session and a stopped implement session each get a record, the stopped one with its diff and cost and no tests; notes naming an unchanged file or a test that did not run, or with an unknown field, are dropped, the record is `failed`, and a `record_notes_dropped` event is written; a kill right after a record is saved resumes with no session run twice and no new row; the DB sink trims at 11 records; the lookup order is story-level, then blockers in link order, by exact ID only; bundles carry the blocker's records but not the task's own; with no sink, no snapshot is taken.
+  - Runner: `uv run pytest tests/unit/test_openhands_runner.py` → `30 passed`. A probe on the installed SDK (1.62.0) showed the wrapper's tool parameters `agentNotes, message, output, summary`, a clean split, and `ValidationError` when `agentNotes` is missing.
+  - Mutation checks (originals restored), on the sink, smoke, and runner tests: files taken from the agent's claim `6 failed`; checks from the claim `3 failed`; bad notes keep their status `4 failed`; no trim after save `1 failed`; lookup skips story-level records `1 failed`; lookup ignores blockers `3 failed`; bundle ignores the lookup `2 failed`; no record for a failed implement `1 failed`; implement record without tests `4 failed`; no research record `8 failed`; diff not saved in the session file `4 failed`; runner drops notes `1 failed`; implementer keeps the default finish `1 failed`.
+  - `uv run --env-file .env pytest` → `925 passed, 9 skipped in 99.17s` (the skips are the builder-image tests; `FACTORY_TEST_BUILDER_IMAGE` not set). `uv run mypy src/` → `Success: no issues found in 49 source files`. `mypy --strict` on the three changed or new test files passes. `ruff check src/ tests/ hooks/` → `All checks passed!`. `ruff format --check` → `110 files already formatted`. Real-pack `factory check` → `READY`.
+- Decisions: 0041. Items 2–10 were decided inside the task, so flag any that are wrong. Notable ones:
+  - An implementer's record is sent after its test run and carries that run's `tests` and `checks`. Research, plan, and critique records have none.
+  - Notes that fail the §7.8 check are dropped entirely (the record cannot validate with them). The record is `failed`, and routing is unchanged.
+  - A bundle carries the story-level records plus each blocker's records, not the task's own earlier records.
+  - The worktree is read with git (a temporary index), only when a record sink is set.
+- Open questions:
+  - **New (decision 0041 Open):** under §7.8 as written, a planner or critic whose notes name a task file or a test tag fails the check, because it changed nothing and ran nothing. Is that strict enough, or too strict? It can be relaxed later by checking those roles against the plan's files and test IDs.
+  - Carried over: the Rust toolchain in the builder image; the placeholder `app_repo`; package downloads under `network: none`. To check in E2-S2-T3: whether the SDK reports per-step prompt tokens and the model's context window.
+- Notes for the next task (E1-S8-T1):
+  - Every RPI session now emits `rpi_session` and, when its notes are dropped, `record_notes_dropped` events through `on_event`. Session names (`factory.records.schema.session_name`) are `<run>/<story>/<task>/<role>/<attempt>` and could serve as span names or attributes.
+  - The smoke run (`tests/integration/test_e2e_smoke.py`) is the run E1-S8-T1's done-when uses. `SmokeFactory.run_task` builds the `RpiContext`, which is where a tracing seam would be wired.
+  - `SessionResult.agent_notes` may contain free text written by agents. Treat it as data and keep it out of span attributes unless it is checked for secrets.
 
 ---
 

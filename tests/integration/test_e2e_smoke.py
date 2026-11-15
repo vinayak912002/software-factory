@@ -1,5 +1,9 @@
 """End to end on the smoke pack: stages 0 to 5 through the RPI chain (E1-S6-T3).
 
+Every session saves its §7.8 handoff record to ``session_records`` through
+``database_record_sink``, and each bundle carries the records ``database_handoff_lookup``
+finds (E1-S7-T3), so SMOKE-4's bundles hold SMOKE-3's records.
+
 The smoke pack (``tests/fixtures/smoke-pack/``) has the format of a full pack: 3 BRs,
 4 ACs, 2 hidden scenarios, and a Jira Cloud v3 recording with 1 epic, 1 story, and 2
 sub-task tasks. ``SMOKE-4`` is ``risk: high`` and is blocked by ``SMOKE-3``.
@@ -17,6 +21,7 @@ after ``build``; each task's chain is the real RPI graph, on thread ``<run-id>:<
 
 from __future__ import annotations
 
+import json
 import os
 import socket
 import subprocess
@@ -47,6 +52,7 @@ from factory.config import FactoryConfig, load_config
 from factory.db import metadata
 from factory.db.models import Event, PlanReview, Risk, Role, RunStatus, SessionStatus
 from factory.db.models import Run as RunRow
+from factory.db.models import SessionRecord as SessionRecordRow
 from factory.db.models import Story as StoryRow
 from factory.db.models import Task as TaskRow
 from factory.graph.builder import build_graph, compile_rpi_graph
@@ -63,6 +69,8 @@ from factory.graph.state import (
 from factory.graph.worktree import create_worktree, ensure_app_clone, snapshot_pack
 from factory.jira.plan_loader import Task, load_plan_from_recording
 from factory.observability.events import EventContext, database_event_sink
+from factory.records.schema import session_name
+from factory.records.sink import database_handoff_lookup, database_record_sink
 from factory.rpi.nodes import (
     OwnerApproval,
     RpiContext,
@@ -92,8 +100,15 @@ RECURSION_LIMIT = 200
 # --- scripted sessions ---------------------------------------------------------------
 
 
-def done(output: dict[str, Any] | None = None) -> SessionResult:
-    return SessionResult(status=SessionStatus.DONE, model="fake-model", structured_output=output)
+def done(
+    output: dict[str, Any] | None = None, notes: dict[str, Any] | None = None
+) -> SessionResult:
+    return SessionResult(
+        status=SessionStatus.DONE,
+        model="fake-model",
+        structured_output=output,
+        agent_notes=notes or {},
+    )
 
 
 CONVERT_NOTE: dict[str, Any] = {
@@ -144,6 +159,13 @@ AUDIT_PLAN: dict[str, Any] = {
 }
 PASS: dict[str, Any] = {"verdict": "pass", "findings": []}
 
+#: SMOKE-3's implementer notes: they name only what it changed and the tests that ran.
+CONVERT_NOTES: dict[str, Any] = {
+    "summary": "Added to_fahrenheit in src/tempconv/convert.py; @AC-001 to @AC-003 pass.",
+    "interfaces": ["to_fahrenheit(celsius: float) -> float"],
+    "followUps": ["AuditLog should call to_fahrenheit, not repeat BR-01."],
+}
+
 CONVERT_CODE = "def to_fahrenheit(celsius: float) -> float:\n    ...\n"
 AUDIT_CODE = "class AuditLog:\n    ...\n"
 
@@ -155,7 +177,7 @@ SCRIPTS: dict[tuple[str, Role, int], SessionResult | FakeSession] = {
     (CONVERT, Role.PLANNER, 2): done(CONVERT_PLAN),
     (CONVERT, Role.CRITIC, 2): done(PASS),
     (CONVERT, Role.IMPLEMENTER, 1): FakeSession(
-        done(),
+        done(notes=CONVERT_NOTES),
         edits={"src/tempconv/__init__.py": "", "src/tempconv/convert.py": CONVERT_CODE},
     ),
     (AUDIT, Role.RESEARCHER, 1): done(AUDIT_NOTE),
@@ -411,6 +433,8 @@ class SmokeFactory:
             plan_approval=approve,
             on_event=database_event_sink(self.session_factory, context),
             on_verdict=database_verdict_sink(self.session_factory, ids),
+            on_record=database_record_sink(self.session_factory),
+            handoff_lookup=database_handoff_lookup(self.session_factory),
         )
         graph = compile_rpi_graph(make_rpi_nodes(ctx), checkpointer=self.checkpointer)
         thread: RunnableConfig = {
@@ -597,6 +621,21 @@ def sessions(factory: SmokeFactory) -> list[tuple[str, Role, str]]:
     return [(c.task_id, c.role, c.model.tier) for r in factory.runners for c in r.calls]
 
 
+def record_rows(engine: Engine) -> list[SessionRecordRow]:
+    with Session(engine) as session:
+        return list(session.scalars(select(SessionRecordRow).order_by(SessionRecordRow.seq)).all())
+
+
+def expected_record_names(run_id: str) -> list[str]:
+    """One record per session, in session order, attempts counted per task and role."""
+    seen: dict[tuple[str, Role], int] = {}
+    names: list[str] = []
+    for key, role, _tier in EXPECTED_SESSIONS:
+        seen[(key, role)] = seen.get((key, role), 0) + 1
+        names.append(session_name(run_id, STORY, key, role, seen[(key, role)]))
+    return names
+
+
 # --- the pack and its recording ------------------------------------------------------------
 
 
@@ -712,6 +751,41 @@ def test_smoke_run_completes_stages_0_to_5(
         kinds = list(session.scalars(select(Event.kind)))
         assert kinds.count("rpi_task_done") == 2
         assert kinds.count("rpi_tests") == 4
+        assert "record_notes_dropped" not in kinds
+
+    # Exactly one handoff record per session (10), in session order (§7.8).
+    saved = record_rows(engine)
+    assert [r.session for r in saved] == expected_record_names(run_id)
+    assert {r.status for r in saved} == {SessionStatus.DONE}
+    assert not any(r.trimmed for r in saved)  # 10 records: nothing is trimmed yet
+    by_name = {r.session: r for r in saved}
+    smoke3 = by_name[session_name(run_id, STORY, CONVERT, Role.IMPLEMENTER, 1)]
+    smoke4 = by_name[session_name(run_id, STORY, AUDIT, Role.IMPLEMENTER, 1)]
+    # ``verified`` is tool output: the git diff, the test run, and the session's cost.
+    assert smoke3.verified == {
+        "commit": None,
+        "filesChanged": ["src/tempconv/__init__.py", "src/tempconv/convert.py"],
+        "tests": [{"id": f"@AC-00{n}", "result": "pass"} for n in (1, 2, 3)],
+        "checks": {"lint": "pass", "typecheck": "pass", "build": "pass"},
+        "costUsd": 0.0,
+    }
+    assert smoke3.agent_notes["followUps"] == CONVERT_NOTES["followUps"]
+    # SMOKE-4's fake rewrote convert.py unchanged; only the diff counts, not the claim.
+    assert smoke4.verified["filesChanged"] == ["src/tempconv/audit.py"]
+    assert [t["id"] for t in smoke4.verified["tests"]] == ["@AC-004"]
+    research = by_name[session_name(run_id, STORY, CONVERT, Role.RESEARCHER, 1)]
+    assert research.verified["filesChanged"] == [] and research.verified["tests"] == []
+
+    # SMOKE-4 is blocked by SMOKE-3, so each of its bundles carries SMOKE-3's records.
+    smoke3_names = expected_record_names(run_id)[:6]
+    for step in ("research", "plan", "critique", "implement"):
+        bundle = config.bundles_dir(run_id, STORY) / f"{AUDIT}.{step}.json"
+        records = json.loads(bundle.read_text(encoding="utf-8"))["handoff_records"]
+        assert [r["session"] for r in records] == smoke3_names, step
+        assert records[-1]["agentNotes"]["followUps"] == CONVERT_NOTES["followUps"]
+    # SMOKE-3 has no blockers and the story has no story-level records yet.
+    bundle = config.bundles_dir(run_id, STORY) / f"{CONVERT}.implement.json"
+    assert json.loads(bundle.read_text(encoding="utf-8"))["handoff_records"] == []
 
 
 def test_run_killed_during_build_resumes_without_repeating_sessions(
@@ -734,6 +808,7 @@ def test_run_killed_during_build_resumes_without_repeating_sessions(
     with Session(engine) as session:
         assert session.scalar(select(func.count()).select_from(PlanReview)) == 3
         assert session.scalar(select(func.count()).select_from(TaskRow)) == 2
+    assert [r.session for r in record_rows(engine)] == expected_record_names(run_id)
 
 
 def test_rerun_of_a_finished_run_changes_nothing(
@@ -752,6 +827,7 @@ def test_rerun_of_a_finished_run_changes_nothing(
         assert session.scalar(select(func.count()).select_from(StoryRow)) == 1
         assert session.scalar(select(func.count()).select_from(TaskRow)) == 2
         assert session.scalar(select(func.count()).select_from(PlanReview)) == 3
+    assert [r.session for r in record_rows(engine)] == expected_record_names(run_id)
 
 
 def test_build_again_on_a_built_state_starts_nothing(

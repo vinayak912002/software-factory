@@ -20,7 +20,7 @@ from fake_proxy import (
     make_config,
     make_runner,
 )
-from pydantic import BaseModel, SecretStr
+from pydantic import BaseModel, SecretStr, ValidationError
 
 from factory.agents.openhands_runner import (
     BuilderContainerExecutor,
@@ -33,10 +33,12 @@ from factory.agents.openhands_runner import (
     build_llm,
     computed_cost,
     costs_match,
+    finish_schema,
     map_status,
     outcome_from_conversation,
     sdk_model_name,
     session_cost,
+    split_finish,
 )
 from factory.agents.proxy_keys import ProxyAdminClient
 from factory.agents.runner import AgentRunner, ModelSpec
@@ -100,7 +102,24 @@ def test_sdk_model_name_prefixes_the_tier_model() -> None:
     assert sdk_model_name(spec) == "litellm_proxy/claude-haiku-5-5"
 
 
-def test_finish_tool_carries_the_output_schema(
+def _dump(parsed: BaseModel | dict[str, Any]) -> dict[str, Any]:
+    """A parsed ``finish`` response as the runner reads it (wire names)."""
+    if isinstance(parsed, BaseModel):
+        return parsed.model_dump(mode="json", by_alias=True)
+    return parsed
+
+
+NOTES = {"summary": "Added the verdict", "followUps": ["Cover @AC-002 next"]}
+FULL_NOTES = {
+    "summary": "Added the verdict",
+    "decisions": [],
+    "interfaces": [],
+    "followUps": ["Cover @AC-002 next"],
+    "openQuestions": [],
+}
+
+
+def test_finish_tool_carries_the_output_schema_and_notes(
     tmp_path: Path, proxy: tuple[str, FakeProxyState]
 ) -> None:
     url, _ = proxy
@@ -112,19 +131,58 @@ def test_finish_tool_carries_the_output_schema(
     try:
         conversation._ensure_agent_ready()  # private: initialises tools without a model call
         finish = conversation.agent.tools_map["finish"]
-        assert finish.response_schema is Verdict
+        assert finish.response_schema is finish_schema(Verdict)
+        params = finish.to_openai_tool()["function"]["parameters"]
+        assert {"output", "agentNotes"} <= set(params["properties"])
+        assert {"output", "agentNotes"} <= set(params["required"])
         action = finish.action_from_arguments(
-            {"message": "done", "verdict": "approve", "reasons": ["AC-001"]}
+            {
+                "message": "done",
+                "output": {"verdict": "approve", "reasons": ["AC-001"]},
+                "agentNotes": NOTES,
+            }
         )
-        assert action.structured_output == {"verdict": "approve", "reasons": ["AC-001"]}
+        raw = _dump(finish.parse_response(action))
+        assert split_finish(raw, Verdict) == (
+            {"verdict": "approve", "reasons": ["AC-001"]},
+            FULL_NOTES,
+        )
+        with pytest.raises(ValidationError):  # the notes are required
+            finish.action_from_arguments(
+                {"message": "done", "output": {"verdict": "approve", "reasons": []}}
+            )
     finally:
         conversation.close()
 
 
-def test_without_schema_the_default_finish_tool_is_kept(proxy: tuple[str, FakeProxyState]) -> None:
+def test_without_role_schema_finish_still_carries_notes(
+    tmp_path: Path, proxy: tuple[str, FakeProxyState]
+) -> None:
+    from openhands.sdk import Conversation
+
     agent = build_agent(build_llm(_settings(proxy[0])), None)
-    assert agent.include_default_tools == ["FinishTool"]
-    assert agent.tools == []
+    assert agent.include_default_tools == []
+    conversation = Conversation(agent=agent, workspace=str(tmp_path), visualizer=None)
+    try:
+        conversation._ensure_agent_ready()
+        finish = conversation.agent.tools_map["finish"]
+        assert finish.response_schema is finish_schema(None)
+        properties = finish.to_openai_tool()["function"]["parameters"]["properties"]
+        assert "output" not in properties
+        action = finish.action_from_arguments({"message": "done", "agentNotes": NOTES})
+        raw = _dump(finish.parse_response(action))
+        assert split_finish(raw, None) == (None, FULL_NOTES)
+    finally:
+        conversation.close()
+
+
+def test_split_finish_keeps_each_part_on_its_own() -> None:
+    assert split_finish(None, Verdict) == (None, {})
+    bad_output = {"output": {"verdict": 1}, "agentNotes": NOTES}
+    assert split_finish(bad_output, Verdict) == (None, FULL_NOTES)
+    bad_notes = {"output": {"verdict": "x", "reasons": []}, "agentNotes": {"mood": "good"}}
+    assert split_finish(bad_notes, Verdict) == ({"verdict": "x", "reasons": []}, {})
+    assert split_finish({"output": {"verdict": "x", "reasons": []}}, None) == (None, {})
 
 
 def test_outcome_of_a_conversation_that_never_ran(
@@ -307,6 +365,22 @@ def test_matching_proxy_spend_logs_no_event(
     assert result.cost_method == CostMethod.SDK
     assert result.proxy_cost_usd == 0.05
     assert events == []
+
+
+def test_session_result_carries_the_agent_notes(
+    proxy: tuple[str, FakeProxyState], prompts: Path
+) -> None:
+    url, state = proxy
+    outcome = ExecutionOutcome(
+        status=SessionStatus.DONE,
+        llm_calls=1,
+        priced_calls=1,
+        sdk_cost_usd=0.05,
+        agent_notes=FULL_NOTES,
+    )
+    result, _ = _run_with_spend(url, state, prompts, outcome, spend=0.05)
+    assert result.agent_notes == FULL_NOTES
+    assert result.structured_output is None
 
 
 def test_proxy_spend_mismatch_logs_event_with_both_numbers(

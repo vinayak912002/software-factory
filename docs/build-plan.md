@@ -484,16 +484,16 @@ This plan covers all six epics for building the software factory. Each task is s
 
 #### E1-S7-T3. Save and pass handoff records in the RPI chain
 - **Goal:** Every researcher, planner, critic, and implementer session in the RPI chain ends with a saved handoff record, and each session's bundle carries the records of its story and of the tasks it depends on (added by decision 0037).
-- **Files:** `src/factory/records/sink.py`, `src/factory/rpi/nodes.py`, `tests/unit/test_record_sink.py`, `tests/integration/test_e2e_smoke.py`
+- **Files:** `src/factory/records/sink.py`, `src/factory/rpi/nodes.py`, `tests/unit/test_record_sink.py`, `tests/integration/test_e2e_smoke.py`, `src/factory/agents/openhands_runner.py`, `tests/unit/test_openhands_runner.py` (Files extended by decision 0041)
 - **Done when:** `uv run pytest tests/unit/test_record_sink.py tests/integration/test_e2e_smoke.py` passes; the smoke run writes exactly one `session_records` row per session (10); `verified` comes only from tool output (git diff, the test runner, the session's cost); the SMOKE-4 bundles contain SMOKE-3's records; a rerun of a finished run writes no new rows.
 - **Depends on:** E1-S7-T2, E1-S6-T3
 - **Brief sections:** 7.1, 7.8
 - **Subtasks:**
-  - [ ] Add an `on_record` seam to `RpiContext`, called after every session, including a failed one, like `on_verdict`; `database_record_sink(session_factory)` saves through `save_record`
-  - [ ] Build `verified` from tool output only: changed files from the worktree diff, `tests` and `checks` from the test run, `costUsd` from the session result, `commit` when the session committed
-  - [ ] Take `agentNotes` from the session's output; define how in a decision record. A record that fails the §7.8 reference check is saved as `failed`, with the problems listed in an event
-  - [ ] Before building a bundle, look up the records of the story and of the task's dependencies with `get_records` and pass them to `BundleSpec.from_task(handoff_records=)`
-  - [ ] Unit tests: sink called once per session, rerun reuses the saved record, bundles carry the dependency's records; wire the smoke run and assert the rows
+  - [x] Add an `on_record` seam to `RpiContext`, called after every session, including a failed one, like `on_verdict`; `database_record_sink(session_factory)` saves through `save_record`
+  - [x] Build `verified` from tool output only: changed files from the worktree diff, `tests` and `checks` from the test run, `costUsd` from the session result, `commit` when the session committed
+  - [x] Take `agentNotes` from the session's output; define how in a decision record. A record that fails the §7.8 reference check is saved as `failed`, with the problems listed in an event
+  - [x] Before building a bundle, look up the records of the story and of the task's dependencies with `get_records` and pass them to `BundleSpec.from_task(handoff_records=)`
+  - [x] Unit tests: sink called once per session, rerun reuses the saved record, bundles carry the dependency's records; wire the smoke run and assert the rows
 
 ---
 
