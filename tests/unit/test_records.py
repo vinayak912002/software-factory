@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 from sqlalchemy import Engine, create_engine, event, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from factory.db import metadata
@@ -31,6 +32,7 @@ from factory.records.store import (
 )
 
 RUN = uuid.UUID("abcdef11-2222-4333-8444-555555555555")
+OTHER_RUN = uuid.UUID("abcdef11-2222-4333-8444-666666666666")
 SHA = "0123456789abcdef0123456789abcdef01234567"
 
 
@@ -248,7 +250,7 @@ def db(engine: Engine) -> Iterator[Session]:
             Task(jira_key="SMOKE-4", title="Get", risk=Risk.HIGH),
         ]
         # The same Jira keys in another run must never be returned.
-        other = Run(id=uuid.uuid4())
+        other = Run(id=OTHER_RUN)
         other_story = Story(run=other, jira_key="SMOKE-2", title="Store")
         other_story.tasks = [Task(jira_key="SMOKE-3", title="Put", risk=Risk.LOW)]
         session.add_all([run, other])
@@ -315,16 +317,67 @@ def test_exact_lookup_by_story_and_task(db: Session) -> None:
     assert get_records(uuid.uuid4(), None, db) == []
 
 
-def test_same_created_at_orders_by_attempt(db: Session) -> None:
+def test_records_in_one_transaction_come_back_in_save_order(db: Session) -> None:
     for attempt in (3, 1, 2):
         save_record(SessionRecord.model_validate(_record(attempt=attempt)), db)
     db.commit()
     story_id, task_id = _ids(db, "SMOKE-3")
+    # Same created_at for all three, as within one PostgreSQL transaction.
     db.query(SessionRecordRow).update(
         {SessionRecordRow.created_at: db.scalar(select(Run.created_at))}
     )
     db.commit()
-    assert [r.name.attempt for r in get_records(story_id, task_id, db)] == [1, 2, 3]
+    assert [r.name.attempt for r in get_records(story_id, task_id, db)] == [3, 1, 2]
+
+
+def test_seq_counts_per_story_across_tasks(db: Session) -> None:
+    for task, attempt in (("SMOKE-3", 1), (None, 1), ("SMOKE-4", 1), ("SMOKE-3", 2)):
+        role = "test_writer" if task is None else "implementer"
+        notes: dict[str, Any] | None = {} if task != "SMOKE-3" else None
+        verified: dict[str, Any] | None = {} if task != "SMOKE-3" else None
+        save_record(
+            SessionRecord.model_validate(
+                _record(task=task, role=role, attempt=attempt, notes=notes, verified=verified)
+            ),
+            db,
+        )
+    # The other run's story with the same Jira key numbers its own records from 1.
+    other = {**_record(), "session": _record()["session"].replace(str(RUN), str(OTHER_RUN))}
+    save_record(SessionRecord.model_validate(other), db)
+    db.commit()
+    rows = db.scalars(select(SessionRecordRow).order_by(SessionRecordRow.seq)).all()
+    by_run = {
+        run: [(r.session.split("/", 2)[2], r.seq) for r in rows if r.run_id == run]
+        for run in (RUN, OTHER_RUN)
+    }
+    assert by_run[RUN] == [
+        ("SMOKE-3/implementer/1", 1),
+        ("-/test_writer/1", 2),
+        ("SMOKE-4/implementer/1", 3),
+        ("SMOKE-3/implementer/2", 4),
+    ]
+    assert by_run[OTHER_RUN] == [("SMOKE-3/implementer/1", 1)]
+
+
+def test_seq_is_unique_per_story(db: Session) -> None:
+    save_record(SessionRecord.model_validate(_record(attempt=1)), db)
+    db.commit()
+    row = db.scalars(select(SessionRecordRow)).one()
+    clash = SessionRecordRow(
+        run_id=row.run_id,
+        story_id=row.story_id,
+        seq=row.seq,
+        task_id=row.task_id,
+        role=row.role,
+        attempt=2,
+        session=row.session[:-1] + "2",
+        status=row.status,
+        verified={},
+        agent_notes={},
+    )
+    db.add(clash)
+    with pytest.raises(IntegrityError, match=r"(?i)unique"):
+        db.flush()
 
 
 def test_saving_again_writes_nothing(db: Session) -> None:

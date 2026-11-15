@@ -3,13 +3,40 @@
 | Epic | Status | Tasks done |
 |---|---|---|
 | E0 | Done | 13 of 13 |
-| E1 | In progress | 13 of 16 |
+| E1 | In progress | 14 of 16 |
 | E2 | Not started | 0 of 12 |
 | E3 | Not started | 0 of 13 |
 | E4 | Not started | 0 of 10 |
 | E5 | Not started | 0 of 5 |
 
-Next task: E1-S7-T2
+Next task: E1-S7-T3
+
+---
+
+## 2026-11-15 · E1-S7-T2 · Record trimming for long stories · Done
+
+- Commit: the commit titled "E1-S7-T2: session record save order and trimming"
+- Files changed:
+  - New: src/factory/db/migrations/versions/0002_session_record_seq.py, tests/unit/test_record_trimming.py, docs/decisions/0040-record-trimming.md.
+  - Changed: src/factory/db/models.py (`seq` and its unique constraint), src/factory/records/schema.py (`SessionRecord.trimmed()`, `trimmed_record`, `TRIMMED_KEYS`), src/factory/records/store.py (`seq` on save, `seq` order, `trim_story_records`), tests/unit/test_records.py (save-order tests replace `test_same_created_at_orders_by_attempt`), CLAUDE.md (layout), docs/build-plan.md (subtasks ticked).
+  - Outside the Files list, and why: `tests/unit/test_db_models.py` builds `session_records` rows directly, so it now sets `seq=1` (two lines). `tests/integration/test_migrations.py` asserted head `0001` and that `downgrade -1` dropped every table. It now checks head `0002`, the `seq` column and constraint, `downgrade -1` back to `0001`, and then `downgrade base`. It also gained a backfill test.
+- Checks:
+  - `uv run pytest tests/unit/test_record_trimming.py` → `13 passed in 0.77s`. With 11 records in a story, `trim_story_records` returns 9. `get_records` returns the 9 oldest trimmed and the 2 newest in full. The stored trimmed rows hold only `{commit, filesChanged}` and `{followUps}`, with `trimmed = true`. A kept follow-up naming `@AC-001` fails `SessionRecord.model_validate` but reads through `trimmed_record`. With 10 records, nothing is trimmed.
+  - Save order: three records saved in one transaction with attempts 3, 1, 2 and the same `created_at` come back as 3, 1, 2. `seq` counts per story across tasks and story-level sessions, and a duplicate (`story_id`, `seq`) raises `IntegrityError`.
+  - Migrations on PostgreSQL (`uv run --env-file .env pytest tests/integration/test_migrations.py` → `2 passed`). Old rows are backfilled in their old read order, including a same-second tie broken by attempt and then session. On the dev database: `alembic upgrade head` (0001 → 0002), then `check` gave "No new upgrade operations detected." `downgrade -1` went to `0001` and `upgrade head` back to `0002`. The dev database is left at `0002`.
+  - Mutation checks (originals restored), on `test_records.py` + `test_record_trimming.py`: read order by `created_at` `1 failed`; `seq` not incremented `10 failed`; `seq` counted per task `3 failed`; trim keeps none `5 failed`; no 10-record threshold `1 failed`; trimmed rows read with the reference check `5 failed`; conflict check ignores trimming `1 failed`; re-trim recounts trimmed rows `1 failed`; no default check in `trimmed_record` `3 failed`; trim drops follow-ups `3 failed`.
+  - `uv run --env-file .env pytest` → `907 passed, 9 skipped in 71.37s` (the skips are the builder-image tests; `FACTORY_TEST_BUILDER_IMAGE` not set). `uv run mypy src/` → `Success: no issues found in 48 source files`. `mypy --strict` on the three changed test files passes. `ruff check src/ tests/ hooks/` → `All checks passed!`. `ruff format --check` → `108 files already formatted`. Real-pack `factory check` → `READY`.
+- Decisions: 0040. Items 2–7 were decided inside the task, so flag any that are wrong. Notable ones:
+  - Trimming counts the whole story (all tasks and story-level sessions), and the 2 kept in full are the story's newest by `seq`.
+  - `save_record` does not trim. The caller trims after saving.
+  - A concurrent save to one story fails on the unique constraint and is not retried.
+- Open questions:
+  - Carried over: the Rust toolchain in the builder image; the placeholder `app_repo`; package downloads under `network: none`. To check in E2-S2-T3: whether the SDK reports per-step prompt tokens and the model's context window.
+- Notes for the next task (E1-S7-T3):
+  - `database_record_sink` should call `trim_story_records(story_id, db_session)` after each `save_record`, in the same transaction (decision 0040 item 4). Nothing calls it today.
+  - `save_record` flushes and returns the row ID. The caller commits. A record saved again after its row was trimmed still counts as the same (no new row, no conflict), so a rerun of a finished run stays repeat-safe.
+  - `get_records` returns trimmed records with empty `tests`, `checks`, `summary`, and so on, so bundle code must not assume those fields are present.
+  - The story's ID for `trim_story_records` is `stories.id`. The sink can get it by looking up the story by run and Jira key, the same way `store._resolve` does.
 
 ---
 

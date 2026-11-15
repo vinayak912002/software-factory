@@ -13,6 +13,12 @@ a file that is not in ``filesChanged``, or a test tag (``@AC-xxx``) that is not 
 ``tests``, fails validation. :func:`unverified_references` returns those references, for
 a caller that wants to flag them rather than raise.
 
+When a story's records grow long, older ones are trimmed (§7.8; E1-S7-T2):
+:meth:`SessionRecord.trimmed` keeps only ``session``, ``status``, ``verified.commit``,
+``verified.filesChanged``, and ``agentNotes.followUps``. A trimmed record has no
+``tests``, so a kept follow-up may name a test that ran; :func:`trimmed_record` reads one
+back without the reference check. Every other check still runs.
+
 Field names on the wire are the brief's camelCase (``filesChanged``, ``costUsd``,
 ``agentNotes``, ``followUps``, ``openQuestions``). Python code may use either spelling.
 Every model forbids extra keys and is frozen.
@@ -25,12 +31,22 @@ import uuid
 from dataclasses import dataclass
 from typing import Any, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 
 from factory.db.models import Role, SessionStatus
 
 #: ``<task>`` in a story-level session's name.
 NO_TASK = "-"
+
+#: Validation context key that skips the reference check, for trimmed records only.
+_TRIMMED = "trimmed"
 
 _JIRA_KEY = re.compile(r"[A-Z][A-Z0-9_]*-[1-9]\d*")
 _SHA = re.compile(r"[0-9a-f]{40}")
@@ -287,7 +303,9 @@ class SessionRecord(_Model):
         return value
 
     @model_validator(mode="after")
-    def _notes_match_verified(self) -> Self:
+    def _notes_match_verified(self, info: ValidationInfo) -> Self:
+        if isinstance(info.context, dict) and info.context.get(_TRIMMED) is True:
+            return self
         problems = unverified_references(self.agent_notes, self.verified)
         if problems:
             raise ValueError("; ".join(str(p) for p in problems))
@@ -302,10 +320,52 @@ class SessionRecord(_Model):
         """Plain JSON values with the brief's field names."""
         return self.model_dump(mode="json")
 
+    def trimmed(self) -> SessionRecord:
+        """This record cut to ``verified.commit``, ``verified.filesChanged``, and
+        ``agentNotes.followUps`` (§7.8); every other field takes its default."""
+        return trimmed_record(
+            {
+                "session": self.session,
+                "status": self.status.value,
+                "verified": {
+                    "commit": self.verified.commit,
+                    "filesChanged": list(self.verified.files_changed),
+                },
+                "agentNotes": {"followUps": list(self.agent_notes.follow_ups)},
+            }
+        )
+
+
+#: The keys a trimmed record keeps, per part.
+TRIMMED_KEYS: dict[str, frozenset[str]] = {
+    "verified": frozenset({"commit", "filesChanged"}),
+    "agentNotes": frozenset({"followUps"}),
+}
+
+
+def trimmed_record(data: dict[str, Any]) -> SessionRecord:
+    """Validate a trimmed record: every check but the §7.8 reference check.
+
+    Raises ``ValueError`` when a ``verified`` or ``agentNotes`` field that a trimmed
+    record does not keep holds anything but its default, so a full record cannot skip the
+    check this way.
+    """
+    record = SessionRecord.model_validate(data, context={_TRIMMED: True})
+    for part, model, default in (
+        ("verified", record.verified, Verified()),
+        ("agentNotes", record.agent_notes, AgentNotes()),
+    ):
+        got, empty = model.model_dump(mode="json"), default.model_dump(mode="json")
+        extra = sorted(k for k in got if k not in TRIMMED_KEYS[part] and got[k] != empty[k])
+        if extra:
+            raise ValueError(f"trimmed record {part} has fields it does not keep: {extra}")
+    return record
+
 
 __all__ = [
     "FILE_EXTENSIONS",
     "NO_TASK",
+    "TRIMMED_KEYS",
     "AgentNotes",
     "SessionName",
     "SessionNameError",
@@ -315,5 +375,6 @@ __all__ = [
     "Verified",
     "parse_session",
     "session_name",
+    "trimmed_record",
     "unverified_references",
 ]

@@ -475,12 +475,12 @@ This plan covers all six epics for building the software factory. Each task is s
 - **Depends on:** E1-S7-T1
 - **Brief sections:** 7.8
 - **Subtasks:**
-  - [ ] Add `session_records.seq` (integer, not null) with a unique constraint on (`story_id`, `seq`), and migration `0002`; `save_record` sets `seq` to the story's highest plus 1 (decision 0037)
-  - [ ] `get_records` and trimming order by `seq`, not `created_at`; unit test: three records saved in one transaction come back in save order
-  - [ ] Implement `trim_story_records(story_id, db_session, keep_full=2)`
-  - [ ] Trimmed records retain only `session`, `status`, `verified.commit`, `verified.filesChanged`, `agentNotes.followUps`
-  - [ ] Read trimmed rows without the §7.8 reference check, because their `tests` are dropped (a kept follow-up may name a test that ran)
-  - [ ] Unit test: 11 records → 9 trimmed + 2 full; trimmed records round-trip correctly
+  - [x] Add `session_records.seq` (integer, not null) with a unique constraint on (`story_id`, `seq`), and migration `0002`; `save_record` sets `seq` to the story's highest plus 1 (decision 0037)
+  - [x] `get_records` and trimming order by `seq`, not `created_at`; unit test: three records saved in one transaction come back in save order
+  - [x] Implement `trim_story_records(story_id, db_session, keep_full=2)`
+  - [x] Trimmed records retain only `session`, `status`, `verified.commit`, `verified.filesChanged`, `agentNotes.followUps`
+  - [x] Read trimmed rows without the §7.8 reference check, because their `tests` are dropped (a kept follow-up may name a test that ran)
+  - [x] Unit test: 11 records → 9 trimmed + 2 full; trimmed records round-trip correctly
 
 #### E1-S7-T3. Save and pass handoff records in the RPI chain
 - **Goal:** Every researcher, planner, critic, and implementer session in the RPI chain ends with a saved handoff record, and each session's bundle carries the records of its story and of the tasks it depends on (added by decision 0037).

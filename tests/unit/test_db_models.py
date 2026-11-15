@@ -192,6 +192,7 @@ def test_session_record_and_cost(session: Session) -> None:
         run_id=task.story.run_id,
         story_id=task.story_id,
         task_id=task.id,
+        seq=1,
         role=Role.IMPLEMENTER,
         attempt=1,
         session="r/s/t/implementer/1",
@@ -258,6 +259,7 @@ def _audit_row(table: str, task: Task, level: str) -> object:
     ids["story_id"] = task.story_id
     return SessionRecord(
         **ids,
+        seq=1,
         role=Role.TEST_WRITER,
         attempt=1,
         session=f"s/{level}",

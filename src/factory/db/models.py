@@ -340,12 +340,19 @@ class SessionRecord(Base):
     """A session handoff record (brief §7.8)."""
 
     __tablename__ = "session_records"
-    __table_args__ = (Index(None, "story_id", "task_id"),)
+    __table_args__ = (
+        Index(None, "story_id", "task_id"),
+        UniqueConstraint("story_id", "seq"),
+    )
     _repr_fields = ("session", "status")
 
     id: Mapped[uuid.UUID] = _uuid_pk()
     run_id: Mapped[uuid.UUID] = _audit_fk("runs.id")
     story_id: Mapped[uuid.UUID] = _audit_fk("stories.id")
+    #: Save order within the story: 1, 2, 3, ... (decision 0037). Records are read and
+    #: trimmed in this order, never by ``created_at``, which ties within a second or a
+    #: transaction.
+    seq: Mapped[int] = mapped_column(Integer, nullable=False)
     #: Null for story-level sessions (test writer, test reviewer).
     task_id: Mapped[uuid.UUID | None] = _audit_fk("tasks.id", nullable=True)
     role: Mapped[Role] = mapped_column(_enum(Role, "session_role"), nullable=False)
