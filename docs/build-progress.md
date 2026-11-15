@@ -22,8 +22,14 @@ Next task: E1-S7-T2
 - Checks: documentation only; no code changed.
 - Open questions:
   - To check in E2-S2-T3: whether the pinned OpenHands SDK reports per-step prompt tokens and the model's context window. If it does not, ask the owner where the window size comes from.
-  - Carried over: decision 0038 item 5 (which limits count as budget stops); the Rust toolchain in the builder image; the placeholder `app_repo`; package downloads under `network: none`.
-- Notes for the next task (E1-S7-T2): unchanged.
+  - Answered: decision 0038 item 5. The owner confirmed that only the cost limits (`task_budget_usd`, run budget at 90%) are budget stops. Timers and the watchdog are work escalations.
+  - Carried over: the Rust toolchain in the builder image; the placeholder `app_repo`; package downloads under `network: none`.
+- Notes for the next task (E1-S7-T2, all in one place; see decisions 0036 and 0037):
+  - The task's plan entry was changed by decision 0037. Its Files list now also names `db/models.py`, migration `0002_session_record_seq.py`, `records/schema.py`, and `tests/unit/test_records.py`.
+  - Build the `seq` column first: integer, not null, unique with `story_id`. `save_record` sets it to the story's highest `seq` plus 1. Then `get_records` orders by `seq` instead of `created_at`, `attempt`, `session`, and "oldest" for trimming is the lowest `seq`. The existing `test_same_created_at_orders_by_attempt` in `tests/unit/test_records.py` must change to save order.
+  - Migration: `uv run alembic -c src/factory/db/alembic.ini revision --autogenerate --rev-id 0002 -m session_record_seq`, then remove the autogen comments and run `ruff format`. Keep `alembic check` clean. Existing rows have no `seq`, so the migration needs a backfill or a rule for them. With `FACTORY_TEST_DATABASE_URL` set, `uv run pytest tests/integration` tests migrations on PostgreSQL.
+  - `factory.records.store` takes an open `Session` and only flushes. `SessionRecordRow.trimmed` exists and is always `false` today.
+  - `get_records` reads rows through `SessionRecord.model_validate`, which runs the §7.8 reference check. Trimmed rows must be read without it, because trimming drops `tests` while a kept `followUps` note may name a test that ran. A trimmed record keeps only `session`, `status`, `verified.commit`, `verified.filesChanged`, and `agentNotes.followUps`. Every other field has a default, so it still validates.
 
 ---
 
