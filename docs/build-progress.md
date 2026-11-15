@@ -4,12 +4,72 @@
 |---|---|---|
 | E0 | Done | 13 of 13 |
 | E1 | Done | 16 of 16 |
-| E2 | In progress | 3 of 12 |
+| E2 | In progress | 4 of 12 |
 | E3 | Not started | 0 of 13 |
 | E4 | Not started | 0 of 10 |
 | E5 | Not started | 0 of 5 |
 
-Next task: E2-S2-T2
+Next task: E2-S2-T3
+
+---
+
+## 2026-11-15 · E2-S2-T2 · Stall watchdog · Done
+
+- Commit: f2416b9 ("E2-S2-T2: stall watchdog with one restart from checkpoint")
+- Files changed:
+  - New: src/factory/checks/watchdog.py, tests/unit/test_watchdog.py, docs/decisions/0047-stall-watchdog.md.
+  - Changed: src/factory/rpi/nodes.py (outside the Files list: the `rpi_session_started` event, decision 0047), CLAUDE.md (layout), docs/build-plan.md (subtasks ticked, Files extended).
+- Owner's answers this session (decision 0047, items 2–4):
+  - Restart in-process: a supervisor interrupts the hung work through a hook, waits for the node to return, then resumes from the checkpoint.
+  - The one restart comes back after progress. Only two stalls in a row with no progress between them escalate.
+  - Activity seam: the watchdog takes extra activity sources. The chain writes `rpi_session_started`. Until live session activity is plugged in, a session longer than `stall_minutes` counts as a stall.
+- Design (decision 0047):
+  - `StallWatchdog.for_run(config, session_factory, run_uuid, limits=, extra_activity=, on_event=, now=)`.
+  - `poll()` returns `OK`, `WAITING`, `RESTART` (writes `stall_restart`), or `LIMIT` (writes `stall_limit` and sets a pending `STUCK-LIMIT` signal with `limit: stall_minutes`).
+  - Activity is the run's newest `events` row, leaving out the watchdog's own events. Progress also leaves out `rpi_session_started`, so a session that hangs every time still reaches the limit.
+  - `waiting_for_owner(limits)`: no time counts while the run clock is paused for the owner.
+  - `watchdog.check` (a `StopCheck`) returns the pending signal once, so the resumed step escalates through the `escalate` node.
+  - `RunSupervisor(watchdog, run, interrupt, poll_seconds=60, stop_timeout_seconds=300)`: `StallError` (`STUCK-LIMIT`) if the worker does not stop after the interrupt, or a limit is never consumed.
+- Checks:
+  - Done-when: `uv run pytest tests/unit/test_watchdog.py` → `19 passed in 5.33s` (stable over 5 runs). Covered:
+    - No stall at 29:59; restart at exactly 30:00. The restart resets the timer (29:59 after it is OK). The second stall gives `STUCK-LIMIT`, returned once.
+    - Activity resets idle time. Progress after a restart gives the restart back. A session start is activity but not progress. The watchdog's own events are not activity.
+    - Three days of waiting for the owner is not a stall; the clock restarts at the end of the wait. `waiting_for_owner` follows `Limits.task_ended`.
+    - `events` source: only this run's rows, watchdog rows left out, time-zone-aware.
+    - Supervisor: a run with no stall runs once. A stalled run is interrupted and resumed once, and the interrupted error is kept, not raised. A worker that does not stop raises `StallError`. An unconsumed limit raises `StallError`.
+    - Real RPI chain (FakeAgentRunner): research hangs once → restart from checkpoint, baseline tests not repeated, task `done`. Research hangs twice → `STUCK-LIMIT` via `escalate` at `research`, `details.limit` = `stall_minutes`.
+  - Mutation checks: 13 of 13 caught (originals restored, diff checked after):
+
+    | Mutation | Failed |
+    |---|---|
+    | stall fires late | 9 |
+    | restart keeps old baseline | 1 |
+    | progress never gives restart back | 1 |
+    | waiting ignored | 1 |
+    | signal returned forever | 2 |
+    | own events are activity | 2 |
+    | session start is progress | 4 |
+    | no interrupt | hangs (run timed out) |
+    | unconsumed not detected | 1 |
+    | never reaches limit | 7 |
+    | no session-start event | 1 |
+    | interrupted error raised | 4 |
+    | waiting reads running only | 1 |
+  - `uv run --env-file .env pytest` → `1169 passed, 9 skipped in 123.73s` (the skips are the builder-image tests).
+  - `uv run mypy src/` → no issues in 57 files. `mypy --strict tests/unit/test_watchdog.py` passes. `ruff check` and `ruff format --check` pass on src, tests, and hooks.
+  - Real-pack `factory check` → `READY`. Smoke-pack `factory check` → `READY`.
+- Decisions: 0047. Items 1 and 5–10 were decided inside the task, so flag any that are wrong. Notable ones:
+  - The stall fires at its value (`>=`).
+  - The watchdog's state is in memory, so a process restart gets a fresh restart.
+  - A stall outside the RPI chain ends in `StallError`, not the `escalate` node.
+- Issues found: none outside the task.
+- Open questions:
+  - New: none.
+  - Carried over: all of E2-S2-T1's (measured cost and turns for decision 0013, decision 0041's strictness, Rust toolchain, placeholder `app_repo`, package downloads under `network: none`, `commit_sha` owner, SDK per-step prompt tokens for E2-S2-T3, decision 0044's known limits).
+- Notes for the next task (E2-S2-T3):
+  - The SDK per-step token reading needed for `context_fraction` may also give the live session activity source the watchdog needs (decision 0047, item 4). If it does, note it there.
+  - A context restart writes a new `rpi_session_started`. That is activity, not progress, which is right for the watchdog.
+  - Nothing runs `RunSupervisor` yet. E3's run loop wires `StallWatchdog.for_run`, `watchdog.check` in `stop_checks`, and a real `interrupt`.
 
 ---
 
