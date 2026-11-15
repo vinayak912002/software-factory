@@ -581,14 +581,15 @@ This plan covers all six epics for building the software factory. Each task is s
 - **Goal:** On escalation, a diagnosis session runs and writes a short AI-labeled explanation.
 - **Files:** `src/factory/agents/prompts/diagnosis.md`, `src/factory/escalation/diagnosis.py`, `tests/unit/test_diagnosis.py`
 - **Done when:** `uv run pytest tests/unit/test_diagnosis.py` passes using FakeAgentRunner; the explanation is labeled "AI-written diagnosis:"; the session has read-only access to logs, traces, and config.
-- **Depends on:** E1-S2-T1, E2-S1-T2
+- **Depends on:** E1-S2-T1, E2-S1-T2, E1-S7-T3
 - **Brief sections:** 7.6, 7.10
 - **Subtasks:**
   - [ ] Write `diagnosis.md` system prompt: read logs/config, write short labeled explanation, never guess
   - [ ] Implement `run_diagnosis(escalation, runner)` returning an explanation string
   - [ ] Enforce read-only permissions (no Write/Edit tools in the session)
   - [ ] Label output with "AI-written diagnosis:" prefix
-  - [ ] Unit tests with FakeAgentRunner: label present, length reasonable, permissions enforced
+  - [ ] Save the handoff record (§7.8) under the escalation's story through `database_record_sink` (E1-S7-T3) when the escalation is about the factory's work; a budget stop (task budget, run budget at 90%) is the factory's own and saves none. Tell them apart by the source of the escalation (the cost tracker), not by stop code, because `STUCK-LIMIT` also covers timers and the watchdog (decision 0038)
+  - [ ] Unit tests with FakeAgentRunner: label present, length reasonable, permissions enforced; a work escalation saves one record under its story; a budget stop saves none
 
 ---
 
@@ -925,6 +926,7 @@ This plan covers all six epics for building the software factory. Each task is s
   - [ ] Write `holdout_test_writer.md` prompt (moderate tier): read `/holdout` and `/api-contract` only, write executable tests to `/verifier/tests/`, write HS-to-AC map to `/verifier/hs_to_ac_map.json`, never expose scenario text
   - [ ] Implement `run_holdout_writer(run_id, pack_sha, config)` using workspace paths from config
   - [ ] Verify hook blocks reads outside `/holdout` and `/api-contract`; verify no scenario text in test file content; verify no worktree mount in container run command
+  - [ ] Save no handoff record in `session_records`, so nothing from this session can reach a builder's bundle (§7.9; decision 0038); unit test: the session writes no `session_records` row
 
 #### E4-S2-T2. Hidden scenario runner and story reopening
 - **Goal:** The verifier runs the generated tests; failing scenarios trigger story reopening without exposing scenario text.
@@ -1024,6 +1026,7 @@ This plan covers all six epics for building the software factory. Each task is s
   - [ ] Write `retro.md` prompt (moderate tier): read-only run history including critique verdicts and per-tier costs, write lessons, propose pack change PRs and Jira plan changes (not code changes)
   - [ ] Implement `retro_node`: run session, parse lessons, write retro file to `<workspace_root>/runs/<run-id>/retro.md`, mark run complete in DB
   - [ ] Pack change proposal: dry-run PR JSON in `<workspace_root>/runs/<run-id>/github/pack-changes/`
+  - [ ] Save no handoff record in `session_records`; `retro.md` is the session's output (decision 0038)
   - [ ] Unit tests: run marked complete, retro file written at correct workspace path, PR created at correct workspace path
 
 ---

@@ -13,6 +13,20 @@ Next task: E1-S7-T2
 
 ---
 
+## 2026-11-15 · Handoff records for diagnosis, holdout, and retro sessions · Plan change
+
+- Commit: the commit titled "Plan change: records for diagnosis, holdout, and retro (decision 0038)"
+- Files changed: docs/build-plan.md, docs/decisions/0038-records-for-run-level-sessions.md (new), docs/decisions/0037-record-order-and-wiring.md (pointer), docs/build-progress.md
+- Decision (owner, 2026-11-15, decision 0038): diagnosis of an escalation about the factory's work saves its record under the escalation's story; diagnosis of a budget stop saves none, because budgets are part of the factory itself. The holdout test writer and the retro save no handoff record (recommended, not objected to). The holdout writer is kept out so scenario details cannot reach builders (§7.9).
+- Plan changes: E2-S3-T1 gains the record subtask and depends on E1-S7-T3; E4-S2-T1 gains "no record" plus a test; E4-S6-T1 gains "no record".
+- Checks: documentation only; no code changed.
+- Open questions:
+  - To check: decision 0038 item 5 treats only the cost limits as budget stops. Timers and the watchdog count as work escalations.
+  - Carried over: the Rust toolchain in the builder image; the placeholder `app_repo`; package downloads under `network: none`.
+- Notes for the next task (E1-S7-T2): unchanged; `session_records.story_id` stays not null, and only the `seq` migration is needed.
+
+---
+
 ## 2026-11-15 · Handoff record order and wiring (owner's answers to E1-S7-T1) · Plan change
 
 - Commit: the commit titled "Plan change: handoff record order and wiring (decision 0037)"

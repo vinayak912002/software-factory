@@ -20,4 +20,4 @@
 
 ## Open
 
-- The retro, holdout test writer, and diagnosis sessions are not tied to one story, but `session_records.story_id` is not null. No task saves their records yet.
+- **Answered by decision 0038.** The retro, holdout test writer, and diagnosis sessions are not tied to one story, but `session_records.story_id` is not null. No task saves their records yet.
