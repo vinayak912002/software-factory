@@ -4,12 +4,100 @@
 |---|---|---|
 | E0 | Done | 13 of 13 |
 | E1 | Done | 16 of 16 |
-| E2 | In progress | 2 of 12 |
+| E2 | In progress | 3 of 12 |
 | E3 | Not started | 0 of 13 |
 | E4 | Not started | 0 of 10 |
 | E5 | Not started | 0 of 5 |
 
-Next task: E2-S2-T1
+Next task: E2-S2-T2
+
+---
+
+## 2026-11-15 · E2-S2-T1 · Story timer and budget tracker · Done
+
+- Commit: the commit titled "E2-S2-T1: limits, timers, budget tracker, and cost rows"
+- Files changed:
+  - New: src/factory/checks/limits.py, src/factory/db/migrations/versions/0005_cost_session.py, tests/unit/test_limits.py, docs/decisions/0045-limits-timers-and-budget.md.
+  - Changed: src/factory/rpi/nodes.py, src/factory/agents/runner.py, src/factory/agents/openhands_runner.py, src/factory/db/models.py, tests/unit/test_db_models.py, tests/integration/test_migrations.py, tests/integration/test_e2e_smoke.py, CLAUDE.md (layout), docs/build-plan.md (subtasks ticked, Files extended).
+  - Outside the Files list, and why (decision 0045, "Files outside"):
+    - The chain needed `on_cost`, `on_task_end`, and the timeout stop (`rpi/nodes.py`).
+    - Timeouts needed `SessionResult.stop_reason` (`runner.py`, `openhands_runner.py`).
+    - The owner's cost key needed migration 0005.
+    - The smoke run now runs with the limits wired in.
+- Owner's answers this session (decision 0045, items 2–5):
+  - One loop, so a waiting task means a waiting run.
+  - Add a `costs.session` key column.
+  - Session spend cap is `budget_usd − spent` (the 90% stop only blocks new work).
+  - A session timeout escalates with `STUCK-LIMIT`.
+- Design (decision 0045):
+  - `Limits.for_run(config, run_id, budget=BudgetTracker(...), on_event=...)` gives `stop_checks()` (run budget, run clock, story timer, task budget) for `RpiContext.stop_checks`, and `task_ended` for the new `RpiContext.on_task_end`.
+  - `escalated` and `awaiting_approval` pause the run clock and the story's timers. The next check resumes them.
+  - Timers are saved in `runs/<run-id>/limits/timers.json` after every change.
+  - `BudgetTracker` sums `costs` rows (run by `run_id`, task by Jira key in the run) and is the runner's `BudgetView`.
+  - `database_cost_sink` is the new `RpiContext.on_cost`. It writes one row per session name (role, tier, model, tokens, method). The chain sends a session's cost after saving the session file, and again when a rerun reuses it.
+  - `SessionResult.stop_reason` is `max_turns`, `max_budget`, or `timeout`. Only `timeout` stops the task (`STUCK-LIMIT`, not retried).
+- Checks:
+  - Done-when: `uv run pytest tests/unit/test_limits.py` → `29 passed in 3.70s`. Covered:
+    - `story_minutes`: no stop at 119:59, `STUCK-LIMIT` at exactly 120:00, story time summed across its tasks. In the chain, 120 min passing during research escalates at `plan`. 119:59 lets the task finish.
+    - Run budget: $134.99 passes; exactly $135.00 (90% of $150) gives `STUCK-LIMIT` from `run_check` and `may_start_story`. In the chain, it stops at `baseline_tests` before any session or container runs. `run_remaining_usd` = $15.
+    - Task budget: $1.99 passes, $2.00 stops that task. The other task's `task_check` and the run check are still clear. In the chain, a $2.00 research session escalates at `plan`.
+    - `max_turns`: the request carries the tier's 20/40/60, and `MaxIterationsReached` gives `stopped` with `stop_reason` `max_turns`. In the chain, that session is run again and the task finishes.
+    - Session timeout: `stop_reason` `timeout`. In the chain, `STUCK-LIMIT` at `plan` with no retry.
+    - Task target: no warning at exactly 45:00; one `task_over_target` event past it, never a stop, not repeated over later checks or after a restart.
+    - `run_hours`: no stop at 23:59:59, stop at 24:00:00. In the chain, 24 h during research escalates at `plan`.
+    - Waiting: 48 h waiting is not counted by the run clock, 3 days not by story or task time. A chain ending `awaiting_approval`, or escalated, pauses both clocks. After 2 days, the next check resumes at 100 min, and 20 more minutes fire `story_minutes` only.
+    - Cost rows: one per session, also when a rerun reuses every session, and also when a crash lost the cost write. Another run's costs are not counted. An unknown task or story raises `CostError`.
+    - Timers survive a restart (reloaded from the file).
+  - Mutation checks (19; originals restored, file diff unchanged after). Every mutation fails at least one test:
+
+    | Mutation | Failed |
+    |---|---|
+    | run clock fires late | 3 |
+    | story timer fires late | 5 |
+    | wait does not pause story | 2 |
+    | run clock never paused | 3 |
+    | warning repeats | 2 |
+    | warning at exactly target | 1 |
+    | no stop ratio | 2 |
+    | task spend is run spend | 2 |
+    | cost not idempotent | 2 |
+    | run remaining uses stop_at | 1 |
+    | timeout not a stop | 2 |
+    | timers not saved | 1 |
+    | other runs counted | 1 |
+    | task_end not called | 4 |
+    | cost not sent on reuse | 1 (survived at first; the crash-lost-cost test was added) |
+    | cost not sent | 2 |
+    | timeout check skipped | 1 |
+    | runner drops stop_reason | 3 |
+    | timeout reason missing | 1 |
+  - `uv run pytest tests/integration/test_e2e_smoke.py` → `11 passed, 1 skipped`. The smoke run with limits, budget, and cost sink wired in: both tasks `done`, no limit stops, exactly 10 `costs` rows named like the 10 records (critic on `strong`), still 10 after a kill and after a rerun.
+  - `uv run --env-file .env pytest` → `1142 passed, 9 skipped in 117.48s` (the skips are the builder-image tests).
+    - This includes the PostgreSQL migration tests: head is 0005, 0005 backfills `costs.session` with the row ID, and a duplicate is refused.
+    - Dev database upgraded `0004 -> 0005`; `alembic check` → `No new upgrade operations detected.`
+  - `uv run mypy src/` → `Success: no issues found in 56 source files`. `mypy --strict` on test_limits and test_migrations passes.
+  - `ruff check src/ tests/ hooks/` → `All checks passed!`. `ruff format --check` passes. Real-pack `factory check` → `READY`.
+- Decisions: 0045. Items 1 and 6–8 were decided inside the task, so flag any that are wrong. Notable ones:
+  - Limits fire at their value (`>=`). The task-target warning fires only past it (`>`).
+  - The warning is written at the next step's check, not mid-session.
+  - A crash leaves the open timer interval running, so recovery time counts.
+- Issues found: none outside the task.
+- Open questions:
+  - New:
+    - **Decision 0013's check could not be done.** No smoke run has used real agents (`BuilderContainerExecutor` is a stub, and the proxy has no `ANTHROPIC_API_KEY`), so there are no measured per-task costs or turns. `task_budget_usd` $2.00 and `max_turns` 20/40/60 are unchanged. The first real-agent run will fill `costs`. The plan's first subtask stays unticked until then.
+  - Carried over:
+    - Decision 0041's strictness for planner and critic notes.
+    - The Rust toolchain in the builder image.
+    - The placeholder `app_repo`.
+    - Package downloads under `network: none`.
+    - Which task commits a task's code (`commit_sha`).
+    - To check in E2-S2-T3: the SDK's per-step prompt tokens and the model's context window.
+    - Decision 0044's known limits: invalid question files stay in the folder (E2-S5); a limit tripped between `implement` and `test_run` drops that session's handoff record.
+- Notes for the next task (E2-S2-T2):
+  - The watchdog polls `events`. The chain writes `rpi_session`, `rpi_tests`, and `rpi_task_*` events through `on_event`, and the limits write `task_over_target`.
+  - Waiting for the owner must not count as a stall. Use `Limits.story_timer.waiting(story)` and `run_clock.running`, or the task's `escalated` or `awaiting_approval` status, to tell the two apart.
+  - Fire with `StopSignal(StopCode.LIMIT, reason, "check", {"limit": "stall_minutes", ...})`, or raise `LimitReachedError`.
+  - Inject a clock the way `Limits.for_run(now=...)` does, so tests run on fake time.
 
 ---
 
