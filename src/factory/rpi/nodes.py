@@ -55,6 +55,7 @@ from typing import Any, Literal, Protocol, TypedDict
 from pydantic import BaseModel, TypeAdapter
 
 from factory.agents.runner import AgentRunner, ModelSpec, SessionResult
+from factory.checks.fingerprints import error_fingerprint
 from factory.checks.plan_checks import glob_match
 from factory.config import FactoryConfig
 from factory.db.models import Role, SessionStatus, StopCode
@@ -76,7 +77,6 @@ from factory.rpi.test_runner import (
     ContainerExecutor,
     Fingerprinter,
     run_task_tests,
-    stub_fingerprint,
 )
 from factory.spec.bundles import BundleBuilder, BundleSpec
 from factory.spec.index import SpecIndex, SpecLookupError
@@ -249,7 +249,7 @@ class RpiContext:
     worktree: Path
     pack_snapshot: Path
     executor: ContainerExecutor | None = None
-    fingerprinter: Fingerprinter = stub_fingerprint
+    fingerprinter: Fingerprinter = error_fingerprint
     handoff_records: Sequence[Mapping[str, Any]] = ()
     answers: Mapping[uuid.UUID, str] = field(default_factory=dict)
     plan_approval: PlanApprovalLookup | None = None

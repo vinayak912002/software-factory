@@ -520,16 +520,16 @@ This plan covers all six epics for building the software factory. Each task is s
 
 #### E2-S1-T1. Error fingerprinting
 - **Goal:** `src/factory/checks/fingerprints.py` normalizes errors and counts them per task and check.
-- **Files:** `src/factory/checks/fingerprints.py`, `tests/unit/test_fingerprints.py`
+- **Files:** `src/factory/checks/fingerprints.py`, `tests/unit/test_fingerprints.py`; also `src/factory/rpi/test_runner.py`, `src/factory/rpi/nodes.py`, `tests/unit/test_test_runner.py` (default `Fingerprinter`, decision 0043)
 - **Done when:** `uv run pytest tests/unit/test_fingerprints.py` passes; two errors differing only in a file path, line number, and timestamp produce the same fingerprint hash; count per task is tracked in `attempts` table.
 - **Depends on:** E0-S3-T2
 - **Brief sections:** 7.10
 - **Subtasks:**
-  - [ ] Implement `normalize_error(text)`: strip paths, line numbers, timestamps, hex IDs, bare numbers
-  - [ ] Implement `fingerprint(normalized)`: SHA-256 hex digest
-  - [ ] Implement `record_attempt(task_id, check_name, fingerprint, db_session)` writing to `attempts`
-  - [ ] Implement `attempt_count(task_id, check_name, fingerprint, db_session)` for the same fingerprint
-  - [ ] Unit tests: normalization idempotence, same fingerprint for path-varying errors, count increments
+  - [x] Implement `normalize_error(text)`: strip paths, line numbers, timestamps, hex IDs, bare numbers
+  - [x] Implement `fingerprint(normalized)`: SHA-256 hex digest
+  - [x] Implement `record_attempt(task_id, check_name, fingerprint, db_session)` writing to `attempts`
+  - [x] Implement `attempt_count(task_id, check_name, fingerprint, db_session)` for the same fingerprint
+  - [x] Unit tests: normalization idempotence, same fingerprint for path-varying errors, count increments
 
 #### E2-S1-T2. Stop code detection and graph integration
 - **Goal:** Graph nodes detect all seven stop codes from §7.10 and route to escalation.

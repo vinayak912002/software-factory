@@ -16,6 +16,7 @@ from typing import Any
 import pytest
 import yaml
 
+from factory.checks.fingerprints import error_fingerprint
 from factory.config import ConfigError, FactoryConfig, load_config
 from factory.jira.plan_loader import Task, TestId
 from factory.rpi.test_runner import (
@@ -29,7 +30,6 @@ from factory.rpi.test_runner import (
     log_path,
     render_test_command,
     run_task_tests,
-    stub_fingerprint,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -361,10 +361,17 @@ def test_failures_are_fingerprinted_with_the_given_fingerprinter(
     assert "line 99" in result.failure_summary()
 
 
-def test_stub_fingerprint_is_stable() -> None:
-    assert stub_fingerprint("boom\n") == stub_fingerprint("  boom")
-    assert stub_fingerprint("boom") != stub_fingerprint("bang")
-    assert len(stub_fingerprint("x")) == 64
+def test_default_fingerprint_is_the_normalized_one(
+    config: FactoryConfig, dirs: tuple[Path, Path]
+) -> None:
+    """The default ignores the path and line; a different message is a different failure."""
+    first = run(config, dirs, FakeExecutor(failing("ac_033", "panicked at src/cache.rs:12\n")))
+    moved = run(config, dirs, FakeExecutor(failing("ac_033", "panicked at src/lru.rs:40\n")))
+    other = run(config, dirs, FakeExecutor(failing("ac_033", "overflowed at src/cache.rs:12\n")))
+    (failure,) = first.failures
+    assert failure.fingerprint == error_fingerprint(failure.excerpt)
+    assert moved.failures[0].fingerprint == failure.fingerprint
+    assert other.failures[0].fingerprint != failure.fingerprint
 
 
 def test_same_failure_gives_the_same_fingerprint(

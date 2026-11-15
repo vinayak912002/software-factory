@@ -10,14 +10,13 @@ bundle, because no session runs in it. Its root filesystem is read-only, with tm
 The full output goes to one log under ``config.logs_dir(run_id)``. The result holds
 pass/fail per test ID and per check, plus a short failure summary for the next bundle.
 Each failure is fingerprinted through a :data:`Fingerprinter` (the §7.10 interface);
-:func:`stub_fingerprint` stands in until E2-S1-T1 provides the real normalizer.
+the default is :func:`factory.checks.fingerprints.error_fingerprint` (decision 0043).
 
 Running again with the same label rewrites the same log, so a rerun node is safe (§7.1).
 """
 
 from __future__ import annotations
 
-import hashlib
 import os
 import re
 import shlex
@@ -30,6 +29,7 @@ from pathlib import Path
 from typing import Any, Literal, Protocol
 
 from factory.agents import builder_image
+from factory.checks.fingerprints import error_fingerprint
 from factory.config import FactoryConfig, TestRunnerConfig
 from factory.jira.plan_loader import Task, TestId
 
@@ -39,7 +39,7 @@ CHECKS: tuple[str, ...] = ("lint", "typecheck", "build")
 EXCERPT_LINES = 40
 
 Result = Literal["pass", "fail"]
-#: Turns a failure's output into a fingerprint (§7.10). E2-S1-T1 provides the real one.
+#: Turns a failure's output into a fingerprint (§7.10).
 Fingerprinter = Callable[[str], str]
 
 _LABEL = re.compile(r"[a-z0-9][a-z0-9-]*")
@@ -49,11 +49,6 @@ class TestRunError(Exception):
     """The test runner cannot run: no ``test_runner`` config, a bad label or path, etc."""
 
     __test__ = False
-
-
-def stub_fingerprint(text: str) -> str:
-    """SHA-256 of the stripped text. Placeholder until E2-S1-T1's normalizer exists."""
-    return hashlib.sha256(text.strip().encode("utf-8")).hexdigest()
 
 
 def filter_name(test_id: TestId) -> str:
@@ -264,7 +259,7 @@ def run_task_tests(
     pack_snapshot: Path,
     label: str,
     executor: ContainerExecutor | None = None,
-    fingerprinter: Fingerprinter = stub_fingerprint,
+    fingerprinter: Fingerprinter = error_fingerprint,
 ) -> TestRunResult:
     """Run ``task``'s checks and locked tests in the builder container and save the log.
 

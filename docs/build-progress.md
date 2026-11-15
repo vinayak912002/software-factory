@@ -4,12 +4,46 @@
 |---|---|---|
 | E0 | Done | 13 of 13 |
 | E1 | Done | 16 of 16 |
-| E2 | Not started | 0 of 12 |
+| E2 | In progress | 1 of 12 |
 | E3 | Not started | 0 of 13 |
 | E4 | Not started | 0 of 10 |
 | E5 | Not started | 0 of 5 |
 
-Next task: E2-S1-T1
+Next task: E2-S1-T2
+
+---
+
+## 2026-11-15 · E2-S1-T1 · Error fingerprinting · Done
+
+- Commit: the commit titled "E2-S1-T1: error fingerprints and attempt counts"
+- Files changed:
+  - New: src/factory/checks/fingerprints.py, tests/unit/test_fingerprints.py, docs/decisions/0043-error-fingerprints.md.
+  - Changed: CLAUDE.md (layout), docs/build-plan.md (subtasks ticked, Files extended).
+  - Outside the Files list, and why (decision 0043 item 4): src/factory/rpi/test_runner.py and src/factory/rpi/nodes.py now default to `error_fingerprint` instead of `stub_fingerprint`, which was documented as standing in until this task and is removed. tests/unit/test_test_runner.py replaces the stub's test with one for the real default.
+- Design (decision 0043):
+  - `normalize_error` replaces, in order: paths (quoted first, then Windows, POSIX, and relative paths with an extension) → `<path>`; timestamps → `<time>`; UUIDs and hex IDs → `<uuid>`/`<hex>`; numbers → `<n>`. Numbers inside names are kept (`E501`, `E0308`, `py312`, `v1.2.3`, `ac_007__unit__`). ANSI codes are removed and spacing and blank lines are normalized.
+  - It repeats one pass to a fixed point. A seeded fuzz found single-pass normalization not idempotent in 13,669 of 50,000 run-together cases. After the change it is 0 of 50,000.
+  - `fingerprint` hashes exactly what it is given (SHA-256 hex). `error_fingerprint` normalizes, then hashes.
+  - `record_attempt` and `attempt_count` match `tasks.id`, `check_name`, and the fingerprint exactly. They only flush, and raise `AttemptError` for an unknown task or a malformed argument.
+- Checks:
+  - Done-when: `uv run pytest tests/unit/test_fingerprints.py` → `82 passed in 1.04s`. That includes `test_path_line_and_timestamp_only_differ` (same hash for `2026-11-15 14:20:01 File "C:\work\src\cache.py", line 42: ValueError: empty key` and `2026-12-01 03:07:44 File "/srv/build/app/store.py", line 7: …`), 8 realistic same-error pairs (Python traceback with a spaced Windows path, pytest, mypy, rustc, Rust panic, log line, git SHA, ANSI), and 7 different-error pairs kept apart. Counts go 1 → 2 → 3 in `attempts`, are kept separate per task, check, and fingerprint, and roll back with the transaction.
+  - Idempotence: 21 fixed cases plus a seeded fuzz of 5,000 run-together token strings.
+  - Mutation checks (originals restored; file diff empty after): no path rules `15 failed`; no relative paths `7 failed`; no timestamps `3 failed`; no hex IDs `3 failed`; no numbers `13 failed`; numbers inside names stripped `4 failed`; single pass `1 failed`; count ignores check `1 failed`; count ignores task `1 failed`; no flush `1 failed` (after the autoflush-off test was added; it survived at first); unknown task allowed `1 failed`; `fingerprint` normalizes `1 failed`.
+  - `uv run pytest tests/unit/test_test_runner.py tests/unit/test_rpi_chain.py` → `88 passed`.
+  - `uv run --env-file .env pytest` → `1034 passed, 9 skipped in 119.52s` (the skips are the builder-image tests). `uv run mypy src/` → `Success: no issues found in 52 source files`. `mypy --strict` on the 2 changed test files passes. `ruff check src/ tests/ hooks/` → `All checks passed!`. `ruff format --check` → `115 files already formatted`. Real-pack `factory check` → `READY`.
+- Decisions: 0043. Every item was decided inside the task, so flag any that are wrong. Notable ones:
+  - All bare numbers are removed, so `assert 3 == 4` and `assert 3 == 5` share a fingerprint, as §7.10 says.
+  - A bare file name with no directory (`a.py:3`) is kept.
+  - An unquoted Windows path with a space is replaced only up to the space.
+- Issues found: none outside the task.
+- Open questions:
+  - New, for E2-S1-T2 (decision 0043): `record_attempt` is not idempotent on a node rerun, because `attempts` has no key for one attempt. Should the caller guard it, or should a key column be added (a migration)?
+  - Carried over: decision 0041's strictness for planner and critic notes; the Rust toolchain in the builder image; the placeholder `app_repo`; package downloads under `network: none`; which task commits a task's code (`commit_sha`). To check in E2-S2-T3: the SDK's per-step prompt tokens and the model's context window.
+- Notes for the next task (E2-S1-T2):
+  - `factory.checks.fingerprints`: `error_fingerprint(text)`, `record_attempt(task_uuid, check_name, fp, db) -> count`, `attempt_count(...)`. `check_name` is at most 64 characters. A natural value is the failure's `f"{kind} {name}"`, such as `test @AC-007:unit` or `check lint`.
+  - `RpiNodes.test_run` still counts in run state (`fingerprint_counts`), keyed by fingerprint only, not per check. §7.10 wants counts per task and per check.
+  - Guard against double-counting when a node reruns.
+  - There is no attempt-count reset yet (§7.10 step 5).
 
 ---
 
