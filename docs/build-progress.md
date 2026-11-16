@@ -4,12 +4,43 @@
 |---|---|---|
 | E0 | Done | 13 of 13 |
 | E1 | Done | 16 of 16 |
-| E2 | In progress | 6 of 12 |
+| E2 | In progress | 7 of 12 |
 | E3 | Not started | 0 of 13 |
 | E4 | Not started | 0 of 10 |
 | E5 | Not started | 0 of 5 |
 
-Next task: E2-S4-T1
+Next task: E2-S4-T2
+
+---
+
+## 2026-11-16 · E2-S4-T1 · GitHub issues in dry-run mode · Done
+
+- Commit: aeba0aa ("E2-S4-T1: dry-run GitHub issues for escalations, plan approvals, and releases")
+- Files changed:
+  - New: src/factory/escalation/github_issues.py, tests/unit/test_github_dry_run.py, docs/decisions/0050-dry-run-github-issues.md.
+  - Changed: CLAUDE.md (layout), docs/build-plan.md (subtasks ticked; Files extended with the decision record, the only file outside the list).
+- Design (decision 0050):
+  - `IssueSpec` holds the plan's fields (stop_code, run_id, story_id, task_id, what_was_tried, raw_error, source_docs, question, options, blocked_work). It adds `escalation_id`, `step`, `detector`, `details`, and `diagnosis`, which must start with `AI-written diagnosis:`.
+  - `IssueSpec.from_escalation(request, diagnosis=, ...)` maps an `EscalationRequest`. A question-caused stop uses the agent's question, options, and IDs; any other stop asks `How should the factory continue with this task?`.
+  - `create_escalation_issue(spec, config, now=)` writes `runs/<run>/github/issues/<escalation-id>.json` and returns the path. `create_plan_approval_issue` writes `plan-approvals/<task>.plan-<round>.json`. `create_release_issue` writes `releases/<release-id>.json`, assigned to `release_approver`.
+  - File: `format`, `kind`, `id`, `title`, `body` (Markdown), `labels`, `assignees`, `state`, `created_at`, `spec`, `comments: []`, `answer: null`.
+  - Idempotent: an existing file is returned and never rewritten, so an answer written into it survives a rerun.
+  - Live mode raises `NotImplementedError` and writes nothing.
+- Checks:
+  - Done-when: `uv run pytest tests/unit/test_github_dry_run.py` → `33 passed in 1.28s`. Covered: path under `config.runs_dir(run_id) / "github" / "issues"`; every field and body section; question-caused vs other stops; idempotency (same bytes, one file, answer kept, a changed spec writes nothing); two escalations → two files; no temp file left; UTF-8 with LF; label required; unsafe IDs, blanks, unknown stop code, and extra keys refused; story-level issue; backticks in the raw error cannot break the fence; live mode; plan approval and release paths, fields, idempotency, and validation; three separate folders.
+  - Mutation checks: 17 run, 16 caught on the first pass. "wrong label" survived because the tests compared against the module's own constant, so literal label values were added → caught. "cited not deduped" survived because `_clean` already dedupes, so the redundant filter was removed from the source.
+  - `uv run --env-file .env pytest` → `1268 passed, 9 skipped, 1 warning in 150.86s` (skips: builder-image tests; warning: the SDK's pydantic notice, not new).
+  - `uv run mypy src/` → no issues in 59 files; `mypy --strict tests/unit/test_github_dry_run.py` passes; `ruff check` and `ruff format --check` pass on src, tests, and hooks.
+  - Real-pack `factory check` → `READY`. Smoke-pack `factory check` → `READY`.
+- Decisions: 0050. The choices marked "flag if wrong": the release ID is the caller's; the dry-run file shape (`answer`, `comments`); the fixed question and no invented options for non-question stops.
+- Issues found: none.
+- Open questions:
+  - New: no task in the plan names the wiring of the `escalate` node's `on_escalation` sink to the issue (write the row, run the diagnosis, call `create_escalation_issue`, and store the path in `escalations.issue_ref`). Should it go in E2-S4-T2, E2-S5-T1, or a new task?
+  - Carried over: E2-S3-T1's two (where the diagnosis record goes for the resumed task; budget for a task-budget stop's diagnosis), and all of E2-S2-T3's and E2-S2-T1's.
+- Notes for the next task (E2-S4-T2):
+  - Live mode replaces the `NotImplementedError` in the three `create_*` functions. Titles are already unique per issue (`escalation_title`, `plan_approval_title`, `release_title`), so search for an open issue by title.
+  - The labels are the constants `ESCALATION_LABEL`, `PLAN_APPROVAL_LABEL`, and `RELEASE_LABEL`. The body functions (`escalation_body(spec, owner)`, ...) produce the live issue's body.
+  - `GITHUB_TOKEN` is required by `load_config` only when `github.dry_run: false` (E0-S2-T1). Your local `factory.yaml` still has placeholder `owner`, `release_approver`, and `app_repo` values.
 
 ---
 
