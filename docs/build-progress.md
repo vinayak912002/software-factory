@@ -5,11 +5,26 @@
 | E0 | Done | 13 of 13 |
 | E1 | Done | 16 of 16 |
 | E2 | In progress | 7 of 13 |
-| E3 | Not started | 0 of 13 |
+| E3 | Not started | 0 of 14 |
 | E4 | Not started | 0 of 10 |
 | E5 | Not started | 0 of 5 |
 
 Next task: E2-S4-T2
+
+---
+
+## 2026-11-16 · Plan change · New task E3-S7-T3 runs agent sessions inside the builder container
+
+- Asked by the owner ("add the task before the smoke pack is tested on real API"); recorded in decision 0052.
+- Why: `BuilderContainerExecutor` is still a stub, and no task built it, so E3-S7-T2's real-agent smoke build could not run.
+- Change:
+  - New task E3-S7-T3: the session entrypoint in the builder image, and `BuilderContainerExecutor.execute`, with the §7.13 mounts, the non-root user, no Docker socket, only the proxy session key, timeout, and cleanup. It returns `tool_calls` and `guard_blocks`. Its tests use a scripted `TestLLM`, so they make no real model calls.
+  - Order in E3-S7: T1, then T3, then T2. E3-S7-T2 now depends on E3-S7-T3, and it names the owner's step before the real-agent build: set `ANTHROPIC_API_KEY` in `.env` and run `docker compose up -d llm-proxy`.
+  - E3 now has 14 tasks.
+- Commit: the commit titled "Plan change: add E3-S7-T3 to run sessions in the builder container (decision 0052)"
+- Files changed: docs/build-plan.md, docs/build-progress.md, docs/decisions/0052-container-executor-task.md
+- Checks: documents only; no code changed.
+- Next task is unchanged: E2-S4-T2. After it, the next task is E2-S4-T4, not E2-S4-T3.
 
 ---
 

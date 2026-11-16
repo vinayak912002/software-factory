@@ -894,11 +894,26 @@ This plan covers all six epics for building the software factory. Each task is s
   - [ ] Dependency resolution: a story only starts when all its dependency stories are merged
   - [ ] Unit tests with FakeAgentRunner: 3 concurrent, slot freed on escalation, dep ordering
 
+#### E3-S7-T3. Run agent sessions inside the builder container
+- **Goal:** `BuilderContainerExecutor` (a `NotImplementedError` stub since decision 0026) starts one agent session in the builder image with the §7.13 mounts and returns its `ExecutionOutcome`, so real-model sessions can run (decision 0052). Runs after E3-S7-T1 and before E3-S7-T2.
+- **Files:** `src/factory/agents/container_executor.py`, `src/factory/agents/openhands_runner.py`, `containers/builder/Dockerfile`, `tests/unit/test_container_executor.py`, `tests/integration/test_container_session.py`, `docs/decisions/NNNN-container-session-protocol.md` (next free number)
+- **Done when:** `uv run pytest tests/unit/test_container_executor.py` passes; the `docker run` arguments mount exactly the story's worktree at `/workspace`, the pack snapshot at `/pack` read-only, the task's bundle at `/bundle` read-only, and the questions folder (decision 0029), run as the non-root `builder` user, never mount the Docker socket, and pass only the short-lived proxy session key (no other secret); with `FACTORY_TEST_BUILDER_IMAGE=factory-builder`, `uv run pytest tests/integration/test_container_session.py` runs one scripted session (an SDK `TestLLM`, no real model call and no spend) in the real image and gets back its structured output, `tool_calls`, and `guard_blocks`; a session that hangs is stopped at its timeout and its container removed.
+- **Depends on:** E1-S2-T2, E1-S5-T2, E1-S6-T1, E1-S8-T1, E3-S7-T1
+- **Brief sections:** 7.7, 7.13, 7.17, 9
+- **Subtasks:**
+  - [ ] Confirm in the installed SDK and the Docker docs how the session's result leaves the container (stdout JSON or a file in a mounted output folder); record it in the decision record
+  - [ ] Add the session entrypoint to the builder image (decision 0031 left the base `CMD`); it runs `run_agent` with the role's tools, the guard hooks, and the spec MCP server
+  - [ ] Implement `BuilderContainerExecutor.execute(request)`: build the `docker run` arguments, start the container, wait up to the session timeout, read the outcome, and always remove the container
+  - [ ] Return `ExecutionOutcome` with `tool_calls` (decision 0042) and `guard_blocks` (decision 0032), the same as `InProcessExecutor`
+  - [ ] The proxy is reachable from the container; no other network access (network guard)
+  - [ ] Unit tests: mounts, user, no socket, only the session key in the environment, timeout, cleanup on failure, result parsing; opt-in integration test with a scripted `TestLLM` in the real image
+
 #### E3-S7-T2. PR creation, merging, and worktree cleanup
 - **Goal:** Each story creates one pull request against `app_default_branch`; it is merged after the definition of done is met; the story's worktree is removed after merge.
 - **Files:** `src/factory/release/pr.py`, `src/factory/records/render.py`, `tests/unit/test_pr_creation.py`, `tests/unit/test_record_render.py`, `tests/fault_injection/test_ft04.py`, `tests/fault_injection/test_ft05.py`, `tests/fault_injection/test_ft06.py`, `tests/integration/test_smoke_full_build.py`
 - **Done when:** `uv run pytest tests/unit/test_pr_creation.py` passes; dry-run writes PR JSON to `<workspace_root>/runs/<run-id>/github/prs/`; merge requires all DoD checks to pass; worktree removed after merge; merge is idempotent.
-- **Depends on:** E3-S6-T1, E2-S4-T1, E2-S7-T1
+- **Before the real-agent subtask:** the owner sets `ANTHROPIC_API_KEY` in `.env` and runs `docker compose up -d llm-proxy` (decision 0052).
+- **Depends on:** E3-S6-T1, E2-S4-T1, E2-S7-T1, E3-S7-T3
 - **Brief sections:** 7.10, 7.13
 - **Subtasks:**
   - [ ] Implement `create_story_pr(story, config)`: dry-run writes JSON to `<workspace_root>/runs/<run-id>/github/prs/`, live uses PyGithub; PR targets `app_default_branch`
