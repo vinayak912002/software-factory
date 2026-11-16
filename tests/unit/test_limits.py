@@ -46,6 +46,7 @@ from factory.checks.limits import (
     record_cost,
     session_limit,
     timers_path,
+    usd,
 )
 from factory.config import FactoryConfig, LimitsConfig
 from factory.db import metadata
@@ -360,6 +361,35 @@ def test_task_budget_stops_that_task_only(
     assert budget.task_check(_state(OTHER)) is None
     assert budget.task_remaining_usd(OTHER) == pytest.approx(limits.task_budget_usd)
     assert budget.run_check(_state()) is None
+
+
+def test_a_sub_cent_task_budget_is_named_exactly_in_the_reason(
+    factory: sessionmaker[Session], run_id: uuid.UUID, limits: LimitsConfig
+) -> None:
+    """FT-09's limit of 0.001 USD must not read as 0.00 USD in the issue."""
+    budget = BudgetTracker(factory, run_id, limits.model_copy(update={"task_budget_usd": 0.001}))
+    _spend(factory, run_id, _entry(1, 0.0125))
+    signal = budget.task_check(_state())
+    assert signal is not None
+    assert signal.reason == f"task {KEY} cost 0.0125 USD reached task_budget_usd (0.001 USD)"
+    assert signal.details["limit_usd"] == 0.001
+    assert signal.details["spent_usd"] == pytest.approx(0.0125)
+
+
+@pytest.mark.parametrize(
+    ("value", "text"),
+    [
+        (2.0, "2.00 USD"),
+        (135.0, "135.00 USD"),
+        (1.99, "1.99 USD"),
+        (0.5, "0.50 USD"),
+        (0.001, "0.001 USD"),
+        (0.0125, "0.0125 USD"),
+        (0.0, "0.00 USD"),
+    ],
+)
+def test_usd_keeps_digits_that_two_decimals_would_hide(value: float, text: str) -> None:
+    assert usd(value) == text
 
 
 def test_cost_rows_are_written_once_per_session_with_role_tier_and_model(

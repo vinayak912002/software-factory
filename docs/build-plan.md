@@ -689,16 +689,16 @@ This plan covers all six epics for building the software factory. Each task is s
 ### E2-S6. Fault tests for E2
 
 #### E2-S6-T1. Smoke-pack fault tests FT-02, FT-03, FT-08, FT-09
-- **Goal:** Automated fault tests for the four stop codes exercisable on the smoke pack.
-- **Files:** `tests/fault_injection/test_ft02.py`, `tests/fault_injection/test_ft03.py`, `tests/fault_injection/test_ft08.py`, `tests/fault_injection/test_ft09.py`
-- **Done when:** `uv run pytest tests/fault_injection/test_ft02.py tests/fault_injection/test_ft03.py tests/fault_injection/test_ft08.py tests/fault_injection/test_ft09.py` all pass; each test checks stop code, issue content, and unrelated-work continuation.
+- **Goal:** Automated smoke-pack versions of the pack's FT-02, FT-03, FT-08, and FT-09 (`factory-tests/FT-xx.md`; Plan change 2026-11-16, decision 0058).
+- **Files:** `tests/fault_injection/conftest.py`, `tests/fault_injection/test_ft02.py`, `tests/fault_injection/test_ft03.py`, `tests/fault_injection/test_ft08.py`, `tests/fault_injection/test_ft09.py`
+- **Done when:** `uv run pytest tests/fault_injection/test_ft02.py tests/fault_injection/test_ft03.py tests/fault_injection/test_ft08.py tests/fault_injection/test_ft09.py` all pass; each test checks the stop (stop code or readiness problem), the issue content (or that no issue exists), and what happened to the rest of the work (nothing built for check-time faults; the dependent task waits and then runs for FT-09).
 - **Depends on:** E2-S1-T2, E2-S4-T4, E2-S5-T1
 - **Brief sections:** 11
 - **Subtasks:**
-  - [ ] FT-02: delete a BR from smoke pack, leaving the Jira plan unchanged → assert `STUCK-MISSING-INFO` for the task citing it; assert unrelated task continued
-  - [ ] FT-03: add conflicting value in two smoke-pack docs → assert `STUCK-CONFLICT`; assert both docs cited
-  - [ ] FT-08: script FakeAgentRunner to always fail on one task → assert `STUCK-RETRY-LIMIT` after 3 attempts; test not changed
-  - [ ] FT-09: set `budget_usd: 5` in config → assert work stops at $4.50 with `STUCK-LIMIT`
+  - [x] FT-02: delete `build-input/02-business-rules.md` from a smoke-pack copy → `factory check` fails with `ReadinessError` naming the file; nothing built; no escalation issue
+  - [x] FT-03: delete `build-input/03-acceptance-criteria.md` → `factory check` fails with `ReadinessError` naming the file; nothing built
+  - [x] FT-08: add a `Blocks` link back from SMOKE-4 to SMOKE-3 in the recording → `factory check --jira` is `NOT READY` naming the cycle; neither task built until the link is removed
+  - [x] FT-09: `task_budget_usd: 0.001` in config and autonomy policy → first task stops `STUCK-LIMIT`; issue names spend and limit; the dependent task waits; after the owner raises the budget and closes the issue, the task resumes and the run finishes
 
 ---
 

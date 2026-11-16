@@ -389,6 +389,17 @@ def _minutes(delta: timedelta) -> str:
     return f"{delta.total_seconds() / 60:.1f} min"
 
 
+def usd(value: float) -> str:
+    """``value`` in USD for a stop reason: 2 decimals, more when 2 would hide it.
+
+    ``2.0`` gives ``2.00 USD``; ``0.001`` gives ``0.001 USD``, not ``0.00 USD``, so an
+    issue never shows a limit or a spend as zero when it is not (FT-09).
+    """
+    text = f"{value:.6f}".rstrip("0")
+    whole, _, cents = text.partition(".")
+    return f"{whole}.{cents.ljust(2, '0')} USD"
+
+
 # --- budget ------------------------------------------------------------------------------
 
 
@@ -553,8 +564,8 @@ class BudgetTracker:
         if spent < self.stop_at:
             return None
         return _signal(
-            f"run cost {spent:.2f} USD reached {self.stop_at:.2f} USD "
-            f"(budget_stop_ratio of {self.budget:.2f} USD); no new work starts",
+            f"run cost {usd(spent)} reached {usd(self.stop_at)} "
+            f"(budget_stop_ratio of {usd(self.budget)}); no new work starts",
             "budget_stop_ratio",
             spent_usd=spent,
             limit_usd=self.stop_at,
@@ -575,8 +586,7 @@ class BudgetTracker:
         if spent < self.task_budget:
             return None
         return _signal(
-            f"task {task} cost {spent:.2f} USD reached task_budget_usd "
-            f"({self.task_budget:.2f} USD)",
+            f"task {task} cost {usd(spent)} reached task_budget_usd ({usd(self.task_budget)})",
             "task_budget_usd",
             task=task,
             spent_usd=spent,

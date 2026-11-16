@@ -418,6 +418,25 @@ class SmokeFactory:
     def run_task(
         self, state: RunState, task: Task, runner: FakeAgentRunner, worktree: Path, snapshot: Path
     ) -> RpiState:
+        graph = self.task_graph(state, task, runner, worktree, snapshot)
+        thread = task_config(state["run_id"], task.key)
+        snap = graph.get_state(thread)
+        if not snap.values:
+            graph.invoke(new_rpi_state(state["run_id"], task.story_key, task.key), thread)
+        elif snap.next:
+            graph.invoke(None, thread)
+        return validate_rpi_state(dict(graph.get_state(thread).values))
+
+    def context_extras(
+        self, task: Task, context: EventContext, runner: FakeAgentRunner
+    ) -> dict[str, Any]:
+        """More :class:`RpiContext` fields for ``task``'s chain (the fault tests add some)."""
+        return {}
+
+    def task_graph(
+        self, state: RunState, task: Task, runner: FakeAgentRunner, worktree: Path, snapshot: Path
+    ) -> RpiGraph:
+        """``task``'s RPI chain on the factory's checkpointer, with its limits and sinks."""
         with self.session_factory() as session:
             ids = {
                 row.jira_key: row.id
@@ -463,18 +482,20 @@ class SmokeFactory:
             stop_checks=limits.stop_checks(),
             on_cost=database_cost_sink(self.session_factory, run_uuid),
             on_task_end=limits.task_ended,
+            **self.context_extras(task, context, runner),
         )
-        graph = compile_rpi_graph(make_rpi_nodes(ctx), checkpointer=self.checkpointer)
-        thread: RunnableConfig = {
-            "configurable": {"thread_id": f"{state['run_id']}:{task.key}"},
-            "recursion_limit": RECURSION_LIMIT,
-        }
-        snap = graph.get_state(thread)
-        if not snap.values:
-            graph.invoke(new_rpi_state(state["run_id"], task.story_key, task.key), thread)
-        elif snap.next:
-            graph.invoke(None, thread)
-        return validate_rpi_state(dict(graph.get_state(thread).values))
+        return compile_rpi_graph(make_rpi_nodes(ctx), checkpointer=self.checkpointer)
+
+
+RpiGraph = CompiledStateGraph[RpiState, None, RpiState, RpiState]
+
+
+def task_config(run_id: str, task_key: str) -> RunnableConfig:
+    """The task chain's thread: ``<run-id>:<task-key>``."""
+    return {
+        "configurable": {"thread_id": f"{run_id}:{task_key}"},
+        "recursion_limit": RECURSION_LIMIT,
+    }
 
 
 #: Final RPI status → task status. ``stopped`` (the owner's ``block``) is E2-S4's to map.
@@ -550,8 +571,14 @@ def stage_thread(run_id: str) -> RunnableConfig:
 # --- fixtures ------------------------------------------------------------------------------
 
 
-def smoke_config(tmp_path: Path) -> FactoryConfig:
-    """The committed smoke config with a temporary workspace and a local app repo."""
+def smoke_config(
+    tmp_path: Path, pack: Path = SMOKE, limits: Mapping[str, Any] | None = None
+) -> FactoryConfig:
+    """The committed smoke config with a temporary workspace and a local app repo.
+
+    ``pack`` is the pack folder (a fault test's changed copy); its ``jira/`` folder is the
+    recording. ``limits`` replaces entries of ``limits``.
+    """
     source = tmp_path / "app-source"
     source.mkdir()
     (source / "pyproject.toml").write_text('[project]\nname = "tempconv"\n', encoding="utf-8")
@@ -570,8 +597,9 @@ def smoke_config(tmp_path: Path) -> FactoryConfig:
     ):
         subprocess.run(["git", *args], cwd=source, check=True, capture_output=True)
     data = yaml.safe_load(SMOKE_CONFIG.read_text(encoding="utf-8"))
-    data["pack_path"] = str(SMOKE)
-    data["jira"]["recording_dir"] = str(SMOKE / "jira")
+    data["pack_path"] = str(pack)
+    data["jira"]["recording_dir"] = str(pack / "jira")
+    data["limits"].update(limits or {})
     data["workspace_root"] = str(tmp_path / "ws")
     data["app_repo"] = str(source)
     path = tmp_path / "factory.yaml"
