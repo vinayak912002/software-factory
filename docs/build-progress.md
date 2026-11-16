@@ -44,7 +44,7 @@ Next task: E2-S4-T4
   - `uv run --env-file .env pytest` → `1310 passed, 9 skipped, 1 warning in 150.14s` (skips: builder-image tests; warning: the SDK's pydantic notice, not new).
   - `uv run mypy src/` → no issues in 60 files. `mypy --strict` on the three test files passes. `ruff check` and `ruff format --check` pass on src, tests, and hooks.
   - Real-pack `factory check` → `READY`. Smoke-pack `factory check` → `READY`.
-- Decisions: 0053. The choices marked "flag if wrong": issues go on `app_repo`; the local file is the `issue_ref` in live mode too; the `{"text": ...}` (Slack-style) payload; the label colours.
+- Decisions: 0053. The choices marked "flag if wrong": issues go on `app_repo`; the local file is the `issue_ref` in live mode too; the `{"text": ...}` payload; the label colours. Answered after the task: the webhook is Slack ("let it be slack"), so the payload stays; recorded in decision 0053.
 - Issues found: none.
 - Open questions:
   - New: none beyond the "flag if wrong" items in decision 0053.

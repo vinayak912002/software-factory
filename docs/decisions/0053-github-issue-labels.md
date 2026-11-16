@@ -31,7 +31,7 @@
 7. **Retries.** `github_retry()` = `GithubRetry(total=3, backoff_factor=1, max_rate_limit_wait=60, allowed_methods=urllib3 defaults)`. Those defaults do not include POST, so a retry can never open a second issue. GETs are retried after 5xx and rate limits.
 8. **Failures.** A `GithubException` or `OSError` becomes `GithubUnavailableError`, a subclass of `InfrastructureUnavailableError`. `from_error` turns it into `STUCK-PERMISSION` (the brief §7.10 row for an unavailable service). The message names the repository and the HTTP status, never the token. Nothing is written on failure, so a rerun tries again.
 9. **Notification** (`factory.escalation.notify`):
-   - `send_notification(webhook_url, message)` posts `{"text": message}` as JSON. That is the shape Slack-style incoming webhooks accept. **(flag if wrong; another service, such as Discord, wants `content`.)**
+   - `send_notification(webhook_url, message)` posts `{"text": message}` as JSON. That is the shape Slack incoming webhooks accept. The owner confirmed Slack on 2026-11-16 ("let it be slack"), so `NOTIFY_WEBHOOK_URL` is a Slack incoming webhook.
    - It uses the standard library (`urllib.request`), so no dependency is added. Timeout 10 s, no retry, only `http(s)` URLs. Any 2xx is success. Anything else raises `NotificationError`. The webhook URL holds the hook's secret, so error messages leave it out and do not chain the original exception.
    - `notify_owner(config, message)` sends to `NOTIFY_WEBHOOK_URL`. It returns `False` and sends nothing when that is unset, because the variable is optional.
    - `issue_message(issue_path)` builds the text from the local file: `[<label>] <title>`, then `Answer needed from <assignee>: <GitHub URL>` (or `dry-run file <path>`).
