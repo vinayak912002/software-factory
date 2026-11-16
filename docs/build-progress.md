@@ -4,14 +4,64 @@
 |---|---|---|
 | E0 | Done | 13 of 13 |
 | E1 | Done | 16 of 16 |
-| E2 | In progress | 12 of 13 |
+| E2 | Done | 13 of 13 |
 | E3 | Not started | 0 of 14 |
 | E4 | Not started | 0 of 10 |
 | E5 | Not started | 0 of 5 |
 
-Next task: E2-S7-T1
+Next task: E3-S1-T1
 
 ---
+
+## 2026-11-16 · E2-S7-T1 · Jira status writer in file mode · Done
+
+- Commit: 59fa5c7 ("E2-S7-T1: Jira status writer in file mode")
+- Files changed:
+  - New: src/factory/jira/tracker.py, tests/unit/test_jira_tracker.py, tests/integration/test_jira_tracking_smoke.py, docs/decisions/0059-jira-status-writer.md.
+  - Changed:
+    - src/factory/observability/events.py: `record_event(..., observer=)` and `database_event_sink(..., observer=)`. The observer gets each committed row as a `RecordedEvent` that carries the story's and task's Jira keys.
+    - src/factory/rpi/nodes.py: the `rpi_task_*` end events also carry `plan_round`.
+    - src/factory/jira/__init__.py: exports.
+    - tests/integration/test_e2e_smoke.py: `SmokeFactory.track_jira` (off by default; writes `To Do` at import and passes the observer to the chain's sinks).
+    - tests/unit/test_rpi_chain.py: one assertion on `plan_round`.
+    - docs/build-plan.md (subtasks ticked; the Files line notes the hook's real place), CLAUDE.md (layout, plus a lesson).
+  - Not changed: `src/factory/graph/nodes.py`. The plan named it for the event hook, but its stage nodes are still stubs that emit nothing. Every task state change already passes through `record_event`, so the hook is there (decision 0059).
+- Design (decision 0059):
+  - `JiraProgress` is the events observer. Each RPI step and test run gives In Progress, with a comment naming the step. A finished chain gives Done. Escalated, awaiting plan approval, and the owner's `block` give Blocked, and the comment links the issue: the live URL, or the dry-run file's workspace path.
+  - A story follows its tasks: In Progress at the first task change, Blocked while any task is blocked, then back to In Progress. `story_pr_opened` gives In Review and `story_merged` gives Done; E3 emits these.
+  - `imported(plan)` writes To Do for every story and task.
+  - `FileJiraTracker` appends to `changes.jsonl` (with `fsync`) and rebuilds `status.json` from the whole log, atomically. It is repeat-safe by (issue, change id), where the change id comes from the change (`research-1`, `escalated-<id>`), not from the event row. It cuts off a torn last line. `LiveJiraTracker` raises `NotImplementedError`.
+- Checks:
+  - Done-when: `uv run pytest tests/unit/test_jira_tracker.py tests/integration/test_jira_tracking_smoke.py` → `36 passed in 15.34s`.
+    - Smoke run: `changes.jsonl` equals the expected 26 entries in order. That is 3 To Do, then SMOKE-3's 8 step changes and Done (with the story's change at its first step), then SMOKE-4's 6 and Done. `status.json` shows SMOKE-3 and SMOKE-4 `Done` and SMOKE-2 `In Progress`.
+    - Rerunning the finished run leaves `changes.jsonl` byte-identical. A run killed mid-build and resumed gives the same 26 entries.
+    - Escalation (FT-09's budget stop): SMOKE-3 and SMOKE-2 are `Blocked`, both linking `runs/<run>/github/issues/<escalation-id>.json`. A rerun adds nothing. After the answer and `resume_task`: SMOKE-3 `plan-1` In Progress, the story is "no longer blocked", and in the end both tasks are `Done`.
+    - Unit: writing the same change twice records it once (also from a new tracker), and the live URL wins over the path.
+  - Mutation checks: 9 of 9 caught, each file restored byte for byte. The mutants: no dedupe; dedupe by id only; the story never unblocks; the story ignores other blocked tasks; no issue link; the observer is not called; no `plan_round` on end events (caught after I added the chain assertion); the event-row ID used as the change id; test runs not tracked.
+  - `uv run --env-file .env pytest` → `1486 passed, 9 skipped, 1 warning in 202.26s` (skips: builder-image tests; warning: the SDK's pydantic notice, not new).
+  - `uv run mypy src/` → no issues in 65 files. `mypy --strict` on the 3 new or changed smoke and tracker test files, and on `tests/fault_injection/` → no issues. `ruff check` and `ruff format --check` pass on src, tests, and hooks (147 files).
+  - Real-pack `factory check` → `READY`. Smoke-pack `factory check` → `READY`.
+- **E2 done criteria (§12.3)**, all run this session:
+  - *Fake-agent tests cover every stop code and every critique verdict*: `uv run pytest tests/unit/test_stop_codes.py tests/unit/test_rpi_chain.py` → `124 passed in 9.51s`. `test_stop_codes.py` exercises all 7 codes (`MISSING-INFO`, `CONFLICT`, `RETRY-LIMIT`, `LIMIT`, `PERMISSION`, `POLICY`, `SAFETY`) and the critic's `pass`, `revise`, and `block` verdicts (`block` once per allowed code).
+  - *The Jira status file reflects every task state change in a smoke run*: `tests/integration/test_jira_tracking_smoke.py` → `3 passed in 19.65s` (above).
+  - *Smoke-pack FT-02, FT-03, FT-08, and FT-09 pass*: `uv run pytest tests/fault_injection` → `7 passed in 9.69s`.
+- Decisions: 0059. All of it is "flag if wrong". The main points:
+  - Each RPI step counts as its own state change.
+  - To Do is written at import, once per run.
+  - The owner's `block` maps to Blocked.
+  - A task is Done when its chain ends; the story is Done when it merges.
+  - A story returns to In Progress (not In Review) when its last blocked task resumes.
+- Issues found:
+  - My Python edits on Windows wrote CRLF into two files. The mutation script missed its target, which is how I found it. I normalised the files before committing. It was the second time (E2-S6-T1 too), so CLAUDE.md now has a lesson.
+  - mypy found that `EventObserver` must accept a non-`None` return; it is now `Callable[[RecordedEvent], object]`.
+- Open questions:
+  - New: none beyond the "flag if wrong" items.
+  - Carried over: E2-S3-T1's two, and all of E2-S2-T3's and E2-S2-T1's.
+- Notes for the next task (E3-S1-T1):
+  - E2 is done.
+  - The real stage-3 import must call `JiraProgress.for_run(config, run_id).imported(plan)`. Every event sink of the run must get `observer=JiraProgress.for_run(...)`, or Jira tracking stops. The smoke harness shows the wiring under `track_jira=True`.
+  - E3's pull request and merge code should emit `story_pr_opened` (`data.pull_request`) and `story_merged` as story-level events (no task ID).
+  - Still not built: nothing writes the `tasks`/`stories` status columns in the database.
 
 ## 2026-11-16 · E2-S6-T1 · Smoke-pack fault tests FT-02, FT-03, FT-08, FT-09 · Done
 
