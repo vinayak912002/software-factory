@@ -4,12 +4,88 @@
 |---|---|---|
 | E0 | Done | 13 of 13 |
 | E1 | Done | 16 of 16 |
-| E2 | In progress | 5 of 12 |
+| E2 | In progress | 6 of 12 |
 | E3 | Not started | 0 of 13 |
 | E4 | Not started | 0 of 10 |
 | E5 | Not started | 0 of 5 |
 
-Next task: E2-S3-T1
+Next task: E2-S4-T1
+
+---
+
+## 2026-11-16 · E2-S3-T1 · Diagnosis agent session · Done
+
+- Commit: 7d2bee6 ("E2-S3-T1: diagnosis session writes a short AI-labeled explanation")
+- Files changed:
+  - New: src/factory/agents/prompts/diagnosis.md (the first role prompt in `PROMPTS_DIR`), src/factory/escalation/diagnosis.py, tests/unit/test_diagnosis.py, docs/decisions/0049-diagnosis-session.md.
+  - Changed: CLAUDE.md (layout), docs/build-plan.md (subtasks ticked; Files extended with the decision record, the only file outside the list).
+- SDK facts (decision 0049, read in the installed `openhands-tools` 1.62.0):
+  - `read_file`, `list_directory` (Gemini-style tools), `glob`, and `grep` are built with `ToolAnnotations(readOnlyHint=True, destructiveHint=False)`.
+  - `file_editor`, `write_file`, `edit`, `apply_patch`, and `terminal` write files or run commands.
+  - `resolve_tool(spec, conv_state)` needs only `conv_state.workspace.working_dir`, so the test resolves each spec and checks the annotation.
+- Design (decision 0049):
+  - `run_diagnosis(escalation, runner, *, config, record_sink=, on_cost=, on_event=)` returns text that starts with `AI-written diagnosis:`. The factory adds the label, not the agent.
+  - Output `Diagnosis` = `explanation` (1 to 1200 characters), up to 10 `evidence` entries, and up to 5 `unknowns`.
+  - Read-only in three layers: only the four read-only tools (`check_read_only` refuses any other); the guard policy has no editable paths; the bundle names only the escalation, the scrubbed config (no `env`), the trace ID, the story's test logs, and the task's `rpi_dir` (session files with their tool calls).
+  - Budget stop = limit `task_budget_usd` or `budget_stop_ratio` from the limit check, or the runner's `BudgetExhaustedError`. Such a stop saves no record. Every other escalation saves `<run>/<story>/<task>/diagnosis/<n>`.
+  - A failed, stopped (including `context_limit`), or unstartable session gives `AI-written diagnosis: not available; <why>...` and a `diagnosis_failed` event. The escalation is never blocked.
+  - Repeat-safe: `rpi_dir/diagnosis-<escalation-id>.json` is reused on a rerun; the cost goes to `on_cost` once per session name.
+- Checks:
+  - Done-when: `uv run pytest tests/unit/test_diagnosis.py` → `33 passed in 11.27s` (FakeAgentRunner). Covered:
+    - Label: present once and first, also when the agent leaves it out; evidence and unknowns listed after it.
+    - Length: the explanation is capped at 1200 characters (1201 refused, empty refused, 11 evidence entries refused); the whole text stays under 2900 characters.
+    - Permissions: the session runs as `diagnosis` with the `Diagnosis` schema on its tier. The bundle has exactly the listed keys, and its `read_only` holds the logs and task folders. The four tool specs resolve through the SDK to tools with `readOnlyHint=True`. `file_editor`, `write_file`, `edit`, `terminal`, and `apply_patch` are refused. The edit guard blocks a `file_editor create` under the diagnosis policy and allows `view`. No secret is in the bundle, including one placed outside `env`.
+    - Records: a work escalation saves one row (SQLite, `database_record_sink`) with the story's and task's IDs, role `diagnosis`, status `done`, and the notes. Each of 8 work escalation kinds saves one record: retry, story_minutes, run_hours, stall, context_restarts, session timeout (real `session_limit`), question, and guard.
+    - Budget stops: a task budget stop (a real `BudgetTracker.task_check` after real spend), a run budget stop (`run_check`), and the runner's `BudgetExhaustedError` (real `from_error`) each save none and still return labeled text. Same code and detector with `story_minutes` is a work escalation.
+    - Failures: a failed session gives labeled unavailable text, a `diagnosis_failed` event, and a `failed` record. A `context_limit` stop is reported after one session, not restarted. A runner that raises gives labeled text and no record. An escalation with no task is refused.
+    - Reruns: same text, one session, one record row, one event, one `costs` row. A second escalation of the task is diagnosis 2 (`PROJ-3.diagnosis-2.json`). Notes naming `src/cache.rs` are dropped and the record is `failed`, with `record_notes_dropped`.
+  - Mutation checks: 20 of 20 caught. Each was run on test_diagnosis.py with the original restored, and `git status` showed no change in src/ afterwards. The first pass caught 19 of 20. The survivor was "config not scrubbed", so `test_secrets_outside_env_are_scrubbed_too` was added; rerun → caught.
+
+    | Mutation | Failed |
+    |---|---|
+    | label dropped | 6 |
+    | budget limits ignored | 3 |
+    | budget errors ignored | 1 |
+    | budget told by stop code | 6 |
+    | record on budget stop | 3 |
+    | no record | 14 |
+    | rerun not reused | 1 |
+    | terminal allowed | 3 |
+    | read-only check off | 1 |
+    | env in config | 1 |
+    | config not scrubbed | 1 (after the added test) |
+    | errors not caught | 1 |
+    | no cost | 1 |
+    | session number fixed | 1 |
+    | no failed event | 1 |
+    | policy allows edits | 2 |
+    | no length cap | 1 |
+    | wrong role | 18 |
+    | no trace id | 1 |
+    | failed counted as done | 1 |
+
+  - `uv run --env-file .env pytest` → `1235 passed, 9 skipped, 1 warning in 151.22s`. The skips are the builder-image tests. The warning is the SDK's pydantic `ReadOnly` notice in test_context_limit.py, not new.
+  - `uv run mypy src/` → no issues in 58 files. `mypy --strict tests/unit/test_diagnosis.py` passes. `ruff check` and `ruff format --check` pass on src, tests, and hooks.
+  - Real-pack `factory check` → `READY`. Smoke-pack `factory check` → `READY`.
+- Decisions: 0049. The items marked "flag if wrong" were decided inside the task:
+  - Traces = trace ID + the task's session files, not the Langfuse API.
+  - 1200 characters as "short".
+  - No restart on a `context_limit` stop.
+  - `BudgetExhaustedError` counts as a budget stop.
+  - The record is task-level (`<task>`, not `-`).
+  - `escalations.question` is not overwritten with the diagnosis.
+- Issues found:
+  - `database_escalation_sink`'s docstring says the diagnosis replaces the row's `question`. It does not (decision 0049 item 10). The docstring was left as is because the file is outside this task.
+- Open questions:
+  - New:
+    - Decision 0049 item 6: a task-level record reaches tasks blocked by the stopped task, but not the stopped task itself when it resumes. Should E2-S5 pass the diagnosis to the resumed task with the answer, or should the record be story-level instead?
+    - A task budget stop leaves no task budget for its own diagnosis, so on the real runner that diagnosis is always "not available (BudgetExhaustedError)". Should a diagnosis session be charged elsewhere (run-level)?
+  - Carried over: all of E2-S2-T3's (the `context_fraction`/`context_restarts` lines for the local `factory.yaml`, the proxy's `max_input_tokens`) and E2-S2-T1's.
+- Notes for the next task (E2-S4-T1):
+  - `IssueSpec` should take the diagnosis text from `run_diagnosis(...)`, which always starts with `AI-written diagnosis:`.
+  - The `EscalationRequest` fields map to it: `code`, `run_id`, `story_key`, `task_key`, `step`, `reason`, `detector`, `details`, `question_id`.
+  - Nothing calls `run_diagnosis` yet. The `escalate` node's `on_escalation` sink is the place: write the row (`database_escalation_sink`), then run the diagnosis, then write the issue.
+  - The escalation ID is stable across reruns, which suits the issue's idempotency check.
 
 ---
 
