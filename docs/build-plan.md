@@ -655,17 +655,17 @@ This plan covers all six epics for building the software factory. Each task is s
 
 #### E2-S4-T3. Answer polling
 - **Goal:** The factory polls for an answer comment beginning `Answer:` from the configured owner, followed by the issue being closed.
-- **Files:** `src/factory/escalation/poll.py`, `tests/unit/test_answer_polling.py`
+- **Files:** `src/factory/escalation/poll.py`, `tests/unit/test_answer_polling.py`, `docs/decisions/0055-answer-polling.md`
 - **Done when:** `uv run pytest tests/unit/test_answer_polling.py` passes; a comment from a non-owner is ignored; a comment not starting with `Answer:` is ignored; a valid answer returns the answer text; an issue with no valid answer gets a reminder every `reminder_hours` (decision 0013).
 - **Depends on:** E2-S4-T4
 - **Brief sections:** 7.10, 7.13
 - **Subtasks:**
-  - [ ] Implement `poll_for_answer(issue_id, config)`: check comments every `poll_seconds`; require `Answer:` prefix and issue closed
-  - [ ] Validate commenter is `escalation.owner` (or `release_approver` for release issues); others are logged and ignored
-  - [ ] Plan approval issues: accept only `pass`, `revise: <feedback>`, or `block: <reason>` from `escalation.owner`; wire into the `await_plan_approval` node from E1-S6-T2 and write a `plan_reviews` row with reviewer `owner`
-  - [ ] In dry-run mode: watch the JSON file at `<workspace_root>/runs/<run-id>/github/issues/<escalation_id>.json` (or `plan-approvals/`) for an `answer` field
-  - [ ] Reminders: while an escalation or plan-approval issue has no valid answer, post a reminder comment every `reminder_hours` (dry-run: append a reminder entry to the issue's JSON file)
-  - [ ] Unit tests: reminders sent at each `reminder_hours` and stop once answered, non-owner ignored, wrong prefix ignored, valid answer returned, plan approval pass/revise/block routed, dry-run file watch at correct workspace path
+  - [x] Implement `poll_for_answer(issue_id, config)`: check comments every `poll_seconds`; require `Answer:` prefix and issue closed
+  - [x] Validate commenter is `escalation.owner` (or `release_approver` for release issues); others are logged and ignored
+  - [x] Plan approval issues: accept only `pass`, `revise: <feedback>`, or `block: <reason>` from `escalation.owner`; wire into the `await_plan_approval` node from E1-S6-T2 and write a `plan_reviews` row with reviewer `owner`
+  - [x] In dry-run mode: watch the JSON file at `<workspace_root>/runs/<run-id>/github/issues/<escalation_id>.json` (or `plan-approvals/`) for an `answer` field
+  - [x] Reminders: while an escalation or plan-approval issue has no valid answer, post a reminder comment every `reminder_hours` (dry-run: append a reminder entry to the issue's JSON file)
+  - [x] Unit tests: reminders sent at each `reminder_hours` and stop once answered, non-owner ignored, wrong prefix ignored, valid answer returned, plan approval pass/revise/block routed, dry-run file watch at correct workspace path
 
 ---
 

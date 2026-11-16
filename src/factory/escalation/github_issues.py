@@ -436,7 +436,7 @@ def plan_approval_body(spec: PlanApprovalSpec, owner: str) -> str:
         "",
         "## How to answer",
         f"Comment as {owner} with exactly one of `pass`, `revise: <feedback>`, or"
-        " `block: <reason>`.",
+        " `block: <reason>`, then close this issue. Other comments are ignored.",
     ]
     return "\n".join(lines) + "\n"
 
@@ -460,7 +460,8 @@ def release_body(spec: ReleaseSpec, approver: str) -> str:
     lines += [
         "",
         "## How to answer",
-        f"Comment as {approver} with `go` or `no-go: <reason>`.",
+        f"Comment as {approver} with `go` or `no-go: <reason>`, then close this issue."
+        " Other comments are ignored.",
     ]
     return "\n".join(lines) + "\n"
 

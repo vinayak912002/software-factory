@@ -1,6 +1,6 @@
-"""Local stand-ins for the GitHub REST API and a notification webhook (E2-S4-T2).
+"""Local stand-ins for the GitHub REST API and a notification webhook (E2-S4-T2, E2-S4-T3).
 
-``fake_github()`` serves the issue and label endpoints PyGithub calls for one repository
+``fake_github()`` serves the issue, comment, and label endpoints PyGithub calls for one repository
 on ``127.0.0.1`` with a random port, so the tests drive the real PyGithub client against
 it. ``fake_webhook()`` records each POST. Both record every request.
 """
@@ -18,6 +18,8 @@ from urllib.parse import parse_qs, urlsplit
 
 REPO = "acme/app"
 TOKEN = "github_pat_test_0123456789"
+#: The login comments posted through the API are written as (the token's account).
+BOT = "factory-bot"
 
 
 @dataclass
@@ -35,6 +37,9 @@ class FakeGithubState:
     requests: list[Request] = field(default_factory=list)
     issues: list[dict[str, Any]] = field(default_factory=list)
     labels: list[dict[str, Any]] = field(default_factory=list)
+    comments: dict[int, list[dict[str, Any]]] = field(default_factory=dict)
+    #: ``created_at`` of comments posted through the API (GitHub's clock).
+    clock: str = "2026-11-16T12:00:00Z"
     #: Answer the next request matching (method, path suffix) with this status, once each.
     fail: list[tuple[str, str, int]] = field(default_factory=list)
 
@@ -60,12 +65,31 @@ class FakeGithubState:
             "html_url": f"https://github.com/{REPO}/issues/{number}",
             "labels": [{"name": name} for name in (labels or [])],
             "assignees": [],
+            "closed_at": None,
         }
         if pull_request:  # as GitHub lists a pull request among issues
             issue["pull_request"] = {"url": f"{self.base_url}/repos/{REPO}/pulls/{number}"}
             issue["html_url"] = f"https://github.com/{REPO}/pull/{number}"
         self.issues.append(issue)
         return issue
+
+    def add_comment(self, number: int, author: str, body: str, created_at: str) -> dict[str, Any]:
+        """A comment on issue ``number``; ``created_at`` as GitHub writes it (``...Z``)."""
+        thread = self.comments.setdefault(number, [])
+        comment = {
+            "id": 5000 + sum(len(c) for c in self.comments.values()),
+            "body": body,
+            "user": {"login": author},
+            "created_at": created_at,
+            "url": f"{self.base_url}/repos/{REPO}/issues/comments/{len(thread)}",
+        }
+        thread.append(comment)
+        return comment
+
+    def close(self, number: int, closed_at: str) -> None:
+        issue = self.issues[number - 1]
+        issue["state"] = "closed"
+        issue["closed_at"] = closed_at
 
 
 def _server(handle: Callable[[BaseHTTPRequestHandler, str], None]) -> ThreadingHTTPServer:
@@ -160,6 +184,14 @@ def fake_github() -> Iterator[FakeGithubState]:
             issue["body"] = body.get("body", "")
             issue["assignees"] = [{"login": a} for a in body.get("assignees", [])]
             _reply(handler, 201, issue)
+        elif (number := _issue_number(path, base)) is not None and number <= len(state.issues):
+            if method == "GET" and not path.endswith("/comments"):
+                _reply(handler, 200, state.issues[number - 1])
+            elif method == "GET":
+                _reply(handler, 200, state.comments.get(number, []))
+            else:
+                posted = state.add_comment(number, BOT, request.body["body"], state.clock)
+                _reply(handler, 201, posted)
         else:
             _reply(handler, 404, {"message": "Not Found"})
 
@@ -167,6 +199,12 @@ def fake_github() -> Iterator[FakeGithubState]:
     with _serving(server) as url:
         state.base_url = url
         yield state
+
+
+def _issue_number(path: str, base: str) -> int | None:
+    """``n`` from ``{base}/issues/n`` or ``{base}/issues/n/comments``."""
+    rest = path.removeprefix(f"{base}/issues/").removesuffix("/comments")
+    return int(rest) if rest != path and rest.isdigit() else None
 
 
 @dataclass

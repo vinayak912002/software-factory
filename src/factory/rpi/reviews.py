@@ -19,16 +19,24 @@ from factory.rpi.nodes import VerdictRecord, VerdictSink
 
 
 def record_verdict(
-    session_factory: sessionmaker[Session], task_id: uuid.UUID, record: VerdictRecord
+    session_factory: sessionmaker[Session],
+    task_id: uuid.UUID,
+    record: VerdictRecord,
+    *,
+    reviewer: Reviewer = Reviewer.CRITIC,
 ) -> uuid.UUID:
-    """Write ``record`` for ``tasks.id`` ``task_id``, or return the row already there."""
+    """Write ``record`` for ``tasks.id`` ``task_id``, or return the row already there.
+
+    ``reviewer`` is ``critic`` for a critique verdict and ``owner`` for the owner's answer
+    on a plan-approval issue (E2-S4-T3).
+    """
     findings = json.loads(json.dumps(record.findings, ensure_ascii=False, allow_nan=False))
     with session_factory() as session, session.begin():
         existing = session.scalar(
             select(PlanReview).where(
                 PlanReview.task_id == task_id,
                 PlanReview.round == record.round,
-                PlanReview.reviewer == Reviewer.CRITIC,
+                PlanReview.reviewer == reviewer,
             )
         )
         if existing is not None:
@@ -36,7 +44,7 @@ def record_verdict(
         row = PlanReview(
             task_id=task_id,
             round=record.round,
-            reviewer=Reviewer.CRITIC,
+            reviewer=reviewer,
             verdict=Verdict(record.verdict),
             findings=findings,
             reason=record.reason,

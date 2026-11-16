@@ -398,7 +398,7 @@ def test_release_issue_path_and_fields(config: FactoryConfig) -> None:
     assert data["labels"] == [RELEASE_LABEL] == ["factory-release"]
     assert data["assignees"] == ["approver-gh"]
     assert data["spec"]["commit_sha"] == "a1b2c3d"
-    assert "Comment as approver-gh with `go` or `no-go: <reason>`." in data["body"]
+    assert "Comment as approver-gh with `go` or `no-go: <reason>`, then close" in data["body"]
     assert "## Summary" not in data["body"]
 
 

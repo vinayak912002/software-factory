@@ -283,6 +283,22 @@ PlanApprovalLookup = Callable[[str, int], OwnerApproval | None]
 
 
 @dataclass(frozen=True)
+class PlanApprovalRequest:
+    """A high-risk plan the critic passed, for its ``factory-plan-approval`` issue."""
+
+    run_id: str
+    story_key: str
+    task_key: str
+    plan_round: int
+    plan: ImplementationPlan
+    verdict: CritiqueVerdict
+
+
+#: Opens (or finds) the approval issue for a request; must be safe to call again.
+PlanApprovalRequester = Callable[[PlanApprovalRequest], object]
+
+
+@dataclass(frozen=True)
 class VerdictRecord:
     """One critic verdict, for the ``plan_reviews`` table (§7.2, §7.15)."""
 
@@ -302,8 +318,10 @@ class RpiContext:
     """What the nodes need that is not run state: config, index, task, and seams.
 
     ``worktree`` and ``pack_snapshot`` come from ``factory.graph.worktree``. ``answers``
-    maps an escalation ID to the owner's answer. ``plan_approval`` is the stub for
-    E2-S4's plan-approval issue; without it a high-risk task waits.
+    maps an escalation ID to the owner's answer. ``request_plan_approval`` opens the
+    plan-approval issue of a high-risk plan and ``plan_approval`` reads the owner's answer
+    on it (``factory.escalation.poll.PlanApprovalGate``, decision 0055); without an answer
+    a high-risk task waits.
 
     ``on_record`` receives each session's handoff record, and ``handoff_lookup`` gives the
     records each bundle carries (in place of the fixed ``handoff_records``). ``snapshot``
@@ -336,6 +354,7 @@ class RpiContext:
     handoff_records: Sequence[Mapping[str, Any]] = ()
     answers: Mapping[uuid.UUID, str] = field(default_factory=dict)
     plan_approval: PlanApprovalLookup | None = None
+    request_plan_approval: PlanApprovalRequester | None = None
     on_event: EventSink | None = None
     on_verdict: VerdictSink | None = None
     on_record: RecordSink | None = None
@@ -960,7 +979,22 @@ class _Chain:
         }
 
     def await_plan_approval(self, state: RpiState) -> RpiUpdate:
-        """Stub until E2-S4: asks :attr:`RpiContext.plan_approval`; no answer means wait."""
+        """Open the plan's approval issue, then ask for the owner's answer; none means wait.
+
+        :attr:`RpiContext.request_plan_approval` is called on every run of the node, so it
+        must be repeat-safe (the issue is opened once).
+        """
+        if self.ctx.request_plan_approval is not None and state["critique"]:
+            self.ctx.request_plan_approval(
+                PlanApprovalRequest(
+                    run_id=state["run_id"],
+                    story_key=state["story_key"],
+                    task_key=state["task_key"],
+                    plan_round=state["plan_round"],
+                    plan=ImplementationPlan.model_validate(self.output(state["plan"])),
+                    verdict=CritiqueVerdict.model_validate(self.output(state["critique"])),
+                )
+            )
         lookup = self.ctx.plan_approval
         answer = lookup(state["task_key"], state["plan_round"]) if lookup else None
         if answer is None:
@@ -1132,6 +1166,8 @@ __all__ = [
     "NextStep",
     "OwnerApproval",
     "PlanApprovalLookup",
+    "PlanApprovalRequest",
+    "PlanApprovalRequester",
     "RpiContext",
     "RpiNode",
     "RpiState",
