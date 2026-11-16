@@ -628,16 +628,16 @@ This plan covers all six epics for building the software factory. Each task is s
 
 #### E2-S4-T2. Live GitHub issue creation and notification
 - **Goal:** Live mode creates real GitHub issues using PyGithub; a webhook notification is sent on creation.
-- **Files:** `src/factory/escalation/github_issues.py`, `src/factory/escalation/notify.py`, `docs/decisions/NNNN-github-issue-labels.md` (next free number)
+- **Files:** `src/factory/escalation/github_issues.py`, `src/factory/escalation/notify.py`, `docs/decisions/0053-github-issue-labels.md`, `tests/unit/test_github_live.py`, `tests/unit/fake_github.py`
 - **Done when:** `uv run pytest tests/unit/test_github_live.py` passes with a mocked PyGithub client; the issue has label `factory-escalation`, is assigned to `escalation.owner`, and notification is sent; `create_escalation_issue` is idempotent (checks for existing open issue by title).
 - **Depends on:** E2-S4-T1
 - **Brief sections:** 7.10, 9
 - **Subtasks:**
-  - [ ] Implement live `create_escalation_issue` using PyGithub; use fine-grained token from env
-  - [ ] Add `factory-escalation` label; add `factory-release` label for go/no-go; add `factory-plan-approval` label for high-risk plans
-  - [ ] Implement `send_notification(webhook_url, message)` posting JSON to `NOTIFY_WEBHOOK_URL`
-  - [ ] Idempotency: search for open issue with matching title before creating
-  - [ ] Unit tests with mock PyGithub: issue created, label set, notification called, idempotent
+  - [x] Implement live `create_escalation_issue` using PyGithub; use fine-grained token from env
+  - [x] Add `factory-escalation` label; add `factory-release` label for go/no-go; add `factory-plan-approval` label for high-risk plans
+  - [x] Implement `send_notification(webhook_url, message)` posting JSON to `NOTIFY_WEBHOOK_URL`
+  - [x] Idempotency: search for open issue with matching title before creating
+  - [x] Unit tests with mock PyGithub: issue created, label set, notification called, idempotent
 
 #### E2-S4-T4. Connect a stop to its diagnosis, issue, and notification
 - **Goal:** When a task stops, the `escalate` node's `on_escalation` sink records the escalation row, runs the diagnosis, writes the escalation issue, sends the notification, and saves the issue's location in `escalations.issue_ref` (decision 0051). Runs after E2-S4-T2 and before E2-S4-T3.

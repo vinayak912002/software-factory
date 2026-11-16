@@ -20,6 +20,7 @@ from factory.escalation.github_issues import (
     ESCALATION_LABEL,
     PLAN_APPROVAL_LABEL,
     RELEASE_LABEL,
+    GithubUnavailableError,
     IssueSpec,
     PlanApprovalSpec,
     ReleaseSpec,
@@ -290,13 +291,14 @@ def test_raw_error_with_backticks_cannot_break_the_fence(config: FactoryConfig) 
     assert f"````\n{error}\n````" in data["body"]
 
 
-def test_live_mode_is_not_built_yet(tmp_path: Path) -> None:
+def test_live_mode_with_a_local_app_repo_is_refused(tmp_path: Path) -> None:
+    """Live mode is E2-S4-T2 (test_github_live.py); it needs a GitHub app_repo."""
     live = make_config(tmp_path, dry_run=False, env={**ENV, "GITHUB_TOKEN": "t"})
-    with pytest.raises(NotImplementedError, match="E2-S4-T2"):
+    with pytest.raises(GithubUnavailableError, match="not a GitHub repository"):
         create_escalation_issue(retry_spec(), live, now=NOW)
-    with pytest.raises(NotImplementedError):
+    with pytest.raises(GithubUnavailableError):
         create_plan_approval_issue(approval_spec(), live, now=NOW)
-    with pytest.raises(NotImplementedError):
+    with pytest.raises(GithubUnavailableError):
         create_release_issue(release_spec(), live, now=NOW)
     assert not (live.runs_dir(RUN) / "github").exists()
 

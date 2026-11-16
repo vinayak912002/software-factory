@@ -16,8 +16,20 @@ With ``github.dry_run: true`` each issue is a JSON file under
 ``<workspace_root>/runs/<run-id>/github/`` (``issues/``, ``plan-approvals/``,
 ``releases/``), named by the issue's stable ID. A file that already exists is returned
 as is and never rewritten, so a rerun writes nothing and an answer already written into
-the file (E2-S4-T3) is kept. Live mode is E2-S4-T2; here it raises
-``NotImplementedError``.
+the file (E2-S4-T3) is kept.
+
+With ``github.dry_run: false`` (decision 0053) the issue is opened on the app repository
+(``app_repo`` as ``owner/repo`` or a github.com URL) through PyGithub with the
+fine-grained ``GITHUB_TOKEN``. The same local file is then written as the factory's record
+of the issue, with a ``github`` key holding the repository, issue number, and URL, so
+``escalations.issue_ref`` is that file's path in both modes. Idempotency in live mode:
+
+1. the local file exists: return it, call nothing;
+2. an open issue with the label and the exact title exists: record it, create nothing;
+3. otherwise make sure the label exists, then create the issue.
+
+A GitHub or network failure raises :class:`GithubUnavailableError` (``STUCK-PERMISSION``).
+Notifications are :mod:`factory.escalation.notify`.
 """
 
 from __future__ import annotations
@@ -30,18 +42,28 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
+from github import Auth, Consts, Github, GithubException, GithubRetry
+from github.Repository import Repository
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+from urllib3.util import Retry
 
 from factory.config import FactoryConfig
 from factory.db.models import StopCode
 from factory.escalation.diagnosis import LABEL as DIAGNOSIS_LABEL
-from factory.escalation.stop_codes import EscalationRequest
+from factory.escalation.stop_codes import EscalationRequest, InfrastructureUnavailableError
 from factory.rpi.schemas import CritiqueVerdict, ImplementationPlan
 
 #: Issue labels (brief §7.10).
 ESCALATION_LABEL = "factory-escalation"
 PLAN_APPROVAL_LABEL = "factory-plan-approval"
 RELEASE_LABEL = "factory-release"
+
+#: Colour (hex, no ``#``) and description of each label, used when live mode creates it.
+LABELS: Mapping[str, tuple[str, str]] = {
+    ESCALATION_LABEL: ("d93f0b", "The software factory stopped and needs the owner's answer"),
+    PLAN_APPROVAL_LABEL: ("fbca04", "A high-risk plan waits for the owner's approval"),
+    RELEASE_LABEL: ("0e8a16", "Production go or no-go for the release approver"),
+}
 
 #: Folders under ``runs/<run-id>/github/`` in dry-run mode, one per flow.
 ISSUES_DIR = "issues"
@@ -56,7 +78,15 @@ IssueKind = Literal["escalation", "plan_approval", "release"]
 #: The question an escalation asks when no agent asked one (decision 0050 item 4).
 DEFAULT_QUESTION = "How should the factory continue with this task?"
 
-_LIVE_MODE = "live GitHub issues are not built yet (E2-S4-T2); set github.dry_run: true"
+#: Seconds per GitHub request in live mode.
+GITHUB_TIMEOUT_SECONDS = 30
+
+
+class GithubUnavailableError(InfrastructureUnavailableError):
+    """GitHub refused or could not be reached (``STUCK-PERMISSION``, brief §7.10).
+
+    The message names the repository and the HTTP status, never the token.
+    """
 
 
 class _Spec(BaseModel):
@@ -481,89 +511,219 @@ def _write_once(path: Path, data: Mapping[str, Any]) -> Path:
     return path
 
 
-def create_escalation_issue(
-    spec: IssueSpec, config: FactoryConfig, *, now: datetime | None = None
-) -> Path:
-    """Open the escalation issue; in dry-run mode, write its file and return the path.
+# --- live mode (decision 0053) --------------------------------------------------------
 
-    Calling it again for the same ``escalation_id`` writes nothing and returns the same
-    path.
+_GITHUB_URL = re.compile(
+    r"(?:https://github\.com/|git@github\.com:)(?P<name>[^/\s]+/[^/\s]+?)(?:\.git)?/?"
+)
+_FULL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+")
+
+
+def repo_full_name(app_repo: str) -> str:
+    """``owner/repo`` for live issues: from ``owner/repo`` or a github.com URL.
+
+    A local path or another host cannot hold GitHub issues, so it raises
+    :class:`GithubUnavailableError`.
     """
-    if not config.github.dry_run:
-        raise NotImplementedError(_LIVE_MODE)
+    value = app_repo.strip()
+    match = _GITHUB_URL.fullmatch(value)
+    name = match.group("name") if match else value
+    if not _FULL_NAME.fullmatch(name) or name.split("/")[1] in {".", ".."}:
+        raise GithubUnavailableError(
+            f"app_repo {app_repo!r} is not a GitHub repository (owner/repo or a github.com"
+            " URL); live issues need one"
+        )
+    return name
+
+
+def github_retry() -> Retry:
+    """Bounded retries; POST is never retried, so a retry cannot open a second issue."""
+    return GithubRetry(
+        total=3,
+        backoff_factor=1.0,
+        max_rate_limit_wait=60,
+        allowed_methods=Retry.DEFAULT_ALLOWED_METHODS,
+    )
+
+
+def open_repo(
+    config: FactoryConfig,
+    *,
+    base_url: str | None = None,
+    retry: int | Retry | None = None,
+    throttle: bool = True,
+) -> Repository:
+    """The app repository through PyGithub, authenticated with ``GITHUB_TOKEN``.
+
+    The repository object is lazy: no request is made until an issue call. ``base_url``
+    and ``retry`` exist for tests and GitHub Enterprise; ``retry`` defaults to
+    :func:`github_retry`. ``throttle=False`` drops PyGithub's pause between requests (tests).
+    """
+    token = config.env.github_token
+    if token is None or not token.get_secret_value():
+        raise GithubUnavailableError("GITHUB_TOKEN is not set; live issues need it")
+    client = Github(
+        auth=Auth.Token(token.get_secret_value()),
+        base_url=base_url or "https://api.github.com",
+        timeout=GITHUB_TIMEOUT_SECONDS,
+        retry=github_retry() if retry is None else retry,
+        lazy=True,
+        seconds_between_requests=Consts.DEFAULT_SECONDS_BETWEEN_REQUESTS if throttle else 0,
+        seconds_between_writes=Consts.DEFAULT_SECONDS_BETWEEN_WRITES if throttle else 0,
+    )
+    return client.get_repo(repo_full_name(config.app_repo))
+
+
+def _unavailable(repo: Repository, exc: Exception) -> GithubUnavailableError:
+    status = exc.status if isinstance(exc, GithubException) else None
+    what = f"HTTP {status}" if status is not None else type(exc).__name__
+    return GithubUnavailableError(f"GitHub issue call on {repo.full_name} failed: {what}")
+
+
+def ensure_label(repo: Repository, label: str) -> None:
+    """Create ``label`` on the repository unless it is there already."""
+    if any(existing.name == label for existing in repo.get_labels()):
+        return
+    color, description = LABELS[label]
+    repo.create_label(label, color, description)
+
+
+def _find_open_issue(repo: Repository, label: str, title: str) -> tuple[int, str] | None:
+    """An open issue (not a pull request) with ``label`` and exactly ``title``.
+
+    A pull request's ``html_url`` has ``/pull/``. Reading ``issue.pull_request`` instead
+    would make PyGithub fetch every plain issue again, because the list leaves it out.
+    """
+    for issue in repo.get_issues(state="open", labels=[label]):
+        if issue.title == title and "/pull/" not in issue.html_url:
+            return issue.number, issue.html_url
+    return None
+
+
+def _open_live(
+    repo: Repository, *, title: str, body: str, label: str, assignee: str
+) -> tuple[int, str]:
+    """Find the open issue by title, or create it; returns its number and URL."""
+    try:
+        found = _find_open_issue(repo, label, title)
+        if found is not None:
+            return found
+        ensure_label(repo, label)
+        issue = repo.create_issue(title=title, body=body, labels=[label], assignees=[assignee])
+        return issue.number, issue.html_url
+    except (GithubException, OSError) as exc:
+        raise _unavailable(repo, exc) from exc
+
+
+def _create(
+    config: FactoryConfig,
+    path: Path,
+    file: dict[str, Any],
+    repo: Repository | None,
+) -> Path:
+    """Write the dry-run file, or open the live issue and write its local record."""
+    if config.github.dry_run or path.exists():
+        return _write_once(path, file)
+    live = repo if repo is not None else open_repo(config)
+    number, url = _open_live(
+        live,
+        title=file["title"],
+        body=file["body"],
+        label=file["labels"][0],
+        assignee=file["assignees"][0],
+    )
+    file["github"] = {"repo": live.full_name, "number": number, "url": url}
+    return _write_once(path, file)
+
+
+def create_escalation_issue(
+    spec: IssueSpec,
+    config: FactoryConfig,
+    *,
+    now: datetime | None = None,
+    repo: Repository | None = None,
+) -> Path:
+    """Open the escalation issue and return its local file's path.
+
+    In dry-run mode the file is the issue. In live mode the issue is opened on GitHub (or
+    found open by its title) and the file records it. Calling it again for the same
+    ``escalation_id`` opens nothing and returns the same path. ``repo`` replaces
+    :func:`open_repo` (tests).
+    """
     owner = config.escalation.owner
     path = escalation_issue_path(config, spec.run_id, spec.escalation_id)
-    return _write_once(
-        path,
-        _issue_file(
-            kind="escalation",
-            issue_id=spec.escalation_id,
-            title=escalation_title(spec),
-            body=escalation_body(spec, owner),
-            label=ESCALATION_LABEL,
-            assignee=owner,
-            spec=spec.to_json(),
-            created_at=now or _now(),
-        ),
+    file = _issue_file(
+        kind="escalation",
+        issue_id=spec.escalation_id,
+        title=escalation_title(spec),
+        body=escalation_body(spec, owner),
+        label=ESCALATION_LABEL,
+        assignee=owner,
+        spec=spec.to_json(),
+        created_at=now or _now(),
     )
+    return _create(config, path, file, repo)
 
 
 def create_plan_approval_issue(
-    spec: PlanApprovalSpec, config: FactoryConfig, *, now: datetime | None = None
+    spec: PlanApprovalSpec,
+    config: FactoryConfig,
+    *,
+    now: datetime | None = None,
+    repo: Repository | None = None,
 ) -> Path:
     """Open a high-risk plan's approval issue; one per task and plan round."""
-    if not config.github.dry_run:
-        raise NotImplementedError(_LIVE_MODE)
     owner = config.escalation.owner
     path = plan_approval_issue_path(config, spec.run_id, spec.approval_id)
-    return _write_once(
-        path,
-        _issue_file(
-            kind="plan_approval",
-            issue_id=spec.approval_id,
-            title=plan_approval_title(spec),
-            body=plan_approval_body(spec, owner),
-            label=PLAN_APPROVAL_LABEL,
-            assignee=owner,
-            spec=spec.to_json(),
-            created_at=now or _now(),
-        ),
+    file = _issue_file(
+        kind="plan_approval",
+        issue_id=spec.approval_id,
+        title=plan_approval_title(spec),
+        body=plan_approval_body(spec, owner),
+        label=PLAN_APPROVAL_LABEL,
+        assignee=owner,
+        spec=spec.to_json(),
+        created_at=now or _now(),
     )
+    return _create(config, path, file, repo)
 
 
 def create_release_issue(
-    spec: ReleaseSpec, config: FactoryConfig, *, now: datetime | None = None
+    spec: ReleaseSpec,
+    config: FactoryConfig,
+    *,
+    now: datetime | None = None,
+    repo: Repository | None = None,
 ) -> Path:
     """Open the production go or no-go issue, assigned to the release approver."""
-    if not config.github.dry_run:
-        raise NotImplementedError(_LIVE_MODE)
     approver = config.escalation.release_approver
     path = release_issue_path(config, spec.run_id, spec.release_id)
-    return _write_once(
-        path,
-        _issue_file(
-            kind="release",
-            issue_id=spec.release_id,
-            title=release_title(spec),
-            body=release_body(spec, approver),
-            label=RELEASE_LABEL,
-            assignee=approver,
-            spec=spec.to_json(),
-            created_at=now or _now(),
-        ),
+    file = _issue_file(
+        kind="release",
+        issue_id=spec.release_id,
+        title=release_title(spec),
+        body=release_body(spec, approver),
+        label=RELEASE_LABEL,
+        assignee=approver,
+        spec=spec.to_json(),
+        created_at=now or _now(),
     )
+    return _create(config, path, file, repo)
 
 
 __all__ = [
     "DEFAULT_QUESTION",
     "ESCALATION_LABEL",
     "FILE_FORMAT",
+    "GITHUB_TIMEOUT_SECONDS",
     "ISSUES_DIR",
+    "LABELS",
     "PLAN_APPROVALS_DIR",
     "PLAN_APPROVAL_LABEL",
     "RELEASES_DIR",
     "RELEASE_LABEL",
     "CriticFinding",
+    "GithubUnavailableError",
     "IssueKind",
     "IssueSpec",
     "PlanApprovalSpec",
@@ -571,14 +731,18 @@ __all__ = [
     "create_escalation_issue",
     "create_plan_approval_issue",
     "create_release_issue",
+    "ensure_label",
     "escalation_body",
     "escalation_issue_path",
     "escalation_title",
     "github_dir",
+    "github_retry",
+    "open_repo",
     "plan_approval_body",
     "plan_approval_issue_path",
     "plan_approval_title",
     "release_body",
     "release_issue_path",
     "release_title",
+    "repo_full_name",
 ]
