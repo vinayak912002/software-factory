@@ -5,11 +5,75 @@
 | E0 | Done | 13 of 13 |
 | E1 | Done | 16 of 16 |
 | E2 | Done | 13 of 13 |
-| E3 | Not started | 0 of 14 |
+| E3 | In progress | 1 of 14 |
 | E4 | Not started | 0 of 10 |
 | E5 | Not started | 0 of 5 |
 
-Next task: E3-S1-T1
+Next task: E3-S2-T1
+
+---
+
+## 2026-11-16 · E3-S1-T1 · Import the Jira plan into the run · Done
+
+- Commit: 2d64f45 ("E3-S1-T1: Import the Jira plan into the run")
+- Files changed:
+  - New: src/factory/jira/importer.py, tests/unit/test_import_plan_node.py, docs/decisions/0060-jira-plan-import.md.
+  - Changed:
+    - src/factory/graph/nodes.py: `make_import_plan_node(...)`, the event names, and `StageUpdate` with optional `status`/`stories`/`tasks`/`escalations`.
+    - tests/integration/test_e2e_smoke.py: `SmokeFactory.jira_import` now calls the real node (its hand-written import and `_task_row` are gone).
+    - docs/build-plan.md (subtasks ticked), CLAUDE.md (layout line).
+- Design (decision 0060, all "flag if wrong"):
+  - `import_plan(recording_dir, index, config) -> RunPlan`: load (E0-S7-T1) plus `check_plan` (E0-S7-T2). A failure raises `PlanImportError`; the node then ends the run `failed`, writes a `jira_plan_import_failed` event, and writes nothing else.
+  - The Jira file hash is the SHA-256 over every file in the recording folder, by relative path. It is in `plan.json` and `runs.jira_file_hash`.
+  - `runs/<run>/plan/plan.json` (`factory-run-plan/1`): with the same hash it is reused without loading the recording again. A different hash raises `JiraPlanChangedError`, so the run stays resumable. The run row's hash catches a deleted `plan.json`.
+  - `plan/plan.md` is committed alone in the app clone on `app_default_branch`, before any story worktree exists. Nothing is pushed.
+  - Rows: stories `ready`, tasks `pending`, or `escalated` when drifted. Existing rows keep their status. The node's state is read from the rows.
+  - Drift: one open escalation row per drifted task (story and task set, `ids` = the IDs the pack lacks) and one per uncovered AC (no story or task). ID = `uuid5(ESCALATION_NAMESPACE, "<run>/jira_import/<subject>")`, so it cannot collide with a chain's numbered IDs. A `drift_escalated` event is written once per row. `on_escalation(EscalationRequest)` is called after the commit on every run (repeat-safe seam).
+  - To Do for every story and task through `JiraProgress.imported` (`track_jira=True` by default).
+- Checks:
+  - Done-when: `uv run pytest tests/unit/test_import_plan_node.py` → `17 passed in 8.98s`. The tests cover:
+    - `plan.json` is written at `<workspace_root>/runs/<run-id>/plan/plan.json` with LF line ends.
+    - `plan/plan.md` is committed alone in the app clone. The working tree is clean and the branch is `main`. Jira text with `|` and newlines stays inside its cell.
+    - The rows carry `jira_key`, `risk`, layer, files, test IDs, linked IDs, dependencies, and checklist items.
+    - SMOKE-4 citing an unknown `BR-09` gives one escalation, for SMOKE-4 only, and SMOKE-3 stays `pending`. A new `AC-005` gives one escalation with no story or task. Both together give two.
+    - A rerun gives the same state, identical `plan.json` and `changes.jsonl` bytes, the same app HEAD, and the same row counts (1, 2, 1), and does not reload the recording.
+    - A crash after `plan.json` is finished by the rerun.
+    - A changed recording raises `JiraPlanChangedError`, also after `plan.json` is deleted.
+    - A plan failing a check ends the run `failed`.
+    - The stage graph runs the node to `close`, and stops at `jira_import` on a broken recording.
+  - Mutation checks: 13 of 13 caught, each file restored byte for byte. The mutants:
+    - a drifted task starts `pending`
+    - no `plan.json` hash check
+    - no run-row hash check
+    - escalation written twice
+    - the AC escalation names a task
+    - a rerun resets the status
+    - the plan is not rendered
+    - the hash ignores paths (caught after I changed the rename test to keep the file order)
+    - the checks are ignored
+    - a rerun reloads the recording
+    - no To Do at import
+    - the drift event is written on every run
+    - pipes are not escaped
+  - The smoke, Jira-tracking, and fault tests run the real node: `uv run pytest tests/integration/test_e2e_smoke.py tests/integration/test_jira_tracking_smoke.py tests/fault_injection` → `21 passed, 1 skipped` (the skip is the PostgreSQL opt-in).
+  - Real pack, read-only: `import_plan` gives 4 epics, 10 stories, 21 tasks, and 0 findings, matching decision 0022. `plan.md` has 21 task rows.
+  - `uv run --env-file .env pytest` → `1503 passed, 9 skipped, 1 warning in 212.13s`. That is up 17 from 1486. The skips are the builder-image tests; the warning is the SDK's pydantic notice.
+  - `uv run mypy src/` → no issues in 66 files. `mypy --strict` passes on the new test file and, with `MYPYPATH`, on the smoke, tracker, and fault tests. `ruff check` and `ruff format --check` pass on src, tests, and hooks (149 files).
+  - Real-pack `factory check` → `READY`. Smoke-pack `factory check` → `READY`.
+- Issues found:
+  - Removing AC-004 from a pack copy breaks the spec index, because other documents cite it. So the task-drift test adds an unknown BR to the recording copy instead.
+  - The smoke fixture's JSON is checked out with CRLF on Windows. The test edits it through `json`, not text.
+- Open questions:
+  - New: none beyond the "flag if wrong" items in decision 0060.
+  - Carried over: E2-S3-T1's two, and all of E2-S2-T3's and E2-S2-T1's.
+- Notes for the next task (E3-S2-T1):
+  - The stage-3 node is `make_import_plan_node(config, session_factory, index=, on_escalation=, on_event=, track_jira=)`. The real run wiring must:
+    - pass `on_escalation`, so drift escalations get a GitHub issue and a notification;
+    - pass `on_event` (a `database_event_sink` with `observer=JiraProgress.for_run(...)`);
+    - never start a task whose state is `escalated`.
+  - The stories and tasks come from the run state, or from `read_run_plan(config, run_id)`, which gives the full `JiraPlan`. Stage 4 should read the plan from there, not from the recording.
+  - How an owner's answer releases a drift-escalated task or AC is not built. `resume_task` needs an RPI chain, and a drifted task has none.
+  - The app clone's `main` gains one local commit per run (`plan/plan.md`). Pushing it is the PR and merge work's job (E3-S7).
 
 ---
 
