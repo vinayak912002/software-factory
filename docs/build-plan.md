@@ -596,17 +596,17 @@ This plan covers all six epics for building the software factory. Each task is s
 
 #### E2-S3-T1. Diagnosis agent session
 - **Goal:** On escalation, a diagnosis session runs and writes a short AI-labeled explanation.
-- **Files:** `src/factory/agents/prompts/diagnosis.md`, `src/factory/escalation/diagnosis.py`, `tests/unit/test_diagnosis.py`
+- **Files:** `src/factory/agents/prompts/diagnosis.md`, `src/factory/escalation/diagnosis.py`, `tests/unit/test_diagnosis.py`; also `docs/decisions/0049-diagnosis-session.md`
 - **Done when:** `uv run pytest tests/unit/test_diagnosis.py` passes using FakeAgentRunner; the explanation is labeled "AI-written diagnosis:"; the session has read-only access to logs, traces, and config.
 - **Depends on:** E1-S2-T1, E2-S1-T2, E1-S7-T3
 - **Brief sections:** 7.6, 7.10
 - **Subtasks:**
-  - [ ] Write `diagnosis.md` system prompt: read logs/config, write short labeled explanation, never guess
-  - [ ] Implement `run_diagnosis(escalation, runner)` returning an explanation string
-  - [ ] Enforce read-only permissions (no Write/Edit tools in the session)
-  - [ ] Label output with "AI-written diagnosis:" prefix
-  - [ ] Save the handoff record (§7.8) under the escalation's story through `database_record_sink` (E1-S7-T3) when the escalation is about the factory's work; a budget stop (task budget, run budget at 90%) is the factory's own and saves none. Tell them apart by the source of the escalation (the cost tracker), not by stop code, because `STUCK-LIMIT` also covers timers and the watchdog (decision 0038)
-  - [ ] Unit tests with FakeAgentRunner: label present, length reasonable, permissions enforced; a work escalation saves one record under its story; a budget stop saves none
+  - [x] Write `diagnosis.md` system prompt: read logs/config, write short labeled explanation, never guess
+  - [x] Implement `run_diagnosis(escalation, runner)` returning an explanation string
+  - [x] Enforce read-only permissions (no Write/Edit tools in the session)
+  - [x] Label output with "AI-written diagnosis:" prefix
+  - [x] Save the handoff record (§7.8) under the escalation's story through `database_record_sink` (E1-S7-T3) when the escalation is about the factory's work; a budget stop (task budget, run budget at 90%) is the factory's own and saves none. Tell them apart by the source of the escalation (the cost tracker), not by stop code, because `STUCK-LIMIT` also covers timers and the watchdog (decision 0038)
+  - [x] Unit tests with FakeAgentRunner: label present, length reasonable, permissions enforced; a work escalation saves one record under its story; a budget stop saves none
 
 ---
 
