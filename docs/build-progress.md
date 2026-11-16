@@ -4,12 +4,27 @@
 |---|---|---|
 | E0 | Done | 13 of 13 |
 | E1 | Done | 16 of 16 |
-| E2 | In progress | 7 of 12 |
+| E2 | In progress | 7 of 13 |
 | E3 | Not started | 0 of 13 |
 | E4 | Not started | 0 of 10 |
 | E5 | Not started | 0 of 5 |
 
 Next task: E2-S4-T2
+
+---
+
+## 2026-11-16 · Plan change · New task E2-S4-T4 connects a stop to its diagnosis, issue, and notification
+
+- Asked by the owner after E2-S4-T1, answering its open question ("let us go with 3"); recorded in decision 0051.
+- Change:
+  - New task E2-S4-T4: the `escalate` node's sink writes the row, runs the diagnosis, writes the issue, saves `escalations.issue_ref`, and sends the notification. It also fills `what_was_tried` and `blocked_work`.
+  - Order in E2-S4: T2, then T4, then T3. E2-S4-T3 now depends on E2-S4-T4. E2-S6-T1 now depends on E2-S4-T4 instead of E2-S4-T1.
+  - E2 now has 13 tasks.
+- Commit: the commit titled "Plan change: add E2-S4-T4 to connect a stop to its issue (decision 0051)"
+- Files changed: docs/build-plan.md, docs/build-progress.md, docs/decisions/0051-escalation-flow-task.md
+- Checks: documents only; no code changed.
+- Open questions answered: E2-S4-T1's question about where this wiring goes.
+- Next task is unchanged: E2-S4-T2. After it, the next task is E2-S4-T4, not E2-S4-T3.
 
 ---
 
