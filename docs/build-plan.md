@@ -673,16 +673,16 @@ This plan covers all six epics for building the software factory. Each task is s
 
 #### E2-S5-T1. Record answer and resume story
 - **Goal:** After an answer is received, it is recorded in `decisions` and the story resumes from its checkpoint with a reset attempt count.
-- **Files:** `src/factory/escalation/resume.py`, `tests/unit/test_escalation_resume.py`
+- **Files:** `src/factory/escalation/resume.py`, `tests/unit/test_escalation_resume.py`, migration `0006`, `docs/decisions/0057-record-answer-and-resume.md`
 - **Done when:** `uv run pytest tests/unit/test_escalation_resume.py` passes; the answer is in `decisions`; `docs/decisions/<id>.md` is created; the attempt count for the task is reset to 0; the story resumes from its last checkpoint.
 - **Depends on:** E2-S4-T3, E1-S1-T2
 - **Brief sections:** 7.10
 - **Subtasks:**
-  - [ ] Implement `record_answer(escalation_id, answer_text, db_session)`: write to `decisions` and `docs/decisions/<id>.md`
-  - [ ] Add answer to story's context bundle via `BundleSpec.append_decision`
-  - [ ] Reset attempt count in `attempts` for the escalated task
-  - [ ] Resume graph from checkpoint for the story; validate no new work started until resumption complete
-  - [ ] Unit tests: decision written, file created, attempts reset, graph resumed
+  - [x] Implement `record_answer(escalation_id, answer_text, db_session)`: write to `decisions` and `docs/decisions/<id>.md` (in the story's worktree, committed on the story branch; decision 0057)
+  - [x] Add answer to story's context bundle via `BundleSpec.append_decision`
+  - [x] Reset attempt count in `attempts` for the escalated task (rows marked `reset_by`, not deleted; decision 0057)
+  - [x] Resume graph from checkpoint for the story; validate no new work started until resumption complete
+  - [x] Unit tests: decision written, file created, attempts reset, graph resumed
 
 ---
 

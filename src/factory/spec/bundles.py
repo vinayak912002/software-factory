@@ -11,6 +11,9 @@ A task's **base bundle** holds only:
 - ``previous_session``: when the context limit ended the step's last session, that
   session's handoff record (status ``stopped``), so the fresh session carries on from
   it (decision 0039). Left out otherwise.
+- ``decisions``: the owner's recorded answers to the story's escalations, oldest first
+  (brief §7.10 step 5, decision 0057), added with :meth:`BundleSpec.append_decision`.
+  Left out when there are none.
 
 Each step bundle adds to a copy of the base bundle, as in the §7.5 table:
 
@@ -39,7 +42,7 @@ import json
 import re
 import uuid
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from pathlib import Path
 from typing import Any
@@ -95,6 +98,8 @@ class BundleSpec:
     exact lookup on story and task keys. ``test_log_path`` must be under
     ``workspace_root``. ``previous_session`` is the handoff record of the session the
     context limit just ended, for the fresh session of the same step (decision 0039).
+    ``decisions`` are the owner's answers to the story's escalations (decision 0057);
+    add one with :meth:`append_decision`.
     """
 
     jira_key: str
@@ -108,12 +113,27 @@ class BundleSpec:
     test_log_path: Path | None = None
     handoff_records: Sequence[Mapping[str, Any]] = ()
     previous_session: Mapping[str, Any] | None = None
+    decisions: Sequence[Mapping[str, Any]] = ()
 
     def __post_init__(self) -> None:
         for name in ("subtasks", "done_criteria", "files", "dependency_task_ids"):
             object.__setattr__(self, name, tuple(getattr(self, name)))
         object.__setattr__(self, "linked_ids", _dedupe(list(self.linked_ids)))
         object.__setattr__(self, "handoff_records", tuple(self.handoff_records))
+        object.__setattr__(self, "decisions", tuple(self.decisions))
+
+    def append_decision(self, decision: Mapping[str, Any]) -> BundleSpec:
+        """A copy of this spec with ``decision`` added after the decisions it holds.
+
+        ``decision`` is a recorded owner answer as a plain JSON object
+        (``factory.escalation.resume.RecordedDecision.to_bundle``). One that names the
+        same ``escalation_id`` as a decision already held replaces nothing and is not
+        added again, so appending is safe to repeat.
+        """
+        ident = decision.get("escalation_id")
+        if ident is not None and any(d.get("escalation_id") == ident for d in self.decisions):
+            return self
+        return replace(self, decisions=(*self.decisions, decision))
 
     @classmethod
     def from_task(
@@ -296,6 +316,9 @@ class BundleBuilder:
             if spec.previous_session is not None
             else None
         )
+        decisions = [
+            _json_copy(d, f"decision {i}", problems) for i, d in enumerate(spec.decisions, 1)
+        ]
         design = self._design_sections(spec, problems)
         test_log = self._test_log(spec.test_log_path, problems)
         if problems:
@@ -319,6 +342,8 @@ class BundleBuilder:
         }
         if previous is not None:
             bundle["previous_session"] = previous
+        if decisions:
+            bundle["decisions"] = decisions
         return bundle
 
     def _design_sections(self, spec: BundleSpec, problems: list[str]) -> list[JsonObject]:

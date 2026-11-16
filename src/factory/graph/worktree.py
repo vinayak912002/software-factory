@@ -257,3 +257,18 @@ def _rmtree(path: Path) -> None:
         func(target)
 
     shutil.rmtree(path, onexc=unlock)
+
+
+def commit_file(worktree: Path, rel_path: str, message: str) -> str | None:
+    """Commit only ``rel_path`` on the worktree's branch, as the orchestrator.
+
+    Returns the new commit's SHA, or ``None`` when the file is already committed as it
+    is (a rerun). Every other change in the worktree, staged or not, is left as it was.
+    Nothing is pushed. A git failure raises :class:`WorkspaceError`.
+    """
+    _git("add", "--", rel_path, cwd=worktree)
+    staged = _git("diff", "--cached", "--quiet", "--", rel_path, cwd=worktree, check=False)
+    if staged.returncode == 0:
+        return None
+    _git("commit", "--quiet", "-m", message, "--", rel_path, cwd=worktree)
+    return _git("rev-parse", "HEAD", cwd=worktree).stdout.strip()

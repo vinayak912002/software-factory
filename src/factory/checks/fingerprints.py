@@ -16,6 +16,9 @@ failures count as "the same" when their **fingerprints** match:
   take an open SQLAlchemy ``Session`` and only flush; the caller commits. The attempt is
   named by ``source`` (such as the test run ``attempt-2``), so recording it again, as a
   rerun graph node does, adds nothing (decision 0044).
+- :func:`reset_attempts` sets a task's counts back to 0 once the owner answers its
+  escalation: the rows stay, marked ``reset_by`` that escalation, and are no longer
+  counted (decision 0057).
 """
 
 from __future__ import annotations
@@ -157,11 +160,35 @@ def record_attempt(
 def attempt_count(
     task_id: uuid.UUID, check_name: str, fingerprint: str, db_session: Session
 ) -> int:
-    """How many attempts of ``task_id`` failed ``check_name`` with this exact fingerprint."""
+    """How many attempts of ``task_id`` failed ``check_name`` with this exact fingerprint.
+
+    Only rows no answer has reset are counted (``attempts.reset_by``, decision 0057).
+    """
     _check(task_id, check_name, fingerprint)
     query = select(func.count()).where(
         Attempt.task_id == task_id,
         Attempt.check_name == check_name,
         Attempt.fingerprint == fingerprint,
+        Attempt.reset_by.is_(None),
     )
     return db_session.scalar(query) or 0
+
+
+def reset_attempts(task_id: uuid.UUID, escalation_id: uuid.UUID, db_session: Session) -> int:
+    """Reset every count of ``task_id`` to 0, marking its rows ``reset_by`` the escalation.
+
+    The owner answered ``escalation_id`` (brief §7.10 step 5). Returns how many rows were
+    reset now; rows reset before keep their first ``reset_by``, so a rerun resets none.
+    Only flushes.
+    """
+    if not isinstance(task_id, uuid.UUID) or not isinstance(escalation_id, uuid.UUID):
+        raise AttemptError(
+            f"task_id and escalation_id must be UUIDs: {task_id!r}, {escalation_id!r}"
+        )
+    rows = db_session.scalars(
+        select(Attempt).where(Attempt.task_id == task_id, Attempt.reset_by.is_(None))
+    ).all()
+    for row in rows:
+        row.reset_by = escalation_id
+    db_session.flush()
+    return len(rows)

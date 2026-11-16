@@ -320,6 +320,8 @@ class Attempt(Base):
 
     ``source`` names the attempt that failed, such as the test run ``attempt-2``, so
     recording the same failure of the same attempt twice adds no row (decision 0044).
+    ``reset_by`` is the escalation whose answer reset the task's count (brief §7.10 step
+    5, decision 0057): the row stays as history, and only rows with no reset are counted.
     """
 
     __tablename__ = "attempts"
@@ -335,6 +337,7 @@ class Attempt(Base):
     #: SHA-256 hex digest of the normalized error.
     fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
     source: Mapped[str] = mapped_column(String(128), nullable=False)
+    reset_by: Mapped[uuid.UUID | None] = _fk("escalations.id", nullable=True)
     created_at: Mapped[datetime] = _created_at()
 
     task: Mapped[Task] = relationship(back_populates="attempts")
@@ -433,9 +436,13 @@ class Escalation(Base):
 
 
 class Decision(Base):
-    """An owner answer, also written to ``docs/decisions/`` (brief §7.10 step 5)."""
+    """An owner answer, also written to ``docs/decisions/`` (brief §7.10 step 5).
+
+    One per escalation (decision 0057). ``doc_path`` is relative to the app repository.
+    """
 
     __tablename__ = "decisions"
+    __table_args__ = (UniqueConstraint("escalation_id"),)
     _repr_fields = ("title",)
 
     id: Mapped[uuid.UUID] = _uuid_pk()

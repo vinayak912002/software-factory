@@ -54,7 +54,7 @@ def test_upgrade_creates_all_tables_and_downgrade_drops_them(engine: Engine) -> 
     command.upgrade(cfg, "head")
     try:
         assert _factory_tables(engine) == set(metadata.tables)
-        assert _version(engine) == "0005"
+        assert _version(engine) == "0006"
         with engine.connect() as conn:
             rows = conn.execute(
                 text(
@@ -66,6 +66,7 @@ def test_upgrade_creates_all_tables_and_downgrade_drops_them(engine: Engine) -> 
         assert rules["fk_events_run_id_runs"] == "r"
         assert rules["fk_session_records_task_id_tasks"] == "r"
         assert rules["fk_tasks_story_id_stories"] == "c"
+        assert rules["fk_attempts_reset_by_escalations"] == "c"
         assert sum(1 for rule in rules.values() if rule == "r") == 12
         seq = {c["name"]: c for c in inspect(engine).get_columns("session_records")}["seq"]
         assert seq["nullable"] is False
@@ -94,6 +95,18 @@ def test_upgrade_creates_all_tables_and_downgrade_drops_them(engine: Engine) -> 
             {"name": u["name"], "column_names": u["column_names"]}
             for u in inspect(engine).get_unique_constraints("costs")
         ]
+
+        attempts = {c["name"] for c in inspect(engine).get_columns("attempts")}
+        assert "reset_by" in attempts
+        assert {"name": "uq_decisions_escalation_id", "column_names": ["escalation_id"]} in [
+            {"name": u["name"], "column_names": u["column_names"]}
+            for u in inspect(engine).get_unique_constraints("decisions")
+        ]
+
+        command.downgrade(cfg, "-1")
+        assert _version(engine) == "0005"
+        assert "reset_by" not in {c["name"] for c in inspect(engine).get_columns("attempts")}
+        assert inspect(engine).get_unique_constraints("decisions") == []
 
         command.downgrade(cfg, "-1")
         assert _version(engine) == "0004"

@@ -297,6 +297,10 @@ class PlanApprovalRequest:
 #: Opens (or finds) the approval issue for a request; must be safe to call again.
 PlanApprovalRequester = Callable[[PlanApprovalRequest], object]
 
+#: ``(run_id, task) -> decisions``: the owner's recorded answers for the task's story,
+#: oldest first, as plain JSON objects (decision 0057).
+DecisionLookup = Callable[[str, Task], Sequence[Mapping[str, Any]]]
+
 
 @dataclass(frozen=True)
 class VerdictRecord:
@@ -326,6 +330,9 @@ class RpiContext:
     ``on_record`` receives each session's handoff record, and ``handoff_lookup`` gives the
     records each bundle carries (in place of the fixed ``handoff_records``). ``snapshot``
     reads the worktree for ``verified``; it is used only when ``on_record`` is set.
+    ``decision_lookup`` gives the owner's recorded answers for the story, added to each
+    bundle with ``BundleSpec.append_decision`` just before it is built (decision 0057;
+    ``factory.escalation.resume.database_decision_lookup``).
 
     ``tracing`` puts each session that runs (not one reused on a rerun) in a session
     span, with a child span per tool call (decision 0042).
@@ -359,6 +366,7 @@ class RpiContext:
     on_verdict: VerdictSink | None = None
     on_record: RecordSink | None = None
     handoff_lookup: HandoffLookup | None = None
+    decision_lookup: DecisionLookup | None = None
     snapshot: Callable[[Path], WorktreeSnapshot] = snapshot_worktree
     tracing: Tracing | None = None
     stop_checks: Sequence[StopCheck] = ()
@@ -529,12 +537,16 @@ class _Chain:
         lookup = self.ctx.handoff_lookup
         records = lookup(state["run_id"], self.ctx.task) if lookup else self.ctx.handoff_records
         previous = state["previous_session"]
-        return BundleSpec.from_task(
+        spec = BundleSpec.from_task(
             self.ctx.task,
             test_log_path=self.abs(log) if log else None,
             handoff_records=records,
             previous_session=self.built(state, previous).record.to_json() if previous else None,
         )
+        if self.ctx.decision_lookup is not None:
+            for decision in self.ctx.decision_lookup(state["run_id"], self.ctx.task):
+                spec = spec.append_decision(decision)
+        return spec
 
     def bundles(self, state: RpiState) -> BundleBuilder:
         return BundleBuilder(
@@ -1163,6 +1175,7 @@ __all__ = [
     "RPI_STEPS",
     "STEP_ROLES",
     "STEP_SUCCEEDED",
+    "DecisionLookup",
     "NextStep",
     "OwnerApproval",
     "PlanApprovalLookup",
