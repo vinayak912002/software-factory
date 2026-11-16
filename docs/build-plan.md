@@ -614,17 +614,17 @@ This plan covers all six epics for building the software factory. Each task is s
 
 #### E2-S4-T1. GitHub issues in dry-run mode
 - **Goal:** In `dry_run: true` mode, escalation issues are written to `<workspace_root>/runs/<run-id>/github/issues/` as JSON files.
-- **Files:** `src/factory/escalation/github_issues.py`, `tests/unit/test_github_dry_run.py`
+- **Files:** `src/factory/escalation/github_issues.py`, `tests/unit/test_github_dry_run.py`, `docs/decisions/0050-dry-run-github-issues.md`
 - **Done when:** `uv run pytest tests/unit/test_github_dry_run.py` passes; calling `create_escalation_issue(...)` in dry-run mode writes a correctly formatted JSON file under `config.runs_dir(run_id) / "github" / "issues"` and returns its path; the issue is idempotent (calling twice for the same escalation_id writes one file).
 - **Depends on:** E2-S3-T1, E0-S2-T1
 - **Brief sections:** 7.10, 7.13
 - **Subtasks:**
-  - [ ] Define `IssueSpec`: stop_code, run_id, story_id, task_id, what_was_tried, raw_error, source_docs, question, options, blocked_work
-  - [ ] Implement `create_escalation_issue(spec, config)`: dry-run writes JSON to `<workspace_root>/runs/<run-id>/github/issues/`; live mode is a stub raising `NotImplementedError`
-  - [ ] Implement `create_release_issue(spec, config)` for go/no-go gate (writes to `<workspace_root>/runs/<run-id>/github/releases/` in dry-run)
-  - [ ] Implement `create_plan_approval_issue(spec, config)` for high-risk plans (§7.15): plan summary, files, cited IDs, critic findings; writes to `<workspace_root>/runs/<run-id>/github/plan-approvals/` in dry-run
-  - [ ] Idempotency: check for existing file by escalation_id before writing
-  - [ ] Unit tests: dry-run creates file at correct workspace path, correct fields, idempotent
+  - [x] Define `IssueSpec`: stop_code, run_id, story_id, task_id, what_was_tried, raw_error, source_docs, question, options, blocked_work
+  - [x] Implement `create_escalation_issue(spec, config)`: dry-run writes JSON to `<workspace_root>/runs/<run-id>/github/issues/`; live mode is a stub raising `NotImplementedError`
+  - [x] Implement `create_release_issue(spec, config)` for go/no-go gate (writes to `<workspace_root>/runs/<run-id>/github/releases/` in dry-run)
+  - [x] Implement `create_plan_approval_issue(spec, config)` for high-risk plans (§7.15): plan summary, files, cited IDs, critic findings; writes to `<workspace_root>/runs/<run-id>/github/plan-approvals/` in dry-run
+  - [x] Idempotency: check for existing file by escalation_id before writing
+  - [x] Unit tests: dry-run creates file at correct workspace path, correct fields, idempotent
 
 #### E2-S4-T2. Live GitHub issue creation and notification
 - **Goal:** Live mode creates real GitHub issues using PyGithub; a webhook notification is sent on creation.
