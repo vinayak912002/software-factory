@@ -5,11 +5,84 @@
 | E0 | Done | 13 of 13 |
 | E1 | Done | 16 of 16 |
 | E2 | Done | 13 of 13 |
-| E3 | In progress | 1 of 14 |
+| E3 | In progress | 2 of 14 |
 | E4 | Not started | 0 of 10 |
 | E5 | Not started | 0 of 5 |
 
-Next task: E3-S2-T1
+Next task: E3-S2-T2
+
+---
+
+## 2026-11-16 · E3-S2-T1 · Test writer session · Done
+
+- Commit: 129cb01 ("E3-S2-T1: Test writer session")
+- Files changed:
+  - New: src/factory/agents/test_writer.py, src/factory/agents/prompts/test_writer.md, tests/unit/test_write_tests_node.py, docs/decisions/0061-test-writer-session.md.
+  - Changed:
+    - src/factory/graph/nodes.py: `make_write_tests_node(...)`, the stage-4 node.
+    - src/factory/graph/state.py: `StoryState.test_files` and `tests_result`.
+    - src/factory/graph/worktree.py: `commit_paths` and `last_commit_of`.
+    - src/factory/spec/bundles.py: public `BundleBuilder.design_sections(files, ids)` and `quote_entry`.
+    - src/factory/agents/guard_checks.py: public `matches_entries`.
+    - src/factory/config.py: `story_tests_dir(run, story)`.
+    - src/factory/checks/watchdog.py: `test_writer_session_started` is not progress.
+    - docs/build-plan.md (subtasks ticked), CLAUDE.md (layout line).
+- Design (decision 0061, all "flag if wrong"):
+  - The pack's test plan is the single `build-input/NN-test-plan.md`. The build plan's `12-test-plan.md` is read as "the pack's test plan": the smoke pack has `05-test-plan.md` and the real pack `08-test-plan.md`.
+  - The story's required tests are one plain `@AC-xxx` per AC of its tasks, then every task slice tag. IDs the pack lacks (drift) are left out; the rest of the story is still written.
+  - Bundle `bundles_dir/<story>.write_tests.json`: the story, its tasks, `required_tests` (`tag`, `name_contains` = `filter_name`), the AC text then the cited BR text, the whole test plan, the design sections, and `test_paths`.
+  - The session runs as `Role.TEST_WRITER` on the story key, moderate tier, with no output schema. The files are the output.
+  - Code checks a round:
+    - the session ended `done`;
+    - only test paths changed, and at least one test file;
+    - every required tag, and its name filter, appears in the story's test files.
+  - A failed round is reported (`tests_check_failed`), not escalated. Routing it is E3-S2-T2's job.
+  - After a `done` session the orchestrator commits only the test-path files on the story branch, and that commit is `verified.commit`. A failed session commits nothing.
+  - Repeat-safe: `runs/<run>/tests/<story>/write-<n>.json` (the session) and `result-<n>.json`. A saved result is returned as is; a saved session is reused, and the commit, record, and cost are each written once.
+- Checks:
+  - Done-when: `uv run pytest tests/unit/test_write_tests_node.py` → `18 passed in 15.77s`, all with `FakeAgentRunner`. The tests cover:
+    - the node returns `test_files == ["tests/test_tempconv.py"]` and `tests_result`;
+    - the file is committed alone on `story/SMOKE-2-…`, and the worktree is clean;
+    - the bundle holds AC-001..004 and BR-01..03 as exact index text, `05-test-plan.md` whole, design sections, `required_tests`, and nothing from `holdout/`;
+    - the record `<run>/SMOKE-2/-/test_writer/1` has `verified.commit` = the commit, and the cost row is on the moderate tier;
+    - a rerun starts no session and adds no commit, record, cost, or event, and the result bytes are identical;
+    - a crash while saving the record is finished by the rerun with one commit;
+    - a missing tag and a misnamed test (`ac_003_`) are reported; a file under `src/` is reported and not committed; a failed session commits nothing;
+    - `escalated` and `done` stories are skipped;
+    - a drifted SMOKE-4 (BR-09) still needs `@AC-004`;
+    - slice tags: `@AC-017:unit_io` does not satisfy `@AC-017:unit`, and `ac_017__api_` does not satisfy `ac_017__api__`;
+    - the pack must hold exactly one test plan;
+    - the stage graph runs import, then the writer, to `close`.
+  - Mutation checks: 14 of 14 caught, each file restored byte for byte. The mutants:
+    - the saved result is not reused
+    - the saved session is not reused
+    - a failed session is committed
+    - non-test files are committed
+    - the slice tag has no end check
+    - the name filter is not checked
+    - outside paths are not reported
+    - the record has no commit
+    - an unknown BR is kept
+    - slices are not required
+    - two test plans are accepted
+    - an escalated story is written
+    - the start event counts as progress
+    - no check-failed event
+  - `uv run --env-file .env pytest` → `1521 passed, 9 skipped, 1 warning in 239.53s`. That is up 18 from 1503. The skips are the builder-image tests; the warning is the SDK's pydantic notice.
+  - `uv run mypy src/` → no issues in 67 files. `mypy --strict tests/unit/test_write_tests_node.py` passes. `ruff check` and `ruff format --check` pass on src, tests, and hooks (152 files).
+  - Real-pack `factory check` → `READY`. Smoke-pack `factory check` → `READY`.
+  - No committed file contains a CR.
+- Issues found:
+  - The stage-3 plan commit is the story branch's first commit, because worktrees start from `main` after import.
+  - This repo's pytest collects any function named `test*` in a test module, so test helpers must not start with `test`.
+- Open questions:
+  - New: the real pack's test plan puts unit tests in `src/*.rs` (Rust `#[cfg(test)]`). The test writer may write only under the test paths (§7.6, §7.7), so those tests would have to be integration tests under `tests/` against the crate's public API. Should in-source unit test modules be allowed for the test writer (a guard and lock change), or is `tests/` only correct? This needs answering before the real pack's stage 4.
+  - Carried over: E2-S3-T1's two, and all of E2-S2-T3's and E2-S2-T1's.
+- Notes for the next task (E3-S2-T2):
+  - The writer is `write_story_tests(spec, ..., attempt=n, findings=[{"cites", "text"}])`. Round n+1 reads the earlier rounds' files from the worktree, and its bundle gets `revision.findings`. `read_story_tests(config, run, story, attempt)` gives a round's `StoryTests` (`status`, `files`, `commit`, `problems`).
+  - A code-check failure (`status: failed`) should count as a rejection, like the reviewer's, for the "max 1 rewrite round, then escalate" rule.
+  - The reviewer is read-only. Give it the committed test files, the same story spec, and the writer's record (story-level `get_records(story_id, None, ...)`).
+  - Wire stage 4 (writer, reviewer, and E3-S3's lock) into `SmokeFactory.tests` once it is complete. That changes the smoke and fault tests' session, cost, and record counts, and SMOKE-3's bundles then carry the story-level records. Not done here, so the counts change once.
 
 ---
 
