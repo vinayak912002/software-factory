@@ -34,6 +34,8 @@ This file is loaded automatically at the start of every session. Follow the inst
 
 _(Filled in as E0 builds them)_
 
+- Who decides (decision 0056): Claude settles small design gaps (internal APIs, file layouts, event names, test seams, internal JSON) and marks each "flag if wrong" in the task's decision file. Ask the owner before building anything big or sensitive: security/secrets/permissions, cost/budgets/model calls, destructive or irreversible changes, outward effects (GitHub/Slack/Jira/production), how a person must act (answer formats, approval/release gates), changes to the pack, the brief, or an owner decision, and new dependencies. When unsure, it is the owner's.
+
 ## Repository layout
 
 - `src/factory/` — the package; subpackages follow brief §5 (`graph`, `agents`, `jira`, `rpi`, `spec`, `checks`, `escalation`, `records`, `db`, `observability`, `release`)
