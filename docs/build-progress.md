@@ -4,12 +4,57 @@
 |---|---|---|
 | E0 | Done | 13 of 13 |
 | E1 | Done | 16 of 16 |
-| E2 | In progress | 7 of 13 |
+| E2 | In progress | 8 of 13 |
 | E3 | Not started | 0 of 14 |
 | E4 | Not started | 0 of 10 |
 | E5 | Not started | 0 of 5 |
 
-Next task: E2-S4-T2
+Next task: E2-S4-T4
+
+---
+
+## 2026-11-16 · E2-S4-T2 · Live GitHub issue creation and notification · Done
+
+- Commit: eec7364 ("E2-S4-T2: live GitHub issues with labels, and webhook notifications")
+- Files changed:
+  - New: src/factory/escalation/notify.py, tests/unit/test_github_live.py, tests/unit/fake_github.py, docs/decisions/0053-github-issue-labels.md.
+  - Changed: src/factory/escalation/github_issues.py, CLAUDE.md (layout), docs/build-plan.md (subtasks ticked; Files names the decision and both test files).
+  - Outside the list: tests/unit/test_github_dry_run.py (its "live mode raises `NotImplementedError`" test now checks that the template's placeholder `app_repo` is refused), and .env.example (comments on the token's permissions and the webhook payload).
+- PyGithub 2.10.0 facts (decision 0053, read in the installed source):
+  - `Github(lazy=True).get_repo(...)` makes no request.
+  - By default PyGithub pauses 0.25 s between requests and 1 s between writes, and `GithubRetry` retries POST.
+  - An `Issue` from a list is not completed. Reading `issue.pull_request` on a plain issue fetches that issue again, so the factory tells a pull request by `/pull/` in its `html_url`.
+- Design (decision 0053):
+  - Issues go to `app_repo` (`owner/repo` or a github.com URL). A local path or another host raises `GithubUnavailableError`.
+  - Idempotency, in order: if the local file exists, return it without a call. Else, if an open issue with the label and exact title exists, record it. Else, create the label if it is missing, then the issue.
+  - Live mode writes the same local file, plus `github: {repo, number, url}`. The return value, and so `issue_ref`, is the file path in both modes.
+  - `github_retry()`: 3 tries, GETs only, so a retry never opens a second issue.
+  - Failures raise `GithubUnavailableError`, which `from_error` turns into `STUCK-PERMISSION`. The message never holds the token, and nothing is written.
+  - `send_notification(webhook_url, message)` posts `{"text": message}` using only the standard library. Timeout 10 s, no retry. A `NotificationError` never names the URL.
+  - `notify_owner(config, message)` returns `False` when `NOTIFY_WEBHOOK_URL` is unset. `issue_message(path)` builds the text from the issue file.
+  - The `create_*` functions do not notify. E2-S4-T4 sends the notification after `issue_ref` (decision 0051).
+- Checks:
+  - Done-when: `uv run pytest tests/unit/test_github_live.py` → `42 passed in 6.31s`. The real PyGithub client runs over HTTP against a local fake GitHub issue and label API, plus a fake webhook. Covered:
+    - Issues: label `factory-escalation`, assignee `owner-gh`, `token` auth, the exact request order (search, labels, label create, issue create; the repo itself is never fetched), and the file's `github` key. Plan approval and release issues get their own labels and assignees.
+    - Labels: a missing label is created once, with its colour and description, before the issue. An existing label is not created again.
+    - Idempotency: a second call makes no request. An open issue with the same title is reused with exactly one GET. A pull request or closed issue with the same title is not reused. Two escalations open two issues. Dry-run mode never calls GitHub.
+    - Failures: 401 → `STUCK-PERMISSION`, no token in the message, nothing written. A 502 on create writes nothing, and the rerun creates the issue. POST is never retried, but GET is retried after a 503. Unreachable GitHub. A blank token. `app_repo` forms accepted and refused.
+    - Notifications: the JSON payload and content type, errors without the URL (4xx and 5xx, unreachable), only http(s), a blank message refused, an unset webhook sends nothing, and an issue created and then the owner notified exactly once with the issue URL. The dry-run message names the file.
+  - Mutation checks: 23 of 23 caught on the first pass, each on test_github_live.py with the original restored. `git status` showed only the intended changes afterwards. They were: label or assignee not sent, no search, title ignored, PR not skipped, search not open-only or not by label, no local short-circuit, dry run calls GitHub, label never ensured or always created, errors not wrapped, POST retried, `github` key missing, blank token allowed, URL form refused, payload key, owner not notified, URL in cause, any scheme, blank message sent, message without URL, unset webhook sends.
+  - `uv run --env-file .env pytest` → `1310 passed, 9 skipped, 1 warning in 150.14s` (skips: builder-image tests; warning: the SDK's pydantic notice, not new).
+  - `uv run mypy src/` → no issues in 60 files. `mypy --strict` on the three test files passes. `ruff check` and `ruff format --check` pass on src, tests, and hooks.
+  - Real-pack `factory check` → `READY`. Smoke-pack `factory check` → `READY`.
+- Decisions: 0053. The choices marked "flag if wrong": issues go on `app_repo`; the local file is the `issue_ref` in live mode too; the `{"text": ...}` (Slack-style) payload; the label colours.
+- Issues found: none.
+- Open questions:
+  - New: none beyond the "flag if wrong" items in decision 0053.
+  - Carried over: E2-S3-T1's two (where the diagnosis record goes for the resumed task; budget for a task-budget stop's diagnosis), and all of E2-S2-T3's and E2-S2-T1's.
+- Notes for the next task (E2-S4-T4):
+  - Call order (decision 0051): `create_escalation_issue(spec, config)` → `Path`; store `str(path)` in `escalations.issue_ref`; then `notify_owner(config, issue_message(path))`. This works in both modes.
+  - Wrap the notification, because it raises `NotificationError`. To send only once, record that it was sent, for example as an event or a key in the issue file. `create_*` never sends.
+  - `create_escalation_issue` may raise `GithubUnavailableError` (`STUCK-PERMISSION`) in live mode. Dry-run never calls GitHub.
+  - Tests that need live mode: `open_repo(config, base_url=fake.base_url, retry=0, throttle=False)` with `tests/unit/fake_github.py` (`fake_github()`, `fake_webhook()`, `REPO`, `TOKEN`).
+  - Your local `factory.yaml` still has placeholder `owner`, `release_approver`, and `app_repo` values. Live mode refuses the placeholder `app_repo`.
 
 ---
 
