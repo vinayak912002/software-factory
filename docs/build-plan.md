@@ -730,11 +730,11 @@ This plan covers all six epics for building the software factory. Each task is s
 - **Depends on:** E0-S7-T2, E1-S1-T1, E0-S3-T2
 - **Brief sections:** 3, 7.4, 7.14
 - **Subtasks:**
-  - [ ] Implement `import_plan(recording_dir, index, config) -> RunPlan`: load (E0-S7-T1), check (E0-S7-T2), map Jira Epic/Story/Sub-task to the factory's epic/story/task levels by `hierarchyLevel` (§7.4)
-  - [ ] Persist stories and tasks with Jira keys, risk, dependencies, and subtasks
-  - [ ] Route drift findings to the escalation node; keep unaffected tasks ready
-  - [ ] Repeat-safe: if `plan.json` exists for this run with the same Jira file hash, skip
-  - [ ] Unit tests: plan written, rows created, drift escalations scoped, repeat-safe, changed Jira file hash detected
+  - [x] Implement `import_plan(recording_dir, index, config) -> RunPlan`: load (E0-S7-T1), check (E0-S7-T2), map Jira Epic/Story/Sub-task to the factory's epic/story/task levels by `hierarchyLevel` (§7.4)
+  - [x] Persist stories and tasks with Jira keys, risk, dependencies, and subtasks
+  - [x] Route drift findings to the escalation node; keep unaffected tasks ready
+  - [x] Repeat-safe: if `plan.json` exists for this run with the same Jira file hash, skip
+  - [x] Unit tests: plan written, rows created, drift escalations scoped, repeat-safe, changed Jira file hash detected
 
 ---
 

@@ -1,25 +1,47 @@
 """Graph nodes for the eleven stages of one cycle (brief §3).
 
-Every node here is a stub: it logs its entry and records the stage it entered, and
-changes nothing else. Later tasks replace each stub with the real stage. Each node must
-stay safe to repeat, because LangGraph reruns an interrupted node from its start
-(brief §7.1); recording the stage is idempotent.
+Most nodes here are stubs: they log their entry and record the stage they entered, and
+change nothing else. Later tasks replace each stub with the real stage; the real stage-3
+node is :func:`make_import_plan_node` (E3-S1-T1). Each node must stay safe to repeat,
+because LangGraph reruns an interrupted node from its start (brief §7.1).
 """
 
 from __future__ import annotations
 
 import logging
-from typing import Protocol, TypedDict
+import uuid
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any, NotRequired, Protocol, TypedDict
 
-from factory.graph.state import STAGES, RunState, Stage
+from factory.graph.state import (
+    STAGES,
+    EscalationRef,
+    RunState,
+    RunStatusValue,
+    Stage,
+    StoryState,
+    TaskState,
+)
+
+if TYPE_CHECKING:
+    from sqlalchemy.orm import Session, sessionmaker
+
+    from factory.config import FactoryConfig
+    from factory.escalation.stop_codes import EscalationRequest
+    from factory.observability.events import EventSink
+    from factory.spec import SpecIndex
 
 logger = logging.getLogger(__name__)
 
 
 class StageUpdate(TypedDict):
-    """What a stub node returns: only the stage it entered."""
+    """What a node returns: the stage it entered, plus any state it changed."""
 
     stage: Stage
+    status: NotRequired[RunStatusValue]
+    stories: NotRequired[dict[str, StoryState]]
+    tasks: NotRequired[dict[str, TaskState]]
+    escalations: NotRequired[dict[str, EscalationRef]]
 
 
 class Node(Protocol):
@@ -43,3 +65,167 @@ def _stub(stage: Stage) -> Node:
 
 NODES: dict[Stage, Node] = {stage: _stub(stage) for stage in STAGES}
 """One node per stage, in stage order. Node names equal stage names."""
+
+
+# --- stage 3: Jira import (E3-S1-T1) ------------------------------------------------------
+
+#: Event kinds the import writes.
+PLAN_IMPORTED_EVENT = "jira_plan_imported"
+PLAN_IMPORT_FAILED_EVENT = "jira_plan_import_failed"
+DRIFT_ESCALATED_EVENT = "drift_escalated"
+
+
+def _no_event(kind: str, message: str, data: dict[str, Any]) -> None:
+    return None
+
+
+def make_import_plan_node(
+    config: FactoryConfig,
+    session_factory: sessionmaker[Session],
+    *,
+    index: SpecIndex | Callable[[], SpecIndex] | None = None,
+    on_escalation: Callable[[EscalationRequest], None] | None = None,
+    on_event: EventSink | None = None,
+    track_jira: bool = True,
+) -> Node:
+    """The stage-3 node: import the Jira plan into the run (decision 0060).
+
+    It loads and checks the recording in ``config.jira.recording_dir`` (or reuses the
+    run's ``plan.json`` when the recording hash is unchanged), writes ``plan.json``,
+    commits ``plan/plan.md`` in the app clone, creates the story and task rows, and opens
+    one ``STUCK-MISSING-INFO`` escalation per drift subject. The run's ``stories``,
+    ``tasks``, and ``escalations`` state come from the rows, so a rerun reports what the
+    database holds. A plan that fails to load or fails a check ends the run ``failed``;
+    a recording changed since the run imported it raises
+    :class:`~factory.jira.importer.JiraPlanChangedError`, so the run stays resumable.
+
+    ``index`` is the pack's spec index, or a callable giving it (default: built from
+    ``config.pack_path``). ``on_escalation`` gets each drift request after its row is
+    committed, on every run of the node, so it must be repeat-safe (the escalation
+    flow is). ``track_jira`` writes To Do for every story and task (brief §7.14).
+    """
+    from factory.db.models import Escalation, Run
+    from factory.jira.importer import (
+        JiraPlanChangedError,
+        PlanImportError,
+        commit_plan_to_app,
+        drift_escalations,
+        import_plan,
+        persist_plan,
+        read_run_plan,
+        record_drift_escalations,
+        recording_hash,
+        write_run_plan,
+    )
+    from factory.jira.tracker import JiraProgress
+    from factory.spec import build_spec_index
+
+    emit = on_event or _no_event
+    cached: list[SpecIndex] = []
+
+    def spec_index() -> SpecIndex:
+        if not cached:
+            if index is None:
+                cached.append(build_spec_index(config.pack_path))
+            elif callable(index):
+                cached.append(index())
+            else:
+                cached.append(index)
+        return cached[0]
+
+    def node(state: RunState) -> StageUpdate:
+        run_id = state["run_id"]
+        logger.info("run %s: entering stage jira_import", run_id)
+        try:
+            current = recording_hash(config.jira.recording_dir)
+            run_plan = read_run_plan(config, run_id)
+            if run_plan is not None and run_plan.jira_file_hash != current:
+                raise JiraPlanChangedError(run_id, run_plan.jira_file_hash, current)
+            if run_plan is None:
+                run_plan = import_plan(config.jira.recording_dir, spec_index(), config)
+                write_run_plan(run_plan, config, run_id)
+        except PlanImportError as error:
+            emit(
+                PLAN_IMPORT_FAILED_EVENT,
+                f"the Jira plan cannot be imported: {len(error.problems)} problem(s)",
+                {"problems": error.problems},
+            )
+            return {"stage": "jira_import", "status": "failed"}
+
+        commit = commit_plan_to_app(run_plan, config, run_id)
+        requests = drift_escalations(run_plan, run_id, spec_index())
+        stories: dict[str, StoryState] = {}
+        tasks: dict[str, TaskState] = {}
+        escalations: dict[str, EscalationRef] = {}
+        with session_factory() as session, session.begin():
+            run = session.get(Run, uuid.UUID(run_id))
+            if run is None:
+                raise RuntimeError(f"run {run_id} has no runs row; stage 0 makes it")
+            rows = persist_plan(run_plan, run, session)
+            written = record_drift_escalations(requests, run, rows.tasks, session)
+            for story in run_plan.plan.stories:
+                stories[story.key] = {
+                    "jira_key": story.key,
+                    "status": rows.stories[story.key].status.value,
+                    "task_keys": [t.key for t in run_plan.plan.tasks_of(story.key)],
+                }
+            for task in run_plan.plan.tasks:
+                row = rows.tasks[task.key]
+                tasks[task.key] = {
+                    "jira_key": task.key,
+                    "story_key": task.story_key,
+                    "status": row.status.value,
+                    "risk": row.risk.value,
+                    "depends_on": list(task.depends_on),
+                    "attempts": 0,
+                }
+            for request, _ids in requests:
+                found = session.get(Escalation, uuid.UUID(request.escalation_id))
+                assert found is not None  # just written or found
+                ref: EscalationRef = {
+                    "id": request.escalation_id,
+                    "kind": "escalation",
+                    "status": found.status.value,
+                    "stop_code": request.code.value,
+                }
+                if request.task_key:
+                    ref["task_key"] = request.task_key
+                escalations[request.escalation_id] = ref
+
+        for request, _ids in requests:
+            if request.escalation_id in written:
+                emit(
+                    DRIFT_ESCALATED_EVENT,
+                    f"{request.task_key or 'run'}: {request.reason}",
+                    {
+                        "escalation_id": request.escalation_id,
+                        "stop_code": request.code.value,
+                        "subjects": list(request.details["subjects"]),
+                    },
+                )
+            if on_escalation is not None:
+                on_escalation(request)
+        if track_jira:
+            JiraProgress.for_run(config, run_id).imported(run_plan.plan)
+        emit(
+            PLAN_IMPORTED_EVENT,
+            f"imported {len(stories)} stories and {len(tasks)} tasks from Jira project "
+            f"{run_plan.project_key}",
+            {
+                "jira_file_hash": run_plan.jira_file_hash,
+                "stories": len(stories),
+                "tasks": len(tasks),
+                "drift_escalations": len(requests),
+                "app_commit": commit,
+            },
+        )
+        return {
+            "stage": "jira_import",
+            "stories": stories,
+            "tasks": tasks,
+            "escalations": escalations,
+        }
+
+    node.__name__ = "jira_import"
+    node.__qualname__ = "jira_import"
+    return node

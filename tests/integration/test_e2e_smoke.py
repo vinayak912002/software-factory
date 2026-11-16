@@ -60,7 +60,7 @@ from factory.db.models import SessionRecord as SessionRecordRow
 from factory.db.models import Story as StoryRow
 from factory.db.models import Task as TaskRow
 from factory.graph.builder import build_graph, compile_rpi_graph
-from factory.graph.nodes import NODES, Node
+from factory.graph.nodes import NODES, Node, make_import_plan_node
 from factory.graph.state import (
     STAGES,
     RunState,
@@ -337,52 +337,12 @@ class SmokeFactory:
         assert self.index.all_ids()
         return {}
 
-    # stage 3
+    # stage 3: the factory's own import node (E3-S1-T1)
     def jira_import(self, state: RunState) -> dict[str, Any]:
-        plan = load_plan_from_recording(self.config.jira)
-        stories: dict[str, StoryState] = {}
-        tasks: dict[str, TaskState] = {}
-        with self.session_factory() as session, session.begin():
-            run = self.run_row(session, state)
-            for story in plan.stories:
-                story_row = session.scalar(
-                    select(StoryRow).where(
-                        StoryRow.run_id == run.id, StoryRow.jira_key == story.key
-                    )
-                )
-                if story_row is None:
-                    story_row = StoryRow(
-                        run=run,
-                        jira_key=story.key,
-                        epic_jira_key=story.epic_key,
-                        title=story.summary,
-                    )
-                    session.add(story_row)
-                own = [t for t in plan.tasks if t.story_key == story.key]
-                stories[story.key] = {
-                    "jira_key": story.key,
-                    "status": "ready",
-                    "task_keys": [t.key for t in own],
-                }
-                for task in own:
-                    found = session.scalar(
-                        select(TaskRow).where(
-                            TaskRow.story_id == story_row.id, TaskRow.jira_key == task.key
-                        )
-                    )
-                    if found is None:
-                        session.add(_task_row(story_row, task))
-                    tasks[task.key] = {
-                        "jira_key": task.key,
-                        "story_key": story.key,
-                        "status": "pending",
-                        "risk": cast(Any, task.risk),
-                        "depends_on": list(task.depends_on),
-                        "attempts": 0,
-                    }
-        if self.track_jira:
-            JiraProgress.for_run(self.config, state["run_id"]).imported(plan)
-        return {"stories": stories, "tasks": tasks}
+        node = make_import_plan_node(
+            self.config, self.session_factory, index=self.index, track_jira=self.track_jira
+        )
+        return dict(node(state))
 
     # stage 4: the test writer and reviewer are E3-S2; nothing to do yet.
     def tests(self, state: RunState) -> dict[str, Any]:
@@ -523,22 +483,6 @@ def _stage_node(stage: Stage, body: Callable[[RunState], dict[str, Any]]) -> Any
     node.__name__ = stage
     node.__qualname__ = stage
     return node
-
-
-def _task_row(story: StoryRow, task: Task) -> TaskRow:
-    assert task.risk is not None  # the plan checks refuse a task without one
-    return TaskRow(
-        story=story,
-        jira_key=task.key,
-        title=task.summary,
-        risk=Risk(task.risk),
-        layer=task.layer,
-        files=list(task.files),
-        test_ids=[str(t) for t in task.test_ids],
-        linked_ids=[*task.ac_ids, *task.br_ids],
-        depends_on=list(task.depends_on),
-        subtasks=[c.text for c in task.checklist],
-    )
 
 
 def _plan_stories(config: FactoryConfig) -> tuple[Any, ...]:
