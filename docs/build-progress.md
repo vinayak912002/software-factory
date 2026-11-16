@@ -4,12 +4,74 @@
 |---|---|---|
 | E0 | Done | 13 of 13 |
 | E1 | Done | 16 of 16 |
-| E2 | In progress | 9 of 13 |
+| E2 | In progress | 10 of 13 |
 | E3 | Not started | 0 of 14 |
 | E4 | Not started | 0 of 10 |
 | E5 | Not started | 0 of 5 |
 
-Next task: E2-S4-T3
+Next task: E2-S5-T1
+
+---
+
+## 2026-11-16 · E2-S4-T3 · Answer polling · Done
+
+- Commit: 5006e3d ("E2-S4-T3: answer polling, reminders, and the plan-approval gate")
+- Files changed:
+  - New: src/factory/escalation/poll.py, tests/unit/test_answer_polling.py, docs/decisions/0055-answer-polling.md.
+  - Changed:
+    - src/factory/rpi/nodes.py: `PlanApprovalRequest` and `RpiContext.request_plan_approval`; `await_plan_approval` opens the issue, then asks for the answer.
+    - src/factory/rpi/reviews.py: `record_verdict(..., reviewer=)`, default `critic`.
+    - src/factory/escalation/github_issues.py: the plan-approval and release bodies now say "then close this issue".
+    - tests/unit/fake_github.py: single issue, list and post comments, `add_comment`, `close`, `clock`.
+    - tests/unit/test_github_dry_run.py: one body assertion.
+    - docs/build-plan.md (subtasks ticked; Files names the decision), CLAUDE.md (layout).
+- Design (decision 0055):
+  - The issue is read through its local file.
+    - A file with a `github` key is a live issue, read through PyGithub (`get_issue`, `get_comments`, `create_comment`; confirmed in pygithub 2.10.0).
+    - Any other file is a dry-run issue: its `comments`, then `answer: {author, body}`, plus `state`.
+  - One rule for all kinds: the comment is from the answerer (owner, or release approver for releases; logins compared ignoring case), it is in the kind's exact form, and the issue is closed after it. The latest valid comment wins.
+  - Other comments give one `answer_ignored` event each per poller. A valid answer on an open issue is `pending`.
+  - Reminders go on escalations and plan approvals only.
+    - Each is due `reminder_hours` after `created_at` or the last reminder: a GitHub comment, or a dry-run `comments` entry.
+    - Each starts with `<!-- factory-reminder -->` and is never an answer.
+    - The schedule is read from the issue itself.
+  - `check_issue` looks once. `poll_for_answer` loops every `poll_seconds` and returns an `Answer`.
+  - A GitHub failure raises `GithubUnavailableError` (`STUCK-PERMISSION`), with no token in the message.
+  - `PlanApprovalGate` = `RpiContext(request_plan_approval=gate.request, plan_approval=gate)`.
+    - It opens the round's issue and notifies the owner once (marker `notifications/<task>.plan-<round>.json`).
+    - It returns `OwnerApproval`, and writes one `plan_reviews` row with reviewer `owner`: revise as an `owner` finding, block with its reason.
+- Checks:
+  - Done-when: `uv run pytest tests/unit/test_answer_polling.py` → `62 passed in 7.78s`. Covered:
+    - answer forms (23 cases);
+    - a non-owner is ignored and logged; a comment without `Answer:` is ignored; a valid answer returns its text;
+    - an open issue waits for the close; a closed issue with no answer is not answered; the latest valid comment wins; a malformed dry-run answer is ignored;
+    - the dry-run file is at `runs/<run>/github/issues/<id>.json`;
+    - reminders at 30, 60, and 90 minutes for `reminder_hours: 0.5`, none at 29, 31, 59, 75, or 89, none after the answer; the poll loop posts them as they fall due; none on releases;
+    - live: answer then close; an answer after the close is ignored; a reminder comment sets the next due time; a reminder posted as the owner is not an answer; 502 and 403 → `GithubUnavailableError`;
+    - gate: the issue is opened and notified once; a failed notification is retried; pass, revise, and block are routed and written once; non-owner and wrong form ignored; rounds are separate issues; live gate;
+    - the real chain: a high-risk task opens the issue and ends `awaiting_approval`; after the owner's `pass` and close, the node goes to `implement` and writes the owner row.
+  - Mutation checks: 20 of 20 caught, each on test_answer_polling.py with the original restored; `git status` showed only this task's files afterwards. The mutants:
+    - owner check off; login compared case-sensitively; close not required; prefix not required; blank text allowed; release approver ignored;
+    - reminders read as answers; a late answer allowed; the first answer wins instead of the latest; the reminder interval counted from creation only; reminders on releases; a reminder after the answer;
+    - ignored comments logged every time; no sleep;
+    - no `plan_reviews` row; `critic` reviewer; notify every time; revise feedback dropped; the dry-run `answer` field ignored;
+    - the node never opens the issue.
+  - `uv run --env-file .env pytest` → `1392 passed, 9 skipped, 1 warning in 164.87s` (skips: builder-image tests; warning: the SDK's pydantic notice, not new).
+  - `uv run mypy src/` → no issues in 62 files. `mypy --strict` on test_answer_polling.py and fake_github.py passes. `ruff check` and `ruff format --check` pass on src, tests, and hooks.
+  - Real-pack `factory check` → `READY`. Smoke-pack `factory check` → `READY`.
+- Decisions: 0055. Marked "flag if wrong":
+  - the dry-run answer shape `{author, body}` plus `state: "closed"`;
+  - closing is also required for plan approvals and releases ("works the same way");
+  - plan-approval issues notify the owner once, like escalations.
+- Issues found: the plan-approval and release issue bodies did not tell the answerer to close the issue. Fixed for new issues; files written earlier keep their old text.
+- Open questions:
+  - New: none beyond the "flag if wrong" items in decision 0055.
+  - Carried over: E2-S3-T1's two, and all of E2-S2-T3's and E2-S2-T1's.
+- Notes for the next task (E2-S5-T1):
+  - `poll_for_answer(Path(escalation.issue_ref), config)` returns `Answer(text=...)`. `text` is the owner's answer without `Answer:`. `comment_id` and `author` say where it came from.
+  - Polling does not write `escalations.answer`, `status`, or `resolved_at`, or any `decisions` row. That is E2-S5-T1.
+  - Nothing reruns an `awaiting_approval` task yet. Its chain must be invoked again (scheduler, E3); the gate then returns the owner's answer.
+  - Your local `factory.yaml` still has placeholder `owner`, `release_approver`, and `app_repo` values.
 
 ---
 
