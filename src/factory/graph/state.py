@@ -72,6 +72,10 @@ class StoryState(TypedDict):
     """Jira keys of the story's tasks, in plan order."""
     branch: NotRequired[str]
     pr_url: NotRequired[str]
+    test_files: NotRequired[list[str]]
+    """The story's test files from its latest test-writer round, app-relative (stage 4)."""
+    tests_result: NotRequired[str]
+    """That round's result file, relative to ``workspace_root`` (decision 0061)."""
 
 
 class TaskState(TypedDict):

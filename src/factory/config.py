@@ -371,6 +371,10 @@ class FactoryConfig(_Section):
     def rpi_dir(self, run_id: str, story_id: str, task_id: str) -> Path:
         return self.runs_dir(run_id) / "rpi" / _segment(story_id) / _segment(task_id)
 
+    def story_tests_dir(self, run_id: str, story_id: str) -> Path:
+        """A story's stage-4 files: test-writer sessions and results (decision 0061)."""
+        return self.runs_dir(run_id) / "tests" / _segment(story_id)
+
     def jira_dir(self, run_id: str) -> Path:
         return self.runs_dir(run_id) / "jira"
 

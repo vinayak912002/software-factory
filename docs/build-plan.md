@@ -747,11 +747,11 @@ This plan covers all six epics for building the software factory. Each task is s
 - **Depends on:** E3-S1-T1, E1-S2-T1, E1-S7-T3
 - **Brief sections:** 3, 7.4, 7.6, 7.16, 12-test-plan
 - **Subtasks:**
-  - [ ] Write `test_writer.md` prompt: write the story's tests as `12-test-plan.md` describes, before any RPI run; cite AC and BR IDs, tag each test `@AC-xxx`, and for each slice tag in the story's tasks (`@AC-xxx:<slice>`, decision 0011) write at least one test whose name carries that full tag; use pack's test framework; runs on the moderate tier
-  - [ ] Implement `write_tests_node`: run session, collect file paths, record in story state
-  - [ ] Repeat-safe: if test files for this story already exist, skip
-  - [ ] Save the session's handoff record (§7.8) through `database_record_sink` (E1-S7-T3, decision 0037), with its commit in `verified.commit` when the session commits
-  - [ ] Unit tests: files written, tagged correctly, repeat-safe
+  - [x] Write `test_writer.md` prompt: write the story's tests as `12-test-plan.md` describes, before any RPI run; cite AC and BR IDs, tag each test `@AC-xxx`, and for each slice tag in the story's tasks (`@AC-xxx:<slice>`, decision 0011) write at least one test whose name carries that full tag; use pack's test framework; runs on the moderate tier
+  - [x] Implement `write_tests_node`: run session, collect file paths, record in story state
+  - [x] Repeat-safe: if test files for this story already exist, skip
+  - [x] Save the session's handoff record (§7.8) through `database_record_sink` (E1-S7-T3, decision 0037), with its commit in `verified.commit` when the session commits
+  - [x] Unit tests: files written, tagged correctly, repeat-safe
 
 #### E3-S2-T2. Test reviewer session
 - **Goal:** A fresh test-reviewer session (read-only) approves or rejects the test suite.

@@ -85,9 +85,11 @@ STALL_LIMIT_EVENT: Final = "stall_limit"
 WATCHDOG_EVENTS: Final = frozenset({STALL_RESTART_EVENT, STALL_LIMIT_EVENT})
 #: Written by the RPI chain when a session begins (``factory.rpi.nodes``).
 SESSION_STARTED_EVENT: Final = "rpi_session_started"
+#: Written by the test writer when its session begins (``factory.agents.test_writer``).
+TEST_WRITER_STARTED_EVENT: Final = "test_writer_session_started"
 #: Events that are activity but not progress: a resumed step starts its session again
 #: at once, which must not give back the restart (decision 0047).
-NOT_PROGRESS_EVENTS: Final = WATCHDOG_EVENTS | {SESSION_STARTED_EVENT}
+NOT_PROGRESS_EVENTS: Final = WATCHDOG_EVENTS | {SESSION_STARTED_EVENT, TEST_WRITER_STARTED_EVENT}
 #: The ``limit`` detail on the watchdog's :class:`StopSignal`.
 LIMIT_NAME: Final = "stall_minutes"
 

@@ -18,7 +18,7 @@ import re
 import shutil
 import stat
 import subprocess
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from factory.config import FactoryConfig
@@ -272,3 +272,27 @@ def commit_file(worktree: Path, rel_path: str, message: str) -> str | None:
         return None
     _git("commit", "--quiet", "-m", message, "--", rel_path, cwd=worktree)
     return _git("rev-parse", "HEAD", cwd=worktree).stdout.strip()
+
+
+def commit_paths(worktree: Path, rel_paths: Sequence[str], message: str) -> str | None:
+    """Commit only ``rel_paths`` (added, changed, or removed), as the orchestrator.
+
+    Like :func:`commit_file` for several paths: returns the new commit's SHA, or ``None``
+    when they are already committed as they are. Other changes are left as they were.
+    """
+    if not rel_paths:
+        return None
+    _git("add", "--all", "--", *rel_paths, cwd=worktree)
+    staged = _git("diff", "--cached", "--quiet", "--", *rel_paths, cwd=worktree, check=False)
+    if staged.returncode == 0:
+        return None
+    _git("commit", "--quiet", "-m", message, "--", *rel_paths, cwd=worktree)
+    return _git("rev-parse", "HEAD", cwd=worktree).stdout.strip()
+
+
+def last_commit_of(worktree: Path, rel_paths: Sequence[str]) -> str | None:
+    """The newest commit on ``HEAD`` that touched one of ``rel_paths``, or ``None``."""
+    if not rel_paths:
+        return None
+    out = _git("log", "-1", "--format=%H", "--", *rel_paths, cwd=worktree).stdout.strip()
+    return out or None

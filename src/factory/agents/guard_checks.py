@@ -422,6 +422,11 @@ def workspace_relative(policy: GuardPolicy, path: Path) -> str | None:
     return None
 
 
+def matches_entries(rel: str, entries: Iterable[str]) -> bool:
+    """Whether the app path ``rel`` is one of ``entries``: a file, a ``dir/``, or a glob."""
+    return _matches(rel, entries)
+
+
 def _matches(rel: str, entries: Iterable[str]) -> bool:
     for entry in entries:
         if entry.endswith("/"):
@@ -965,6 +970,7 @@ __all__ = [
     "check_package",
     "check_secrets",
     "check_tests_run",
+    "matches_entries",
     "patch_paths",
     "resolve_path",
     "secret_path_rule",

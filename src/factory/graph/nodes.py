@@ -24,11 +24,17 @@ from factory.graph.state import (
 )
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from sqlalchemy.orm import Session, sessionmaker
 
+    from factory.agents.runner import AgentRunner
+    from factory.checks.limits import CostSink
     from factory.config import FactoryConfig
     from factory.escalation.stop_codes import EscalationRequest
     from factory.observability.events import EventSink
+    from factory.observability.tracing import Tracing
+    from factory.records.sink import RecordSink
     from factory.spec import SpecIndex
 
 logger = logging.getLogger(__name__)
@@ -228,4 +234,112 @@ def make_import_plan_node(
 
     node.__name__ = "jira_import"
     node.__qualname__ = "jira_import"
+    return node
+
+
+# --- stage 4: tests (E3-S2-T1: the test writer) -------------------------------------------
+
+#: Story statuses whose tests stage 4 does not write.
+_NO_TESTS: frozenset[str] = frozenset({"escalated", "done"})
+
+
+def make_write_tests_node(
+    config: FactoryConfig,
+    session_factory: sessionmaker[Session],
+    runner_for: Callable[[str, Path], AgentRunner],
+    *,
+    index: SpecIndex | Callable[[], SpecIndex] | None = None,
+    on_record: RecordSink | None = None,
+    on_cost: CostSink | None = None,
+    on_event: Callable[[str], EventSink] | None = None,
+    tracing: Tracing | None = None,
+) -> Node:
+    """The stage-4 node's test writer: one session per story writes its tests (decision 0061).
+
+    The stories come from the run plan stage 3 saved (``read_run_plan``), in plan order;
+    a story whose state is ``escalated`` or ``done`` is skipped. For each other story the
+    node makes the story worktree (``create_worktree``, repeat-safe) and runs
+    :func:`~factory.agents.test_writer.write_story_tests` round 1 with
+    ``runner_for(story_key, worktree)``. Each story's state gets ``test_files`` (the paths
+    written) and ``tests_result`` (the result file). A rerun reuses the saved results.
+
+    ``on_record`` defaults to ``database_record_sink(session_factory)`` (§7.8);
+    ``on_event(story_key)`` gives the story's event sink (default: ``events`` rows for
+    the story through ``database_event_sink``).
+    """
+    from sqlalchemy import select
+
+    from factory.agents.test_writer import StoryTestSpec, result_path, write_story_tests
+    from factory.db.models import Story as StoryRow
+    from factory.graph.worktree import create_worktree, ensure_app_clone
+    from factory.jira.importer import read_run_plan
+    from factory.observability.events import EventContext, database_event_sink
+    from factory.records.sink import database_record_sink
+    from factory.spec import build_spec_index
+
+    record_sink = on_record if on_record is not None else database_record_sink(session_factory)
+    cached: list[SpecIndex] = []
+
+    def spec_index() -> SpecIndex:
+        if not cached:
+            if index is None:
+                cached.append(build_spec_index(config.pack_path))
+            elif callable(index):
+                cached.append(index())
+            else:
+                cached.append(index)
+        return cached[0]
+
+    def story_events(run_id: str, story_key: str) -> EventSink:
+        if on_event is not None:
+            return on_event(story_key)
+        run_uuid = uuid.UUID(run_id)
+        with session_factory() as session:
+            story_id = session.scalar(
+                select(StoryRow.id).where(
+                    StoryRow.run_id == run_uuid, StoryRow.jira_key == story_key
+                )
+            )
+        return database_event_sink(session_factory, EventContext(run_uuid, story_id))
+
+    def node(state: RunState) -> StageUpdate:
+        run_id = state["run_id"]
+        logger.info("run %s: entering stage tests", run_id)
+        run_plan = read_run_plan(config, run_id)
+        if run_plan is None:
+            raise RuntimeError(f"run {run_id} has no plan.json; stage 3 writes it")
+        stories: dict[str, StoryState] = {}
+        ensure_app_clone(config)
+        for story in run_plan.plan.stories:
+            current = state["stories"].get(story.key)
+            if current is None or current["status"] in _NO_TESTS:
+                continue
+            spec = StoryTestSpec.from_plan(run_plan.plan, story.key, spec_index())
+            if not spec.required:
+                continue
+            worktree = create_worktree(run_id, story.key, config, summary=story.summary)
+            outcome = write_story_tests(
+                spec,
+                config=config,
+                index=spec_index(),
+                run_id=run_id,
+                worktree=worktree,
+                runner=runner_for(story.key, worktree),
+                on_record=record_sink,
+                on_cost=on_cost,
+                on_event=story_events(run_id, story.key),
+                tracing=tracing,
+            )
+            stories[story.key] = {
+                **current,
+                "test_files": list(outcome.files),
+                "tests_result": result_path(config, run_id, story.key, outcome.attempt)
+                .resolve()
+                .relative_to(config.workspace_root.resolve())
+                .as_posix(),
+            }
+        return {"stage": "tests", "stories": stories}
+
+    node.__name__ = "tests"
+    node.__qualname__ = "tests"
     return node

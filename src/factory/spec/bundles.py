@@ -184,6 +184,11 @@ def _json_copy(value: Any, what: str, problems: list[str]) -> Any:
         return None
 
 
+def quote_entry(entry: ParsedEntry) -> JsonObject:
+    """An ID's exact text as bundles quote it: ``{id, file, heading, text}``."""
+    return _quote(entry)
+
+
 def _quote(entry: ParsedEntry) -> JsonObject:
     return {
         "id": entry.id,
@@ -346,14 +351,31 @@ class BundleBuilder:
             bundle["decisions"] = decisions
         return bundle
 
+    def design_sections(self, files: Sequence[str], linked_ids: Sequence[str]) -> list[JsonObject]:
+        """The design sections naming one of ``files`` or ``linked_ids``, quoted exactly.
+
+        The same selection as a task's base bundle; used for a story's test-writer bundle
+        (decision 0061). Raises :class:`BundleError` when a design document is not indexed.
+        """
+        problems: list[str] = []
+        quoted = self._select_design(files, linked_ids, problems)
+        if problems:
+            raise BundleError(problems)
+        return quoted
+
     def _design_sections(self, spec: BundleSpec, problems: list[str]) -> list[JsonObject]:
+        return self._select_design(spec.files, spec.linked_ids, problems)
+
+    def _select_design(
+        self, files: Sequence[str], linked_ids: Sequence[str], problems: list[str]
+    ) -> list[JsonObject]:
         """Design sections whose own text names a task file or linked ID (decision 0030).
 
         A section is matched on its text before its first subsection, and quoted whole.
         A section inside one already quoted is not quoted again.
         """
-        file_patterns = [re.compile(rf"(?<![\w./-]){re.escape(f)}(?![\w/-])") for f in spec.files]
-        linked = set(spec.linked_ids)
+        file_patterns = [re.compile(rf"(?<![\w./-]){re.escape(f)}(?![\w/-])") for f in files]
+        linked = set(linked_ids)
 
         def mentions(text: str) -> bool:
             if linked.intersection(_ID_MENTION.findall(text)):
