@@ -41,4 +41,4 @@ When unsure which side a choice falls on, Claude treats it as the owner's.
 - Applied to the open "flag if wrong" items of decision 0055 (E2-S4-T3), each tagged with its side:
   - Dry-run answer shape `{author, body}` plus `state: "closed"`: **small**. It is internal to dry-run mode, which is for local testing. It stands.
   - Plan-approval issues also send a Slack notification once: **small**. It follows the existing escalation notification in kind and audience. It stands.
-  - Closing the issue is required for plan approvals and for the release go or no-go: **owner's**. It changes how a person approves a plan and a production release. The owner is asked; until then the code stays as built.
+  - Closing the issue is required for plan approvals and for the release go or no-go: **owner's**. It changes how a person approves a plan and a production release. The owner was asked and answered "do what it says" (2026-11-16): follow brief §7.10's "works the same way", so a comment counts only once the issue is closed after it, for all three kinds. This is what was built; no code changed.

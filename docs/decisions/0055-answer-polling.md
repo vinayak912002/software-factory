@@ -25,7 +25,7 @@
      - Escalation: `Answer: <text>`.
      - Plan approval: `pass`, `revise: <feedback>`, or `block: <reason>`, with no `Answer:` prefix.
      - Release: `go` or `no-go: <reason>`.
-   - **The issue must be closed after the answer (flag if wrong for plan approvals and releases).** In live mode, a comment newer than `closed_at` is ignored. A valid answer on an open issue is returned as `pending`, not as the answer. A closed issue with no valid answer is not answered.
+   - **The issue must be closed after the answer.** For plan approvals and releases, the owner confirmed this on 2026-11-16: "do what it says", meaning brief §7.10's "works the same way" (decision 0056). In live mode, a comment newer than `closed_at` is ignored. A valid answer on an open issue is returned as `pending`, not as the answer. A closed issue with no valid answer is not answered.
    - The latest valid comment wins.
    - The plan-approval and release issue bodies now say "then close this issue. Other comments are ignored." The escalation body already said so.
 4. **Ignored comments are logged.** Each one gets an `answer_ignored` event naming the comment, its author, and the reason. Events are reported once per poller: a `seen` set lives in `poll_for_answer` and in each `PlanApprovalGate`.
