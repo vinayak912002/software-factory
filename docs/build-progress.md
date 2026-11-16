@@ -4,14 +4,67 @@
 |---|---|---|
 | E0 | Done | 13 of 13 |
 | E1 | Done | 16 of 16 |
-| E2 | In progress | 11 of 13 |
+| E2 | In progress | 12 of 13 |
 | E3 | Not started | 0 of 14 |
 | E4 | Not started | 0 of 10 |
 | E5 | Not started | 0 of 5 |
 
-Next task: E2-S6-T1
+Next task: E2-S7-T1
 
 ---
+
+## 2026-11-16 · E2-S6-T1 · Smoke-pack fault tests FT-02, FT-03, FT-08, FT-09 · Done
+
+- Commit: edbec28 ("E2-S6-T1: smoke-pack fault tests FT-02, FT-03, FT-08, FT-09")
+- Files changed:
+  - New: tests/fault_injection/conftest.py, tests/fault_injection/test_ft02.py, test_ft03.py, test_ft08.py, test_ft09.py, docs/decisions/0058-smoke-fault-tests.md.
+  - Changed:
+    - src/factory/checks/limits.py: `usd(value)` for the budget stop reasons (a 0.001 USD limit read `0.00 USD`).
+    - tests/unit/test_limits.py: sub-cent reason test plus 7 `usd` cases.
+    - tests/integration/test_e2e_smoke.py: `smoke_config(tmp_path, pack=, limits=)`; `SmokeFactory.run_task` split into `task_graph(...)` and a `context_extras(task, context, runner)` hook; `task_config(run, task)`. No behaviour change.
+    - docs/build-plan.md (Plan change applied, subtasks ticked), CLAUDE.md (command and layout).
+- Design (decision 0058): the tests follow the pack's FT definitions (owner's choice, Plan change entry below), each on a copy of the smoke pack.
+  - FT-02 / FT-03: the document is deleted.
+    - `check_pack` raises `ReadinessError`, and its first problem is `Missing required document: build-input/<file>`.
+    - `factory check` exits 1, `NOT READY`, with the same first line.
+    - The run stops at `readiness`: no tasks, sessions, test runs, worktree, `github/` folder, escalations, or costs.
+  - FT-08: a `Blocks` link back from SMOKE-4 to SMOKE-3, on both issues.
+    - `factory check` prints exactly `Dependency cycle: SMOKE-3 -> SMOKE-4 -> SMOKE-3`, and nothing is built.
+    - With the link removed, it prints `READY` and a new run finishes both tasks.
+  - FT-09: `task_budget_usd: 0.001` in the config and the policy (`READY`, not FT-06). SMOKE-3's research costs 0.0125 USD.
+    - `STUCK-LIMIT` before `plan`.
+    - One open escalation with a dry-run issue. Raw error: `task SMOKE-3 cost 0.0125 USD reached task_budget_usd (0.001 USD)`. Details hold the spend and the limit, `blocked_work` includes SMOKE-4, and the diagnosis is labelled.
+    - A second pass starts nothing.
+    - An answer on the open issue is only pending. After it is closed and the budget is set back to 2.00 in both places, `resume_task` continues at `plan` (planner, critic, planner, critic, implementer; no research). The next pass builds SMOKE-4.
+    - Afterwards: the escalation is resolved, there is one decision, and SMOKE-4's bundle carries the answer.
+- Checks:
+  - Done-when: `uv run pytest tests/fault_injection/test_ft02.py tests/fault_injection/test_ft03.py tests/fault_injection/test_ft08.py tests/fault_injection/test_ft09.py` → `7 passed in 9.19s`.
+  - Mutation checks: 8 of 8 caught, each restored byte-exact; `git status` showed only this task's files afterwards. The mutants:
+    - missing document not reported (FT-02/03);
+    - cycles ignored (FT-08);
+    - FT-09: 2-decimal reason; task budget check off; resume reruns research; dependent task not held; an answer accepted on an open issue (first missed; I added the open-issue step); no `on_escalation`.
+  - `uv run --env-file .env pytest` → `1450 passed, 9 skipped, 1 warning in 190.20s` (skips: builder-image tests; warning: the SDK's pydantic notice, not new).
+  - `uv run mypy src/` → no issues in 64 files. `mypy --strict tests/fault_injection/` (with `MYPYPATH="tests/integration;tests/fault_injection"`) → no issues in 5 files. `ruff check` and `ruff format --check` pass on src, tests, and hooks.
+  - Real-pack `factory check` → `READY`. Smoke-pack `factory check` → `READY`.
+- Decisions: 0058. Marked "flag if wrong": the harness reuses `SmokeFactory` through `sys.path`; FT-08's "until resolved" is shown with a new run after the fix; FT-09's "other tasks wait" covers only the dependent task; the `usd` formatting.
+- Issues found:
+  - The budget stop reasons rounded a 0.001 USD limit to `0.00 USD` (fixed).
+  - My mutation script's first version wrote CRLF line endings back into restored files. I caught it with `git status`, restored the files from git, and the script now restores bytes exactly.
+- Open questions:
+  - New: none beyond the "flag if wrong" items.
+  - Carried over: E2-S3-T1's two, and all of E2-S2-T3's and E2-S2-T1's.
+- Notes for the next task (E2-S7-T1):
+  - `tests/fault_injection/conftest.py` `FaultFactory` is a ready smoke run with escalations wired. FT-09's flow covers a task going escalated, answered, resumed, and done, which E2-S7's integration test needs to track.
+  - Still not built: nothing writes `tasks`/`stories` status `escalated` in the database (the smoke `build` stage keeps it only in the run state); holding independent tasks during an escalation is the scheduler's (E3).
+
+## 2026-11-16 · Plan change · E2-S6-T1 follows the pack's FT definitions
+
+- What: E2-S6-T1's subtasks described different faults from the pack's `factory-tests/FT-02.md`, `FT-03.md`, `FT-08.md`, and `FT-09.md`. Brief §11.3 says to implement each FT from the pack. The owner chose the pack's definitions.
+- Changed in docs/build-plan.md (E2-S6-T1):
+  - goal, files (adds `conftest.py`), and done-when (the stop, the issue or its absence, and what happened to the rest of the work);
+  - the four subtasks rewritten (missing BR doc, missing AC doc, `Blocks` cycle, task budget 0.001 with resume).
+- Not changed: the coverage table rows (still FT-02, FT-03, FT-08, FT-09 → E2-S6-T1). The old scenarios stay covered elsewhere: retry limit, conflict, and run budget by E2-S1-T2's stop-code tests, and drift `STUCK-MISSING-INFO` by FT-05 (E3).
+- Decision: docs/decisions/0058-smoke-fault-tests.md.
 
 ## 2026-11-16 · E2-S5-T1 · Record answer and resume story · Done
 
