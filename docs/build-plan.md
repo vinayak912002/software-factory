@@ -641,17 +641,17 @@ This plan covers all six epics for building the software factory. Each task is s
 
 #### E2-S4-T4. Connect a stop to its diagnosis, issue, and notification
 - **Goal:** When a task stops, the `escalate` node's `on_escalation` sink records the escalation row, runs the diagnosis, writes the escalation issue, sends the notification, and saves the issue's location in `escalations.issue_ref` (decision 0051). Runs after E2-S4-T2 and before E2-S4-T3.
-- **Files:** `src/factory/escalation/flow.py`, `tests/unit/test_escalation_flow.py`
+- **Files:** `src/factory/escalation/flow.py`, `tests/unit/test_escalation_flow.py`, `docs/decisions/0054-escalation-flow.md`
 - **Done when:** `uv run pytest tests/unit/test_escalation_flow.py` passes; a smoke-pack task scripted with `FakeAgentRunner` to fail its check 3 times ends `escalated` with one `escalations` row, one diagnosis, and one issue file at `runs/<run-id>/github/issues/<escalation-id>.json` whose spec has `STUCK-RETRY-LIMIT`, one `what_was_tried` entry per attempt, and `SMOKE-4` in `blocked_work`; `issue_ref` is that file's path; the notification is sent once; rerunning the `escalate` node adds no row, issue, diagnosis, or notification.
 - **Depends on:** E2-S4-T2, E2-S3-T1
 - **Brief sections:** 7.10
 - **Subtasks:**
-  - [ ] Implement the sink: `database_escalation_sink`, then `run_diagnosis`, then `IssueSpec.from_escalation`, then `create_escalation_issue`, then write `issue_ref`, then `send_notification`
-  - [ ] Fill `what_was_tried` from the task's `attempts` rows and its RPI session files
-  - [ ] Fill `blocked_work` from the Jira plan: tasks and stories blocked by the stopped task
-  - [ ] A failed diagnosis or notification never stops the issue from being written
-  - [ ] Repeat-safe: a rerun reuses the row, the diagnosis outcome, and the issue file, and sends no second notification
-  - [ ] Unit tests: each step called once and in order, fields filled, failures tolerated, rerun adds nothing; one smoke-pack run from a stuck task to the issue file
+  - [x] Implement the sink: `database_escalation_sink`, then `run_diagnosis`, then `IssueSpec.from_escalation`, then `create_escalation_issue`, then write `issue_ref`, then `send_notification`
+  - [x] Fill `what_was_tried` from the task's `attempts` rows and its RPI session files
+  - [x] Fill `blocked_work` from the Jira plan: tasks and stories blocked by the stopped task
+  - [x] A failed diagnosis or notification never stops the issue from being written
+  - [x] Repeat-safe: a rerun reuses the row, the diagnosis outcome, and the issue file, and sends no second notification
+  - [x] Unit tests: each step called once and in order, fields filled, failures tolerated, rerun adds nothing; one smoke-pack run from a stuck task to the issue file
 
 #### E2-S4-T3. Answer polling
 - **Goal:** The factory polls for an answer comment beginning `Answer:` from the configured owner, followed by the issue being closed.
