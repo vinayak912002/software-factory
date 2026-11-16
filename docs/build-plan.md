@@ -706,16 +706,16 @@ This plan covers all six epics for building the software factory. Each task is s
 
 #### E2-S7-T1. Jira status writer in file mode
 - **Goal:** Every story and task state change writes a Jira status change and comment to `<workspace_root>/runs/<run-id>/jira/`, following the §7.14 mapping; the factory never reads Jira back.
-- **Files:** `src/factory/jira/tracker.py`, `src/factory/graph/nodes.py` (event hook), `tests/unit/test_jira_tracker.py`, `tests/integration/test_jira_tracking_smoke.py`
+- **Files:** `src/factory/jira/tracker.py`, `src/factory/graph/nodes.py` (event hook), `tests/unit/test_jira_tracker.py`, `tests/integration/test_jira_tracking_smoke.py`; changed in the task (decision 0059): the hook is in `src/factory/observability/events.py` (`record_event(..., observer=)`), because the stage nodes are still stubs; `src/factory/jira/__init__.py`, `src/factory/rpi/nodes.py` (`plan_round` on end events), `tests/integration/test_e2e_smoke.py` (`track_jira`), `tests/unit/test_rpi_chain.py`
 - **Done when:** `uv run pytest tests/unit/test_jira_tracker.py tests/integration/test_jira_tracking_smoke.py` passes; in a smoke run, `jira/changes.jsonl` holds one entry per state change and `jira/status.json` shows every task `Done`; an escalated task shows `Blocked` with the GitHub issue path or URL; writing the same change twice records it once.
 - **Depends on:** E1-S6-T3, E2-S4-T1, E0-S7-T1
 - **Brief sections:** 7.13, 7.14
 - **Subtasks:**
-  - [ ] Implement `JiraTracker` protocol with `FileJiraTracker` (live API raises `NotImplementedError`; out of MVP scope)
-  - [ ] Map factory states to Jira statuses per §7.14; the comment names the RPI step or links the GitHub issue
-  - [ ] Append to `changes.jsonl` and rewrite `status.json` atomically; repeat-safe by (issue key, event id)
-  - [ ] Call the tracker from the code that writes `events` rows, so every state change is tracked
-  - [ ] Unit tests: mapping, idempotency, Blocked link; integration test on the smoke run
+  - [x] Implement `JiraTracker` protocol with `FileJiraTracker` (live API raises `NotImplementedError`; out of MVP scope)
+  - [x] Map factory states to Jira statuses per §7.14; the comment names the RPI step or links the GitHub issue
+  - [x] Append to `changes.jsonl` and rewrite `status.json` atomically; repeat-safe by (issue key, event id)
+  - [x] Call the tracker from the code that writes `events` rows, so every state change is tracked
+  - [x] Unit tests: mapping, idempotency, Blocked link; integration test on the smoke run
 
 ---
 

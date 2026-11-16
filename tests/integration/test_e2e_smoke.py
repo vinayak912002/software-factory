@@ -72,7 +72,8 @@ from factory.graph.state import (
 )
 from factory.graph.worktree import create_worktree, ensure_app_clone, snapshot_pack
 from factory.jira.plan_loader import Task, load_plan_from_recording
-from factory.observability.events import EventContext, database_event_sink
+from factory.jira.tracker import JiraProgress
+from factory.observability.events import EventContext, EventObserver, database_event_sink
 from factory.observability.tracing import Tracing, traced_stage_nodes
 from factory.records.schema import session_name
 from factory.records.sink import database_handoff_lookup, database_record_sink
@@ -265,6 +266,8 @@ class SmokeFactory:
     approvals: list[tuple[str, int]] = field(default_factory=list)
     runners: list[FakeAgentRunner] = field(default_factory=list)
     tracing: Tracing | None = None
+    track_jira: bool = False
+    """Write Jira status changes (E2-S7-T1): ``To Do`` at import, then every event."""
     _index: SpecIndex | None = None
 
     @property
@@ -292,6 +295,10 @@ class SmokeFactory:
 
     def story_span(self, run_id: str, story: str) -> AbstractContextManager[object]:
         return self.tracing.story(run_id, story) if self.tracing else nullcontext()
+
+    def jira_observer(self, run_id: str) -> EventObserver | None:
+        """The run's Jira status writer, when :attr:`track_jira` is on."""
+        return JiraProgress.for_run(self.config, run_id) if self.track_jira else None
 
     def run_row(self, session: Session, state: RunState) -> RunRow:
         row = session.get(RunRow, uuid.UUID(state["run_id"]))
@@ -373,6 +380,8 @@ class SmokeFactory:
                         "depends_on": list(task.depends_on),
                         "attempts": 0,
                     }
+        if self.track_jira:
+            JiraProgress.for_run(self.config, state["run_id"]).imported(plan)
         return {"stories": stories, "tasks": tasks}
 
     # stage 4: the test writer and reviewer are E3-S2; nothing to do yet.
@@ -454,11 +463,12 @@ class SmokeFactory:
             )
         context = EventContext(uuid.UUID(state["run_id"]), story_id, ids[task.key])
         run_uuid = uuid.UUID(state["run_id"])
+        observer = self.jira_observer(state["run_id"])
         limits = Limits.for_run(
             self.config,
             state["run_id"],
             budget=BudgetTracker(self.session_factory, run_uuid, self.config.limits),
-            on_event=database_event_sink(self.session_factory, context),
+            on_event=database_event_sink(self.session_factory, context, observer=observer),
         )
 
         def approve(key: str, plan_round: int) -> OwnerApproval:
@@ -474,7 +484,7 @@ class SmokeFactory:
             pack_snapshot=snapshot,
             executor=self.executor,
             plan_approval=approve,
-            on_event=database_event_sink(self.session_factory, context),
+            on_event=database_event_sink(self.session_factory, context, observer=observer),
             on_verdict=database_verdict_sink(self.session_factory, ids),
             on_record=database_record_sink(self.session_factory),
             handoff_lookup=database_handoff_lookup(self.session_factory),

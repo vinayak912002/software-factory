@@ -1155,6 +1155,7 @@ def make_rpi_nodes(ctx: RpiContext) -> dict[RpiStep, RpiNode]:
                         "stop_code": after.get("stop_code"),
                         "reason": after.get("stop_reason"),
                         "escalation_id": update.get("escalation_id"),
+                        "plan_round": after.get("plan_round"),
                     },
                 )
                 if ctx.on_task_end is not None:

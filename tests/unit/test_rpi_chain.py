@@ -512,6 +512,9 @@ def test_high_risk_task_waits_for_the_owner_after_pass(
     assert final["step"] == "await_plan_approval"
     assert final["approved_plan"] is None
     assert h.roles() == [R, P, C]
+    # The end event names the plan round, so Jira's Blocked comment can link its issue.
+    [end] = [d for kind, _m, d in h.events if kind == "rpi_task_awaiting_approval"]
+    assert end["plan_round"] == final["plan_round"] == 1
 
 
 def test_high_risk_path_needs_approval_and_owner_pass_continues(
