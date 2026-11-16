@@ -30,6 +30,8 @@ limits:
   budget_stop_ratio: 0.9
   task_budget_usd: 2.00            # per task, all sessions together (section 7.16, decision 0013)
   stall_minutes: 30
+  context_fraction: 0.5            # a session ends once a prompt reaches this share of the model's context window (decision 0039)
+  context_restarts: 2              # fresh sessions per step after a context stop; the next escalates STUCK-LIMIT
 models:                            # section 7.16
   tiers:
     strong:   { model: claude-opus-5-5,   effort: high,   max_turns: 20, price_per_mtok: { input: 4.00, output: 20.00 } }

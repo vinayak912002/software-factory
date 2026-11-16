@@ -12,7 +12,11 @@ session it:
 5. prices the session from the SDK's metrics, or from token usage times the tier's
    ``price_per_mtok`` when the SDK did not price every call, and logs a ``cost_mismatch``
    event when that differs from the proxy's spend;
-6. writes a ``guard_blocked`` event for each tool call a guard blocked (decision 0032).
+6. writes a ``guard_blocked`` event for each tool call a guard blocked (decision 0032);
+7. ends the session ``stopped`` (reason ``context_limit``) once a model call's prompt
+   reaches ``limits.context_fraction`` of the model's context window, and writes a
+   ``context_limit`` event with the token counts (decision 0039; see
+   :class:`ContextGuard`).
 
 Where the agent loop runs is the executor's job. :class:`InProcessExecutor` runs it in the
 current process (this is what runs inside the builder container); the orchestrator-side
@@ -24,7 +28,10 @@ SDK API used (``openhands-sdk`` 1.62.0, confirmed from the installed source; dec
 ``Agent(llm, tools=[Tool(name="FinishTool", params={"response_schema": M})],
 include_default_tools=[], mcp_config)``; ``Conversation(agent, workspace,
 max_iteration_per_run, max_budget_per_run, hook_config, visualizer=None)``;
-``send_message`` then ``run``; ``conversation_stats.get_combined_metrics()``.
+``send_message`` then ``run``; ``conversation_stats.get_combined_metrics()``. The context
+limit uses ``Conversation(callbacks=[...])``, ``LLM.metrics.token_usages[-1]``
+(``prompt_tokens``, ``context_window``), and ``LocalConversation.pause()``
+(decision 0048).
 
 Every session's ``finish`` tool carries a response schema (decision 0041): the role's
 output under ``output`` (when the role has one) and the agent's handoff notes under
@@ -50,11 +57,13 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError, c
 from factory.agents.guards import GUARD_EVENT_KIND, guard_blocks_from_events
 from factory.agents.proxy_keys import ProxyAdminClient, ProxyError, SessionKey
 from factory.agents.runner import (
+    STOP_CONTEXT_LIMIT,
     STOP_MAX_BUDGET,
     STOP_MAX_TURNS,
     STOP_TIMEOUT,
     ModelSpec,
     SessionResult,
+    context_limit_tokens,
 )
 from factory.config import FactoryConfig, Prices
 from factory.db.models import CostMethod, Role, SessionStatus, StopCode
@@ -83,6 +92,12 @@ FINISH_TOOL_NAME = "finish"
 
 #: ``(kind, message, data)``; persisted to ``events`` by the caller.
 EventSink = Callable[[str, str, dict[str, Any]], None]
+
+#: Event written when the context limit ends a session (decision 0039).
+CONTEXT_LIMIT_EVENT = "context_limit"
+#: Event written when a session made model calls but the SDK knew no context window,
+#: so the context limit could not be checked (decision 0048).
+CONTEXT_WINDOW_UNKNOWN_EVENT = "context_window_unknown"
 
 
 def _log_event(kind: str, message: str, data: dict[str, Any]) -> None:
@@ -134,6 +149,9 @@ class ExecutionRequest(BaseModel):
     #: An ``openhands.sdk.hooks.HookConfig``; ``guards.guard_hook_config()`` in the
     #: builder container (decision 0032).
     hook_config: Any = None
+    #: ``limits.context_fraction``: the share of the context window a prompt may reach
+    #: before the session is ended (decision 0039).
+    context_fraction: float = Field(default=1.0, gt=0, le=1)
 
 
 class ExecutionOutcome(BaseModel):
@@ -157,6 +175,12 @@ class ExecutionOutcome(BaseModel):
     guard_blocks: list[dict[str, Any]] = Field(default_factory=list)
     #: Every tool call, as :func:`tool_calls_from_events` reads them (decision 0042).
     tool_calls: list[dict[str, Any]] = Field(default_factory=list)
+    #: True when :class:`ContextGuard` ended the session (it did not finish).
+    context_limited: bool = False
+    #: Prompt tokens and context window of the last model call (of the call that
+    #: reached the limit, when ``context_limited``); ``None`` with no model call.
+    context_tokens: int | None = Field(default=None, ge=0)
+    context_window: int | None = Field(default=None, ge=0)
 
 
 class SessionExecutor(Protocol):
@@ -266,8 +290,15 @@ def map_status(
 
 
 def stop_reason(outcome: ExecutionOutcome) -> str | None:
-    """``max_turns`` or ``max_budget`` when a limit stopped the session, else ``None``."""
-    if outcome.status != SessionStatus.STOPPED or outcome.error_code is None:
+    """``context_limit``, ``max_turns``, or ``max_budget`` when a limit stopped the session.
+
+    The context limit comes first: it fired before the run loop checked the others.
+    """
+    if outcome.status != SessionStatus.STOPPED:
+        return None
+    if outcome.context_limited:
+        return STOP_CONTEXT_LIMIT
+    if outcome.error_code is None:
         return None
     return LIMIT_STOP_REASONS.get(outcome.error_code)
 
@@ -384,12 +415,61 @@ def tool_calls_from_events(events: Sequence[Any]) -> list[dict[str, Any]]:
     return calls
 
 
+class ContextGuard:
+    """A conversation callback that ends the session when its prompt grows large.
+
+    After every event it reads the agent LLM's newest per-call token usage. Once a call's
+    ``prompt_tokens`` reaches ``fraction`` of that call's ``context_window``, it pauses
+    the conversation. The run loop stops after the current step: the step's tool calls
+    finish and no further model call is made (probe, decision 0048). It fires once.
+
+    ``prompt_tokens`` is the whole prompt, cache reads and writes included (LiteLLM's
+    Anthropic usage mapping). A window of ``0`` means the SDK knew none, and the limit
+    is not checked; the runner then writes a ``context_window_unknown`` event.
+    """
+
+    def __init__(self, fraction: float) -> None:
+        if not 0 < fraction <= 1:
+            raise ValueError(f"context fraction must be in (0, 1], got {fraction}")
+        self.fraction = fraction
+        self.conversation: Any = None
+        self.fired = False
+        #: The last call's prompt tokens and window; frozen at the call that fired.
+        self.prompt_tokens: int | None = None
+        self.window: int | None = None
+        self._seen = 0
+
+    def attach(self, conversation: Any) -> None:
+        """The conversation to read and pause; set before ``run``."""
+        self.conversation = conversation
+
+    def __call__(self, _event: Any) -> None:
+        if self.fired or self.conversation is None:
+            return
+        usages = self.conversation.agent.llm.metrics.token_usages
+        if len(usages) == self._seen:
+            return
+        self._seen = len(usages)
+        latest = usages[-1]
+        self.prompt_tokens, self.window = latest.prompt_tokens, latest.context_window
+        if latest.context_window > 0 and latest.prompt_tokens >= context_limit_tokens(
+            latest.context_window, self.fraction
+        ):
+            self.fired = True
+            self.conversation.pause()
+
+
 def outcome_from_conversation(
     conversation: LocalConversation,
     output_schema: type[BaseModel] | None,
     run_error: BaseException | None = None,
+    context: ContextGuard | None = None,
 ) -> ExecutionOutcome:
-    """Read status, structured output, cost, and tokens from a finished conversation."""
+    """Read status, structured output, cost, and tokens from a finished conversation.
+
+    With ``context`` given, a session the guard paused is ``stopped`` and
+    ``context_limited``, unless it finished on that same step (then it is done).
+    """
     from openhands.sdk.event.conversation_error import ConversationErrorEvent
 
     events = list(conversation.state.events)
@@ -401,11 +481,17 @@ def outcome_from_conversation(
     error_detail = last_error.detail if last_error else None
     if run_error is not None and error_code is None:
         error_code, error_detail = type(run_error).__name__, str(run_error)
+    execution_status = str(conversation.state.execution_status.value)
     status = map_status(
-        str(conversation.state.execution_status.value),
+        execution_status,
         error_code,
         missing_output=output_schema is not None and structured is None,
     )
+    # A pause on the same step as a hit turn limit ends ``error``; the context stop wins,
+    # because a fresh session is what the large prompt needs (decision 0048).
+    limited = context is not None and context.fired and execution_status != "finished"
+    if limited:
+        status = SessionStatus.STOPPED
     return ExecutionOutcome(
         status=status,
         structured_output=structured,
@@ -419,6 +505,9 @@ def outcome_from_conversation(
         error_detail=error_detail,
         guard_blocks=guard_blocks_from_events(events),
         tool_calls=tool_calls_from_events(events),
+        context_limited=limited,
+        context_tokens=context.prompt_tokens if context else None,
+        context_window=context.window if context else None,
     )
 
 
@@ -426,19 +515,33 @@ def run_conversation(
     request: ExecutionRequest, workspace: Path, tools: Sequence[Tool] = ()
 ) -> ExecutionOutcome:
     """Run one session in this process, with ``workspace`` as the agent's working directory."""
+    agent = build_agent(build_llm(request.llm), request.output_schema, request.mcp_config, tools)
+    return run_agent(request, agent, workspace)
+
+
+def run_agent(request: ExecutionRequest, agent: Agent, workspace: Path) -> ExecutionOutcome:
+    """Run ``agent`` on ``request``'s instruction, with the context limit (decision 0039).
+
+    No condenser is set on the agent (the SDK's default is none), so the context is
+    never cut silently; a large one ends the session instead.
+    """
     from openhands.sdk import Conversation
     from openhands.sdk.conversation.exceptions import ConversationRunError
 
-    agent = build_agent(build_llm(request.llm), request.output_schema, request.mcp_config, tools)
+    if agent.condenser is not None:
+        raise ValueError("agents must run without a condenser (decision 0039)")
     hook_config: HookConfig | None = request.hook_config
+    guard = ContextGuard(request.context_fraction)
     conversation = Conversation(
         agent=agent,
         workspace=str(workspace),
         max_iteration_per_run=request.max_turns,
         max_budget_per_run=request.max_budget_usd,
         hook_config=hook_config,
+        callbacks=[guard],
         visualizer=None,
     )
+    guard.attach(conversation)
     # The SDK's ``@observe`` decorator erases these two methods' types (P is inferred as
     # Never when no formatter is passed), so call them untyped.
     runnable: Any = conversation
@@ -449,7 +552,7 @@ def run_conversation(
     except ConversationRunError as error:
         run_error = error
     try:
-        return outcome_from_conversation(conversation, request.output_schema, run_error)
+        return outcome_from_conversation(conversation, request.output_schema, run_error, guard)
     finally:
         conversation.close()
 
@@ -656,6 +759,7 @@ class OpenHandsAgentRunner:
                 output_schema=output_schema,
                 mcp_config=self.mcp_config,
                 hook_config=self.hook_config,
+                context_fraction=self.config.limits.context_fraction,
             )
             outcome = self._execute_with_timeout(request)
             proxy_cost = self._proxy_spend(key)
@@ -682,6 +786,7 @@ class OpenHandsAgentRunner:
                 str(block.get("reason", "blocked")),
                 {**block, "session": session, "role": role.value, "task": task_id},
             )
+        self._context_events(session, role, task_id, outcome)
         cost, method = session_cost(outcome, model.price_per_mtok)
         if proxy_cost is not None and not costs_match(
             cost, proxy_cost, self._abs_tol, self._rel_tol
@@ -709,4 +814,35 @@ class OpenHandsAgentRunner:
             tool_calls=outcome.tool_calls,
             guard_blocks=outcome.guard_blocks,
             stop_reason=stop_reason(outcome),
+            context_tokens=outcome.context_tokens,
+            context_window=outcome.context_window,
         )
+
+    def _context_events(
+        self, session: str, role: Role, task_id: str, outcome: ExecutionOutcome
+    ) -> None:
+        """``context_limit`` with the token counts, or ``context_window_unknown``."""
+        fraction = self.config.limits.context_fraction
+        data: dict[str, Any] = {
+            "session": session,
+            "role": role.value,
+            "task": task_id,
+            "prompt_tokens": outcome.context_tokens,
+            "context_window": outcome.context_window,
+            "context_fraction": fraction,
+        }
+        if outcome.context_limited and outcome.context_window:
+            limit = context_limit_tokens(outcome.context_window, fraction)
+            self._on_event(
+                CONTEXT_LIMIT_EVENT,
+                f"session {session} ended: prompt {outcome.context_tokens} tokens reached "
+                f"{limit} ({fraction:g} of a {outcome.context_window}-token window)",
+                {**data, "limit_tokens": limit},
+            )
+        elif outcome.llm_calls > 0 and not outcome.context_window:
+            self._on_event(
+                CONTEXT_WINDOW_UNKNOWN_EVENT,
+                f"session {session}: the SDK reported no context window; "
+                "the context limit was not checked",
+                data,
+            )

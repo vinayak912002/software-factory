@@ -25,6 +25,7 @@ from test_stop_codes import Escalations
 
 from factory.agents.openhands_runner import ExecutionOutcome, stop_reason
 from factory.agents.runner import (
+    STOP_CONTEXT_LIMIT,
     STOP_MAX_BUDGET,
     STOP_MAX_TURNS,
     STOP_REASONS,
@@ -409,7 +410,7 @@ def test_stop_reasons_of_the_sdk_limits() -> None:
     assert stop_reason(spend) == STOP_MAX_BUDGET
     assert stop_reason(ExecutionOutcome(status=SessionStatus.FAILED, error_code="X")) is None
     assert stop_reason(ExecutionOutcome(status=SessionStatus.DONE)) is None
-    assert {STOP_MAX_TURNS, STOP_MAX_BUDGET, STOP_TIMEOUT} == STOP_REASONS
+    assert {STOP_MAX_TURNS, STOP_MAX_BUDGET, STOP_TIMEOUT, STOP_CONTEXT_LIMIT} == STOP_REASONS
 
 
 @pytest.fixture

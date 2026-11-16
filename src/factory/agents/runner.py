@@ -8,6 +8,7 @@ graph logic is tested with no model calls). Graph code depends only on
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -76,9 +77,15 @@ class SessionResult(BaseModel):
     #: (decision 0044).
     guard_blocks: list[dict[str, Any]] = Field(default_factory=list)
     #: Why a ``stopped`` session stopped, when a limit ended it: one of
-    #: :data:`STOP_REASONS`. A ``timeout`` escalates the task with ``STUCK-LIMIT``; the
+    #: :data:`STOP_REASONS`. A ``timeout`` escalates the task with ``STUCK-LIMIT``; a
+    #: ``context_limit`` runs the step again in a fresh session (decision 0039); the
     #: others end the session ``stopped`` and it is tried again (decision 0045).
     stop_reason: str | None = None
+    #: Prompt tokens of the session's last model call (for a ``context_limit`` stop, the
+    #: call that reached the limit), and the context window the SDK reported for it.
+    #: ``None`` when unknown; a window of ``0`` means the SDK did not know it.
+    context_tokens: int | None = Field(default=None, ge=0)
+    context_window: int | None = Field(default=None, ge=0)
 
 
 #: The session hit its tier's ``max_turns`` (the SDK's ``MaxIterationsReached``).
@@ -87,7 +94,17 @@ STOP_MAX_TURNS = "max_turns"
 STOP_MAX_BUDGET = "max_budget"
 #: The session ran past ``llm_proxy.session_key_ttl_minutes`` and its key was revoked.
 STOP_TIMEOUT = "timeout"
-STOP_REASONS: frozenset[str] = frozenset({STOP_MAX_TURNS, STOP_MAX_BUDGET, STOP_TIMEOUT})
+#: A model call's prompt reached ``limits.context_fraction`` of the context window
+#: (decision 0039).
+STOP_CONTEXT_LIMIT = "context_limit"
+STOP_REASONS: frozenset[str] = frozenset(
+    {STOP_MAX_TURNS, STOP_MAX_BUDGET, STOP_TIMEOUT, STOP_CONTEXT_LIMIT}
+)
+
+
+def context_limit_tokens(window: int, fraction: float) -> int:
+    """The prompt size, in tokens, that ends a session: ``fraction`` of ``window``."""
+    return math.ceil(window * fraction)
 
 
 class AgentRunner(Protocol):

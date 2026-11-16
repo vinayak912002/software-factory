@@ -87,6 +87,9 @@ class JiraConfig(_Section):
 
 #: ``limits.story_minutes`` when the key is left out (decision 0046).
 STORY_MINUTES_DEFAULT = 120
+#: ``limits.context_fraction`` and ``limits.context_restarts`` when left out (decision 0039).
+CONTEXT_FRACTION_DEFAULT = 0.5
+CONTEXT_RESTARTS_DEFAULT = 2
 
 
 class LimitsConfig(_Section):
@@ -101,6 +104,13 @@ class LimitsConfig(_Section):
     budget_stop_ratio: float = Field(gt=0, le=1)
     task_budget_usd: float = Field(gt=0)
     stall_minutes: int = Field(gt=0)
+    #: A session ends ``stopped`` (reason ``context_limit``) once one model call's prompt
+    #: reaches this share of the model's context window; a fresh session runs the same
+    #: step (decision 0039).
+    context_fraction: float = Field(default=CONTEXT_FRACTION_DEFAULT, gt=0, le=1)
+    #: Context restarts allowed per step; the next one escalates with ``STUCK-LIMIT``.
+    #: They do not use up ``attempts_per_check``.
+    context_restarts: int = Field(default=CONTEXT_RESTARTS_DEFAULT, ge=0)
 
 
 class Prices(_Section):

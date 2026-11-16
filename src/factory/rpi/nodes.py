@@ -31,6 +31,12 @@ Rules the nodes apply (decision 0034):
   :attr:`RpiContext.on_task_end` while the task waits for the owner. With
   :attr:`RpiContext.on_cost` set, every session's cost is written once, also when a
   rerun reuses the saved session.
+- **Context limit (decision 0039).** A session the runner ended because its prompt
+  reached ``limits.context_fraction`` of the context window (``stop_reason``
+  ``context_limit``) keeps its handoff record and its worktree edits, and a fresh
+  session runs the same step with the same bundle plus that record as
+  ``previous_session``. These restarts are counted per step apart from tries; the
+  ``limits.context_restarts + 1``-th escalates with ``STUCK-LIMIT``.
 - **Critique gate.** ``pass`` continues (to the owner's approval if high risk);
   ``revise`` and a structurally invalid plan return to ``plan`` with the findings, and
   the ``attempts_per_check``-th revise of a planning cycle escalates with
@@ -69,9 +75,15 @@ from typing import Any, Literal, Protocol, TypedDict
 
 from pydantic import BaseModel, TypeAdapter
 
-from factory.agents.runner import AgentRunner, ModelSpec, SessionResult
+from factory.agents.runner import (
+    STOP_CONTEXT_LIMIT,
+    AgentRunner,
+    ModelSpec,
+    SessionResult,
+    context_limit_tokens,
+)
 from factory.checks.fingerprints import CHECK_NAME_MAX, error_fingerprint
-from factory.checks.limits import CostEntry, CostSink, session_limit
+from factory.checks.limits import DETECTOR, CostEntry, CostSink, session_limit
 from factory.checks.plan_checks import DriftFinding, glob_match
 from factory.checks.watchdog import SESSION_STARTED_EVENT
 from factory.config import FactoryConfig
@@ -96,6 +108,7 @@ from factory.observability.events import EventSink
 from factory.observability.tracing import Tracing
 from factory.records.schema import session_name
 from factory.records.sink import (
+    BuiltRecord,
     HandoffLookup,
     RecordSink,
     WorktreeSnapshot,
@@ -159,6 +172,12 @@ class RpiState(TypedDict):
     """Sessions started per step (``research``, ``plan``, ``critique``, ``implement``)."""
     step_tries: int
     """Failed tries of the step being retried; reset when a step succeeds."""
+    context_restarts: int
+    """Context-limit restarts of the step being run (decision 0039); reset when a step
+    succeeds. Not counted in ``step_tries``."""
+    previous_session: str | None
+    """Session file of the session the context limit just ended; its handoff record goes
+    into the next bundle as ``previous_session``. Cleared by any other outcome."""
     note_problems: list[str]
     """What the last research note failed, for the retry bundle."""
     research_note: str | None
@@ -217,6 +236,8 @@ def new_rpi_state(run_id: str, story_key: str, task_key: str) -> RpiState:
         "next_step": "baseline_tests",
         "sessions": {},
         "step_tries": 0,
+        "context_restarts": 0,
+        "previous_session": None,
         "note_problems": [],
         "research_note": None,
         "plan": None,
@@ -340,6 +361,13 @@ STEP_ROLES: dict[str, Role] = {
 
 
 RpiUpdate = dict[str, Any]
+
+#: What a step that succeeded resets: its tries and its context restarts.
+STEP_SUCCEEDED: dict[str, Any] = {"step_tries": 0, "context_restarts": 0, "previous_session": None}
+#: Event written when the context limit ends a session and the step runs again.
+CONTEXT_RESTART_EVENT = "context_restart"
+#: ``StopSignal.details["limit"]`` when the context restarts run out.
+CONTEXT_RESTARTS_LIMIT = "context_restarts"
 
 
 class RpiNode(Protocol):
@@ -481,10 +509,12 @@ class _Chain:
         log = state["latest_log"]
         lookup = self.ctx.handoff_lookup
         records = lookup(state["run_id"], self.ctx.task) if lookup else self.ctx.handoff_records
+        previous = state["previous_session"]
         return BundleSpec.from_task(
             self.ctx.task,
             test_log_path=self.abs(log) if log else None,
             handoff_records=records,
+            previous_session=self.built(state, previous).record.to_json() if previous else None,
         )
 
     def bundles(self, state: RpiState) -> BundleBuilder:
@@ -613,16 +643,8 @@ class _Chain:
         """
         if self.ctx.on_record is None:
             return
-        saved = _read_json(self.rpi_dir(state) / f"{step}-{n}.json")
-        name = session_name(
-            state["run_id"], state["story_key"], state["task_key"], STEP_ROLES[step], n
-        )
-        built = build_record(
-            name,
-            SessionResult.model_validate(saved["result"]),
-            worktree_changes=saved.get("worktree"),
-            tests=tests,
-        )
+        built = self.built(state, self.rel(self.rpi_dir(state) / f"{step}-{n}.json"), tests)
+        name = built.record.session
         if built.problems:
             self.emit(
                 "record_notes_dropped",
@@ -630,6 +652,22 @@ class _Chain:
                 {"session": name, "problems": built.problems},
             )
         self.ctx.on_record(built.record)
+
+    def built(
+        self, state: RpiState, session_file: str, tests: dict[str, Any] | None = None
+    ) -> BuiltRecord:
+        """The handoff record of the saved session file ``session_file``."""
+        saved = _read_json(self.abs(session_file))
+        step, n = str(saved["step"]), int(saved["session"])
+        name = session_name(
+            state["run_id"], state["story_key"], state["task_key"], STEP_ROLES[step], n
+        )
+        return build_record(
+            name,
+            SessionResult.model_validate(saved["result"]),
+            worktree_changes=saved.get("worktree"),
+            tests=tests,
+        )
 
     def stop(self, state: RpiState, signal: StopSignal, **extra: Any) -> RpiUpdate:
         """Stop the task with ``signal``: the router sends it to ``escalate`` next."""
@@ -683,7 +721,56 @@ class _Chain:
         signal = retry_limit(tries, self.limit, f"{step} failed {tries} times; last: {reason}")
         if signal is not None:
             return self.stop(state, signal, sessions=sessions, step_tries=tries, **extra)
-        return {"sessions": sessions, "step_tries": tries, "next_step": step, **extra}
+        return {
+            "sessions": sessions,
+            "step_tries": tries,
+            "previous_session": None,
+            "next_step": step,
+            **extra,
+        }
+
+    def context_restart(
+        self, state: RpiState, step: RpiStep, n: int, result: SessionResult
+    ) -> RpiUpdate:
+        """Run ``step`` again after the context limit ended session ``n`` (decision 0039).
+
+        The session's record goes into the next bundle and its edits stay in the
+        worktree. Tries are not used up; past ``limits.context_restarts`` the task
+        escalates with ``STUCK-LIMIT``.
+        """
+        restart = state["context_restarts"] + 1
+        cap = self.ctx.config.limits.context_restarts
+        fraction = self.ctx.config.limits.context_fraction
+        window = result.context_window or 0
+        tokens: dict[str, Any] = {
+            "prompt_tokens": result.context_tokens,
+            "context_window": result.context_window,
+            "context_fraction": fraction,
+            "limit_tokens": context_limit_tokens(window, fraction) if window else None,
+        }
+        sessions = {**state["sessions"], step: n}
+        if restart > cap:
+            signal = StopSignal(
+                StopCode.LIMIT,
+                f"{step} session {n} reached the context limit "
+                f"({result.context_tokens} prompt tokens) after {cap} context restarts",
+                DETECTOR,
+                {"limit": CONTEXT_RESTARTS_LIMIT, "context_restarts": cap, **tokens},
+            )
+            return self.stop(state, signal, sessions=sessions, context_restarts=restart)
+        self.emit(
+            CONTEXT_RESTART_EVENT,
+            f"{state['task_key']}: {step} session {n} reached the context limit; "
+            f"context restart {restart} of {cap}",
+            {"step": step, "session": n, "restart": restart, "context_restarts": cap, **tokens},
+        )
+        record = self.rpi_dir(state) / f"{step}-{n}.json"
+        return {
+            "sessions": sessions,
+            "context_restarts": restart,
+            "previous_session": self.rel(record),
+            "next_step": step,
+        }
 
     def checked(
         self, state: RpiState, step: RpiStep, n: int, result: SessionResult, needs_output: bool
@@ -701,6 +788,8 @@ class _Chain:
             reason = f"{step} session {n}: {timeout.reason}"
             signal = replace(timeout, reason=reason)
             return self.stop(state, signal, sessions={**state["sessions"], step: n})
+        if result.status == SessionStatus.STOPPED and result.stop_reason == STOP_CONTEXT_LIMIT:
+            return self.context_restart(state, step, n, result)
         if result.status != SessionStatus.DONE:
             return self.retry(state, step, n, f"session ended {result.status}")
         if needs_output and result.structured_output is None:
@@ -786,7 +875,7 @@ class _Chain:
             return self.retry(state, "research", n, "; ".join(problems), note_problems=problems)
         return {
             "sessions": {**state["sessions"], "research": n},
-            "step_tries": 0,
+            **STEP_SUCCEEDED,
             "note_problems": [],
             "research_note": self.rel(record),
             "next_step": "plan",
@@ -811,7 +900,7 @@ class _Chain:
             return stop
         return {
             "sessions": {**state["sessions"], "plan": n},
-            "step_tries": 0,
+            **STEP_SUCCEEDED,
             "plan": self.rel(record),
             "plan_round": n,
             "next_step": "plan_structure_check",
@@ -855,7 +944,7 @@ class _Chain:
                     stop_code=verdict.stop_code,
                 )
             )
-        done: RpiUpdate = {"sessions": {**state["sessions"], "critique": n}, "step_tries": 0}
+        done: RpiUpdate = {"sessions": {**state["sessions"], "critique": n}, **STEP_SUCCEEDED}
         blocked = from_verdict(verdict)
         if blocked is not None:
             return self.stop(state, blocked, **done)
@@ -901,7 +990,7 @@ class _Chain:
             return stop
         return {
             "sessions": {**state["sessions"], "implement": n},
-            "step_tries": 0,
+            **STEP_SUCCEEDED,
             "next_step": "test_run",
         }
 
@@ -1034,9 +1123,12 @@ def make_rpi_nodes(ctx: RpiContext) -> dict[RpiStep, RpiNode]:
 
 
 __all__ = [
+    "CONTEXT_RESTARTS_LIMIT",
+    "CONTEXT_RESTART_EVENT",
     "RPI_NODES",
     "RPI_STEPS",
     "STEP_ROLES",
+    "STEP_SUCCEEDED",
     "NextStep",
     "OwnerApproval",
     "PlanApprovalLookup",

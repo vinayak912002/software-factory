@@ -11,6 +11,10 @@ should also edit files. Edits are written under the runner's ``workdir`` (the wo
 under test) before the result is returned, and their paths are added to
 ``files_changed``. The fake does not enforce edit guards; those are container hooks.
 
+Each call is recorded in :attr:`FakeAgentRunner.calls` with a copy of the bundle as it
+was when the session started, because the next session of the step writes over the
+bundle file (decision 0048).
+
 Script mistakes raise :class:`ScriptError` instead of returning a result, so a broken
 test fails loudly: a missing script (:class:`ScriptMissingError`), structured output that
 does not match the requested schema, or an edit outside ``workdir``.
@@ -18,9 +22,11 @@ does not match the requested schema, or an edit outside ``workdir``.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from pydantic import BaseModel, ValidationError
 
@@ -62,6 +68,8 @@ class FakeCall:
     model: ModelSpec
     output_schema: type[BaseModel] | None
     attempt: int
+    #: The bundle's JSON when the session started; ``None`` if it was not a JSON file.
+    bundle: dict[str, Any] | None = None
 
 
 class FakeAgentRunner:
@@ -93,7 +101,15 @@ class FakeAgentRunner:
         attempt = self._attempts.get((task_id, role), 0) + 1
         self._attempts[(task_id, role)] = attempt
         self.calls.append(
-            FakeCall(role, context_bundle_path, task_id, model, output_schema, attempt)
+            FakeCall(
+                role,
+                context_bundle_path,
+                task_id,
+                model,
+                output_schema,
+                attempt,
+                _read_bundle(context_bundle_path),
+            )
         )
 
         key: ScriptKey = (task_id, role, attempt)
@@ -131,6 +147,14 @@ class FakeAgentRunner:
             else:
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_text(text, encoding="utf-8")
+
+
+def _read_bundle(path: Path) -> dict[str, Any] | None:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
 
 
 def _check_output(

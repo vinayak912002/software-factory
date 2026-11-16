@@ -359,7 +359,12 @@ def test_matching_proxy_spend_logs_no_event(
 ) -> None:
     url, state = proxy
     outcome = ExecutionOutcome(
-        status=SessionStatus.DONE, llm_calls=1, priced_calls=1, sdk_cost_usd=0.05
+        status=SessionStatus.DONE,
+        llm_calls=1,
+        priced_calls=1,
+        sdk_cost_usd=0.05,
+        context_tokens=1_000,
+        context_window=1_000_000,
     )
     result, events = _run_with_spend(url, state, prompts, outcome, spend=0.05)
     assert result.cost_usd == 0.05
@@ -501,6 +506,8 @@ def test_proxy_spend_mismatch_logs_event_with_both_numbers(
         priced_calls=0,
         input_tokens=100_000,
         output_tokens=10_000,
+        context_tokens=100_000,
+        context_window=1_000_000,
     )
     result, events = _run_with_spend(url, state, prompts, outcome, spend=0.5)
     # cheap tier in the template: $0.10/M in, $0.50/M out

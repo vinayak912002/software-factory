@@ -7,7 +7,10 @@ A task's **base bundle** holds only:
 - the sections of the design documents (``bundles.design_docs``) that name one of the
   task's files or linked IDs, quoted exactly;
 - the handoff records the caller looked up for the story and the task's dependencies;
-- the latest test-runner log, when one is given.
+- the latest test-runner log, when one is given;
+- ``previous_session``: when the context limit ended the step's last session, that
+  session's handoff record (status ``stopped``), so the fresh session carries on from
+  it (decision 0039). Left out otherwise.
 
 Each step bundle adds to a copy of the base bundle, as in the §7.5 table:
 
@@ -90,7 +93,8 @@ class BundleSpec:
     (§7.15 step 7). ``dependency_task_ids`` are the Jira keys of the tasks it is blocked
     by. ``handoff_records`` are §7.8 records (plain JSON objects) the caller found by
     exact lookup on story and task keys. ``test_log_path`` must be under
-    ``workspace_root``.
+    ``workspace_root``. ``previous_session`` is the handoff record of the session the
+    context limit just ended, for the fresh session of the same step (decision 0039).
     """
 
     jira_key: str
@@ -103,6 +107,7 @@ class BundleSpec:
     dependency_task_ids: Sequence[str] = ()
     test_log_path: Path | None = None
     handoff_records: Sequence[Mapping[str, Any]] = ()
+    previous_session: Mapping[str, Any] | None = None
 
     def __post_init__(self) -> None:
         for name in ("subtasks", "done_criteria", "files", "dependency_task_ids"):
@@ -117,6 +122,7 @@ class BundleSpec:
         *,
         test_log_path: Path | None = None,
         handoff_records: Sequence[Mapping[str, Any]] = (),
+        previous_session: Mapping[str, Any] | None = None,
     ) -> BundleSpec:
         """A spec from a loaded Jira task: its ACs then BRs, checklist, and test IDs."""
         return cls(
@@ -130,6 +136,7 @@ class BundleSpec:
             dependency_task_ids=task.depends_on,
             test_log_path=test_log_path,
             handoff_records=handoff_records,
+            previous_session=previous_session,
         )
 
 
@@ -284,11 +291,16 @@ class BundleBuilder:
             _json_copy(r, f"handoff record {i}", problems)
             for i, r in enumerate(spec.handoff_records, 1)
         ]
+        previous = (
+            _json_copy(spec.previous_session, "the previous session's record", problems)
+            if spec.previous_session is not None
+            else None
+        )
         design = self._design_sections(spec, problems)
         test_log = self._test_log(spec.test_log_path, problems)
         if problems:
             raise BundleError(problems)
-        return {
+        bundle: JsonObject = {
             "schema": BUNDLE_SCHEMA,
             "run_id": self._run_id,
             "task": {
@@ -305,6 +317,9 @@ class BundleBuilder:
             "handoff_records": records,
             "test_log": test_log,
         }
+        if previous is not None:
+            bundle["previous_session"] = previous
+        return bundle
 
     def _design_sections(self, spec: BundleSpec, problems: list[str]) -> list[JsonObject]:
         """Design sections whose own text names a task file or linked ID (decision 0030).
