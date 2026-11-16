@@ -4,12 +4,96 @@
 |---|---|---|
 | E0 | Done | 13 of 13 |
 | E1 | Done | 16 of 16 |
-| E2 | In progress | 4 of 12 |
+| E2 | In progress | 5 of 12 |
 | E3 | Not started | 0 of 13 |
 | E4 | Not started | 0 of 10 |
 | E5 | Not started | 0 of 5 |
 
-Next task: E2-S2-T3
+Next task: E2-S3-T1
+
+---
+
+## 2026-11-16 · E2-S2-T3 · Context limit: end the session and start a fresh one · Done
+
+- Commit: 55dad4f ("E2-S2-T3: context limit ends a session and starts a fresh one")
+- Files changed:
+  - New: tests/unit/test_context_limit.py, docs/decisions/0048-openhands-context-usage.md.
+  - Changed: src/factory/config.py, factory.yaml.example, tests/fixtures/smoke-pack/smoke-factory.yaml, src/factory/agents/runner.py, src/factory/agents/openhands_runner.py, src/factory/agents/fake_runner.py, src/factory/rpi/nodes.py, src/factory/spec/bundles.py, CLAUDE.md (layout), docs/build-plan.md (subtasks ticked, Files extended).
+  - Outside the Files list, and why:
+    - `tests/unit/test_limits.py`: it pins the whole `STOP_REASONS` set, which now has `context_limit` (2 lines).
+    - `tests/unit/test_openhands_runner.py`: two scripted outcomes report model calls, so they now carry a context window; without one the runner rightly writes `context_window_unknown`.
+    - `docs/decisions/0047-stall-watchdog.md`: the item 4 note the previous entry asked for.
+- SDK facts (decision 0048, read in the installed `openhands-sdk` 1.62.0 and probed offline on a real `LocalConversation`):
+  - Per-call usage: `LLM.metrics.token_usages[-1]` has `prompt_tokens` and `context_window`. `prompt_tokens` includes cache reads and writes (LiteLLM's Anthropic mapping).
+  - Window: `context_window` = `LLM.effective_max_input_tokens`, from the proxy's `/v1/model/info` or LiteLLM's model map. The local map gives 1,000,000 for all three tier models and for `anthropic/claude-haiku-5-5`. The SDK gives the window, so the owner did not need to be asked.
+  - Stopping: `Conversation(callbacks=[...])` plus `pause()` from the callback works, because the state lock is re-entrant. The step's tool calls finish, and no further model call is made.
+  - Condenser: off by default (`Agent.condenser = None`). `run_agent` now refuses an agent that has one.
+- Design (decision 0048):
+  - `ContextGuard` pauses the session at `prompt_tokens >= ceil(context_fraction × window)`. The result is `stopped`, `stop_reason` `context_limit`, with `context_tokens` and `context_window`, plus a `context_limit` event.
+  - A session that finishes on that same step is `done`. When the pause and the turn limit fall on one step, the context stop wins.
+  - The chain's `context_restart` keeps the record and the worktree and runs the same step with `previous_session` in its bundle. It counts `context_restarts`, not `step_tries`, and writes a `context_restart` event with the token counts. Restart `context_restarts + 1` escalates with `STUCK-LIMIT` (`limit: context_restarts`, token counts in the details).
+- Checks:
+  - Done-when: `uv run pytest tests/unit/test_context_limit.py` → `33 passed in 25.42s`. Covered:
+    - Config: defaults 0.5 and 2 when the keys are left out; both shipped configs set them; bounds (0 and 1.5 refused, 1 allowed; -1 refused, 0 allowed).
+    - SDK (real `LocalConversation` on a scripted `TestLLM`):
+      - 499,999 tokens runs to `finish`. Exactly 500,000 stops after that step, with 3 calls and no 4th, and the step's think call ends `ok`.
+      - The fraction comes from the request.
+      - `finish` on the crossing step is `done`.
+      - Turn limit on the same step: `context_limit` wins.
+      - An unknown window (0) never stops the session.
+      - A condenser is refused.
+      - The guard fires once.
+    - Runner: the request carries `context_fraction` 0.5. The result has `stop_reason` `context_limit` and the counts. The `context_limit` event has prompt tokens 520,000, window 1,000,000, and limit 500,000. No context event under the limit; `context_window_unknown` for a 0 or missing window; nothing with no model call.
+    - Chain (FakeAgentRunner over a git worktree):
+      - Research over the limit runs again. The second bundle equals the first plus `previous_session`: the researcher/1 record, `stopped`, with its notes. Later steps get none.
+      - Implement over the limit: its edit to `src/cache.rs` survives to the end, and the second bundle's record shows `filesChanged` `["src/cache.rs"]`. Records: implementer/1 `stopped`, implementer/2 `done`.
+      - FAILED, ctx, FAILED, ctx, done finishes with `attempts_per_check` 3. ctx then 3 FAILED still escalates with `STUCK-RETRY-LIMIT`.
+      - A third context stop escalates with `STUCK-LIMIT` at `research` and the token counts, after exactly 3 sessions, each with a `stopped` record. `context_restarts: 0` escalates on the first stop.
+      - Restarts are counted per step (2 each in research, plan, and critique, and the task finishes).
+      - A crash right after the restart event resumes without rerunning researcher/1. Running the node twice from its checkpoint gives the same update and no new session.
+  - Mutation checks: 19 of 19 caught (each run on test_context_limit.py, originals restored, `git diff --stat src/` unchanged after):
+
+    | Mutation | Failed |
+    |---|---|
+    | guard fires only past the limit | 4 |
+    | guard never pauses | 3 |
+    | turn limit wins over the context stop | 1 |
+    | finished session counted as a context stop | 1 |
+    | `stop_reason` ignores the context stop | 3 |
+    | fraction not passed to the executor | 1 |
+    | no `context_limit` event | 1 |
+    | no `context_window_unknown` event | 2 |
+    | condenser allowed | 1 |
+    | context stop treated as a try | 8 |
+    | cap off by one | 3 |
+    | no `previous_session` in the state | 4 |
+    | restarts not reset on success | 1 |
+    | retry keeps `previous_session` | 1 |
+    | no token counts in the escalation | 1 |
+    | no `context_restart` event | 5 |
+    | no implement record on the stop | 1 |
+    | bundle drops `previous_session` | 4 |
+    | fake keeps no bundle copy | 5 |
+
+    The "treated as a try" mutation first broke the syntax (an empty `if`); it was rerun with `pass` as the body.
+  - `uv run --env-file .env pytest` → `1202 passed, 9 skipped in 152.33s` (the skips are the builder-image tests). The smoke run and the PostgreSQL tests are included.
+  - `uv run mypy src/` → no issues in 57 files. `mypy --strict` on the three changed or new test files passes. `ruff check` and `ruff format --check` pass on src, tests, and hooks.
+  - Real-pack `factory check` → `READY`. Smoke-pack `factory check` → `READY`.
+- Decisions: 0048. The items marked "flag if wrong" were decided inside the task. Notable ones:
+  - The context stop wins over a turn limit on the same step.
+  - An unknown window does not stop the session; it writes `context_window_unknown` instead.
+  - Restarts are counted per run of a step and reset when the step succeeds. A failed try keeps the count but clears `previous_session`.
+- Issues found: none outside the task.
+- Open questions:
+  - New:
+    - **Owner action:** add `context_fraction: 0.5` and `context_restarts: 2` under `limits` in the local `factory.yaml`. Until then the defaults (the same values) apply.
+    - With a 1,000,000-token window, 0.5 means a session ends at 500,000 prompt tokens, so the limit is a backstop only. Lower `context_fraction` if you want it tighter.
+    - To confirm on the first live session: the `max_input_tokens` the running proxy reports through `/v1/model/info`.
+  - Carried over: all of E2-S2-T1's (measured cost and turns for decision 0013, decision 0041's strictness, Rust toolchain, placeholder `app_repo`, package downloads under `network: none`, `commit_sha` owner, decision 0044's known limits).
+- Notes for the next task (E2-S3-T1):
+  - A context-restart escalation is `STUCK-LIMIT` with `details.limit` = `context_restarts`, `prompt_tokens`, `context_window`, `context_fraction`, and `limit_tokens`. Under decision 0039 it is a work escalation, so its diagnosis saves a handoff record under the story.
+  - The diagnosis session runs through the same runner, so it gets the context limit too. It is a run-level session (decision 0038), not an RPI step, so a `context_limit` result there needs its own handling. Nothing restarts it yet.
+  - `FakeCall.bundle` holds each fake session's bundle as it was at the call.
 
 ---
 
