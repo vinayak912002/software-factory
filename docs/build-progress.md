@@ -4,12 +4,89 @@
 |---|---|---|
 | E0 | Done | 13 of 13 |
 | E1 | Done | 16 of 16 |
-| E2 | In progress | 10 of 13 |
+| E2 | In progress | 11 of 13 |
 | E3 | Not started | 0 of 14 |
 | E4 | Not started | 0 of 10 |
 | E5 | Not started | 0 of 5 |
 
-Next task: E2-S5-T1
+Next task: E2-S6-T1
+
+---
+
+## 2026-11-16 · E2-S5-T1 · Record answer and resume story · Done
+
+- Commit: 79b6402 ("E2-S5-T1: record the owner's answer and resume the task from its checkpoint")
+- Files changed:
+  - New: src/factory/escalation/resume.py, tests/unit/test_escalation_resume.py, src/factory/db/migrations/versions/0006_attempt_reset_and_decision_escalation.py, docs/decisions/0057-record-answer-and-resume.md.
+  - Changed:
+    - src/factory/db/models.py: `attempts.reset_by` (nullable FK to `escalations`, CASCADE as decision 0014 requires); `decisions.escalation_id` unique.
+    - src/factory/checks/fingerprints.py: `attempt_count` skips reset rows; new `reset_attempts`.
+    - src/factory/spec/bundles.py: `BundleSpec.decisions` and `append_decision`; the base bundle has `decisions` when there are some.
+    - src/factory/rpi/nodes.py: `RpiContext.decision_lookup` (`DecisionLookup`), applied in `spec()`.
+    - src/factory/graph/worktree.py: `commit_file(worktree, rel_path, message)`.
+    - tests/integration/test_migrations.py: head is 0006; 0006 up and down checked.
+    - docs/build-plan.md (subtasks ticked), CLAUDE.md (layout).
+- Design (decision 0057):
+  - LangGraph 1.2.21 confirmed from source and probes: `invoke(Command(update=..., goto="<node>"), thread)` resumes a thread whose chain ended. The update is applied, the node runs, and the normal edges follow. If that node raises, `invoke(None)` still runs it, even though `get_state().next` is empty.
+  - `record_answer` runs in one transaction and only flushes. In order:
+    - writes `docs/decisions/<escalation-id>.md` in the story worktree and commits only that file on the story branch;
+    - adds one `decisions` row;
+    - resolves the escalation (`answer`, `status`, `resolved_at`);
+    - marks the task's `attempts` rows `reset_by`;
+    - moves the task and story from `escalated` to `in_progress`.
+  - Rerunning `record_answer` with the same answer changes nothing. A different answer raises `ResumeError`.
+  - `resume_task` does, in order:
+    - checks that the chain's checkpoint names this escalation;
+    - commits the record;
+    - sends `Command(update=resume_update(step), goto=step)`. The stop is cleared, and tries, context restarts, fingerprint counts, and the revise count are reset.
+  - An interrupted resume carries on from the checkpoint. A chain that already ended after the resume is not run again.
+  - `resume_step`:
+    - a test run at the retry limit resumes at `implement`;
+    - a critic block, or the revise cap at critique, resumes at `plan`;
+    - any other stop reruns its step, in a new session.
+  - Bundles get the story's decisions through `database_decision_lookup`. `RecordedAnswers` is a live `Mapping` for `RpiContext.answers`, so an answered question no longer stops the task.
+- Checks:
+  - Done-when: `uv run pytest tests/unit/test_escalation_resume.py` → `43 passed in 21.74s`. Covered:
+    - decision row and escalation resolved; file created and committed alone (another change stays uncommitted);
+    - attempts reset with the rows kept, another task untouched, a new failure counts from 1; statuses moved;
+    - repeat with the same answer: no new commit or row; a file left by a rolled-back record is reused; a different answer is refused;
+    - five refusal cases write nothing;
+    - `append_decision` dedupe; decisions in the bundle only when present; story order and scoping; live `RecordedAnswers`;
+    - `resume_step` (12 cases) and `resume_update`;
+    - real chain:
+      - a task stuck three times is resumed, runs only `implement` and `test_run`, and finishes with the answer in the bundle;
+      - the same failure after the answer counts as attempt 1 again (`attempts` table and state counts);
+      - an answered question resumes research, with the answer in every later bundle;
+      - no work starts when the record fails;
+      - another escalation's ID is refused, and so is a chain with no checkpoint;
+      - an interrupted resume continues;
+      - a finished resume runs nothing again.
+  - Mutation checks: 20 of 20 caught, each on test_escalation_resume.py with the original restored; `git status` showed only this task's files afterwards. The mutants:
+    - the count ignores reset rows; the reset marks nothing; state counts kept; revise count kept;
+    - the test run reruns itself; a critic block reruns critique;
+    - no commit; not resolved; no answer on the row; statuses untouched; a different answer allowed; an empty answer allowed; the file rewritten every time;
+    - the bundle drops decisions; no decision lookup; dedupe off; answers not live;
+    - another escalation accepted; an interrupted resume not continued; the graph resumed before the record.
+  - `uv run --env-file .env pytest` → `1435 passed, 9 skipped, 1 warning in 177.69s` (skips: builder-image tests; warning: the SDK's pydantic notice, not new). It includes the PostgreSQL migration test (`tests/integration/test_migrations.py`, 5 passed).
+  - `uv run mypy src/` → no issues in 64 files. `mypy --strict` on test_escalation_resume.py passes. `ruff check` and `ruff format --check` pass on src, tests, and hooks.
+  - `alembic check` → no new upgrade operations; the dev database is upgraded to 0006.
+  - Real-pack `factory check` → `READY`. Smoke-pack `factory check` → `READY`.
+- Decisions: 0057. Marked "flag if wrong":
+  - the decision file is named `<escalation-id>.md`, written in the story worktree, and committed on the story branch;
+  - attempts are reset by marking `reset_by`, not deleting (deleting would lose data, which is the owner's call under decision 0056);
+  - the bundle carries the whole story's decisions;
+  - the resume-step exceptions: test run → implement, critic block or revise cap → plan.
+- Issues found: my first `reset_by` used `ON DELETE RESTRICT`, which broke decision 0014's rule. `test_db_models` and the migration test caught it, and it now cascades.
+- Open questions:
+  - New: none beyond the "flag if wrong" items in decision 0057.
+  - Carried over: E2-S3-T1's two, and all of E2-S2-T3's and E2-S2-T1's.
+- Notes for the next task (E2-S6-T1):
+  - Resume a stopped smoke task with `resume_task(graph, escalation_id, answer.text, session_factory=, config=, author=answer.author)`. The task's chain must be built with `RpiContext(answers=RecordedAnswers(sf, run_uuid), decision_lookup=database_decision_lookup(sf))`. The thread is `task_thread(run_id, task_key)`.
+  - Not built yet:
+    - brief §7.10 step 6: an answer that changes an input document needs a pack pull request and a new readiness check;
+    - nothing sets a task or story to `escalated`, or gives the story's slot to the next ready story (scheduler, E3);
+    - `resume_task` is synchronous, like the RPI chains today.
+  - Your local `factory.yaml` still has placeholder `owner`, `release_approver`, and `app_repo` values.
 
 ---
 
