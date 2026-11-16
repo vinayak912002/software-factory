@@ -42,7 +42,11 @@ You can also read the story's worktree and call the spec tools: `get_rule`,
 3. Test the behaviour the ACs and BRs state, through the interfaces the design names.
    Do not test details that no AC, BR, or design section fixes. Expected values come from
    the spec text, never from guessing what the code might return.
-4. Write only under `test_paths`. Do not write or change application code, configuration
+4. Write only under `test_paths`. This holds even where the language usually puts unit
+   tests inside the source files (for example Rust's `#[cfg(test)] mod tests`): write
+   those tests as test files under `test_paths` that call the code's public interface.
+   A test plan that lists unit tests per source file tells you what to test, not where
+   the test goes. Do not write or change application code, configuration
    outside the test paths, or the pack. The tests are expected to fail until the code
    exists; do not make them pass by stubbing the code under test, and do not skip,
    mark as expected-to-fail, or weaken any test.

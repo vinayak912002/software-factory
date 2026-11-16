@@ -26,4 +26,8 @@ Stage 4 writes each story's tests before any RPI run. The test plan is written p
 ## Not done here
 
 - The smoke run's stage 4 still passes through. The test writer joins it once the reviewer (E3-S2-T2) and the lock (E3-S3-T1) exist, so the smoke counts change once.
-- The real pack's test plan puts unit tests in `src/*.rs`. The test writer may write only under the test paths, so those tests must be written as integration tests under `tests/`. Open question for the owner (see the progress log).
+- The real pack's test plan lists unit tests per `src/*.rs` file (Rust's in-source `#[cfg(test)]` style).
+
+## Owner answer (2026-11-17)
+
+Tests are written only under the test paths (option A). In-source test modules are not allowed, because the test lock works on whole paths, and a test inside a file the implementer edits could not be locked. A pack's unit tests are written as test files under the test paths, against the code's public interface. The prompt says so (step 4). No guard or lock change.

@@ -13,6 +13,17 @@ Next task: E3-S2-T2
 
 ---
 
+## 2026-11-17 · E3-S2-T1 · Owner answer: tests only under the test paths · Done
+
+- Commit: see the "E3-S2-T1: record the owner's answer on in-source tests" commit
+- Files changed: src/factory/agents/prompts/test_writer.md (step 4), docs/decisions/0061-test-writer-session.md ("Owner answer" section).
+- Answer: option A. The test writer writes only under the test paths. A pack whose test plan lists unit tests per source file (the real pack's Rust `#[cfg(test)]` style) gets them as test files under `tests/`, against the public interface. In-source test modules are not allowed, because the test lock works on whole paths. No guard or lock change.
+- Checks: `uv run pytest tests/unit/test_write_tests_node.py` → `18 passed in 15.54s` (the prompt change does not affect the tests).
+- Open questions: the E3-S2-T1 question on in-source tests is closed. Carried over: E2-S3-T1's two, and all of E2-S2-T3's and E2-S2-T1's.
+- Notes for the next task (E3-S2-T2): the reviewer's prompt should accept public-API unit tests under `tests/` as meeting a test plan that lists unit tests per source file.
+
+---
+
 ## 2026-11-16 · E3-S2-T1 · Test writer session · Done
 
 - Commit: 129cb01 ("E3-S2-T1: Test writer session")
