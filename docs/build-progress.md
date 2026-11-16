@@ -4,12 +4,63 @@
 |---|---|---|
 | E0 | Done | 13 of 13 |
 | E1 | Done | 16 of 16 |
-| E2 | In progress | 8 of 13 |
+| E2 | In progress | 9 of 13 |
 | E3 | Not started | 0 of 14 |
 | E4 | Not started | 0 of 10 |
 | E5 | Not started | 0 of 5 |
 
-Next task: E2-S4-T4
+Next task: E2-S4-T3
+
+---
+
+## 2026-11-16 · E2-S4-T4 · Connect a stop to its diagnosis, issue, and notification · Done
+
+- Commit: c8a285e ("E2-S4-T4: connect a stop to its diagnosis, issue, and notification")
+- Files changed:
+  - New: src/factory/escalation/flow.py, tests/unit/test_escalation_flow.py, docs/decisions/0054-escalation-flow.md.
+  - Changed: docs/build-plan.md (subtasks ticked; Files names the decision), CLAUDE.md (layout).
+- Design (decision 0054):
+  - `EscalationFlow(config, session_factory, context, plan, runner, record_sink=, on_cost=, on_event=)` is the `RpiContext(on_escalation=...)` sink.
+  - Steps, in order: `database_escalation_sink`, `run_diagnosis`, `IssueSpec.from_escalation`, `create_escalation_issue`, `issue_ref` = file path, `notify_owner(config, issue_message(path))`.
+  - `run()` returns `EscalationOutcome`. `diagnose`, `create_issue`, and `notify` are test seams.
+  - `what_was_tried`: one entry per failed test run `attempt-<n>`, in number order. Checks come from the `attempts` rows (sorted), or from `tests-attempt-<n>.json` when no row names them. The log comes from that file. With no failed test run, there is one entry per RPI session file, in chain order.
+  - `blocked_work`: bare Jira keys. First the tasks blocked directly or through other blocked tasks, then their stories and the stopped task's own, in plan order.
+  - Failures:
+    - A diagnosis that raises gives the labeled "not available" text and a `diagnosis_failed` event.
+    - A failed notification gives a `notification_failed` event and is tried again on the next run of the flow. An unset webhook gives `notification_skipped`.
+    - A failed issue gives an `escalation_issue_failed` event and raises again, so the `escalate` node fails and its rerun tries the issue again.
+  - Repeat-safe: the row is written once, the diagnosis outcome and the issue file are reused, and `issue_ref` is written only if it changed. A sent notification leaves `runs/<run>/github/notifications/<escalation-id>.json`, and a rerun that finds it sends nothing.
+- Checks:
+  - Done-when: `uv run pytest tests/unit/test_escalation_flow.py` → `20 passed in 6.96s`. The smoke-pack test runs SMOKE-3 through the real RPI chain:
+    - Setup: FakeAgentRunner (3 implement sessions that never make the tests pass, then a scripted diagnosis), real worktree and pack snapshot, an executor that fails every pytest command with the same error, `database_attempt_recorder`, `database_record_sink`, and a local webhook.
+    - Result: the task ends `escalated` with `STUCK-RETRY-LIMIT` after 3 test runs. There is one `escalations` row and one issue file at `runs/<run-id>/github/issues/<escalation-id>.json`.
+    - The issue's spec: `STUCK-RETRY-LIMIT`; `what_was_tried` = attempt-1, attempt-2, attempt-3 (3 checks each; 9 `attempts` rows); `SMOKE-4` in `blocked_work`; the labeled diagnosis.
+    - `issue_ref` is the file's path. There is one diagnosis session and one diagnosis record. The webhook got one POST naming the file.
+    - Rerunning the `escalate` node from its checkpointed input adds no row, issue, diagnosis session, record, or notification, and leaves the issue file byte-identical.
+  - Other tests cover:
+    - order: row before diagnosis, then the issue, then the notification;
+    - the real steps' events;
+    - a second escalation gets its own row, issue, and notification;
+    - a question reuses its imported row; a question with no row raises;
+    - failures: a diagnosis that raises, a failed diagnosis session, a notification that raises (the rerun sends once, then never again), the real webhook answering 502 (the message does not name the URL), no webhook, and an issue that cannot be written (raises `STUCK-PERMISSION`, `issue_ref` stays null, the rerun writes it);
+    - live mode against `fake_github`: one GitHub issue, and the notification carries its URL;
+    - `what_was_tried` and `blocked_work` rules.
+  - Mutation checks: 21 of 21 caught, each on test_escalation_flow.py with the original restored; `git status` showed only the new files afterwards.
+    - First pass: 19 of 21. "What was tried empty" was a no-op mutant (`[] or x`), replaced with a real one, which was caught. "Own story left out" exposed a gap: no test put the stopped task's story after another story in plan order. A test was added, and it caught the mutant.
+    - The mutants: no row; diagnosis error or notification error escaping; no `issue_ref`; marker ignored or written when unsent; no attempts entries; no session fallback; blocked work not transitive, empty, or missing the own story or the not-in-plan story; sessions unsorted; passed runs counted; issue failure swallowed; attempts sorted as text; no fallback to the test run's failures; `what_was_tried` empty; notify before `issue_ref`; diagnosis rerun each time; log left out.
+  - `uv run --env-file .env pytest` → `1330 passed, 9 skipped, 1 warning in 162.70s` (skips: builder-image tests; warning: the SDK's pydantic notice, not new).
+  - `uv run mypy src/` → no issues in 61 files. `mypy --strict` on the test file passes. `ruff check` and `ruff format --check` pass on src, tests, and hooks.
+  - Real-pack `factory check` → `READY`. Smoke-pack `factory check` → `READY`.
+- Decisions: 0054. Marked "flag if wrong": the `what_was_tried` format and fallback; `blocked_work` as bare keys that include the task's own story; a failed issue raises instead of letting the task end without one.
+- Issues found: none in earlier code.
+- Open questions:
+  - New: none beyond the "flag if wrong" items in decision 0054.
+  - Carried over: E2-S3-T1's two, and all of E2-S2-T3's and E2-S2-T1's.
+- Notes for the next task (E2-S4-T3):
+  - The issue file is at `escalations.issue_ref` in both modes. In live mode its `github` key holds `{repo, number, url}`. In dry-run mode the answer goes in the file's `answer` and `comments` keys, which `create_*` never rewrites.
+  - The notification marker folder `runs/<run>/github/notifications/` holds only escalation markers so far. Reminders (`reminder_hours`) need their own record if they must not repeat.
+  - No stage node wires `EscalationFlow` yet. `tests/unit/test_escalation_flow.py::test_smoke_task_failing_three_times_ends_with_one_issue` shows the wiring.
+  - Your local `factory.yaml` still has placeholder `owner`, `release_approver`, and `app_repo` values.
 
 ---
 
