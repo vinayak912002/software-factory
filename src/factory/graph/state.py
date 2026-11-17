@@ -48,6 +48,7 @@ RunStatusValue = Literal["pending", "running", "stopped", "done", "failed"]
 StoryStatusValue = Literal["pending", "ready", "in_progress", "escalated", "done"]
 TestsStatusValue = Literal["approved", "locked", "escalated"]
 ReviewStatusValue = Literal["clean", "changes_requested", "escalated"]
+FixStatusValue = Literal["committed", "escalated"]
 TaskStatusValue = Literal[
     "pending", "ready", "in_progress", "awaiting_approval", "escalated", "done"
 ]
@@ -92,6 +93,12 @@ class StoryState(TypedDict):
     or ``escalated``."""
     code_review: NotRequired[str]
     """That round's file, relative to ``workspace_root`` (decision 0068)."""
+    fix_round: NotRequired[int]
+    """The story's latest fix round (decision 0069)."""
+    fix_status: NotRequired[FixStatusValue]
+    """How that round ended: ``committed`` (back to review) or ``escalated``."""
+    code_fix: NotRequired[str]
+    """That fix round's file, relative to ``workspace_root`` (decision 0069)."""
 
 
 class TaskState(TypedDict):

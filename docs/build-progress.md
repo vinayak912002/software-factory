@@ -5,11 +5,51 @@
 | E0 | Done | 13 of 13 |
 | E1 | Done | 16 of 16 |
 | E2 | Done | 13 of 13 |
-| E3 | In progress | 9 of 14 |
+| E3 | In progress | 10 of 14 |
 | E4 | Not started | 0 of 10 |
 | E5 | Not started | 0 of 5 |
 
-Next task: E3-S5-T2
+Next task: E3-S6-T1
+
+---
+
+## 2026-11-17 · E3-S5-T2 · Fix session and fix round counting · Done
+
+- Commit: see the "E3-S5-T2: Fix session and fix round counting" commit
+- Files changed:
+  - New: src/factory/agents/fixer.py, src/factory/agents/prompts/fix.md, tests/unit/test_fix_rounds.py, docs/decisions/0069-fix-rounds.md.
+  - Changed:
+    - src/factory/graph/nodes.py: `make_fix_node` and `make_verify_code_node` (review → fix → review loop), both stage `verify_merge`; the review node's escalation step moved into `_escalate_story`, shared with the fix node.
+    - src/factory/graph/state.py: `StoryState.fix_round`, `fix_status` (`FixStatusValue`), `code_fix`.
+    - src/factory/agents/code_reviewer.py: `read_pull_request(..., base=, head=)`, so the fix bundle shows the reviewed round's PR.
+    - src/factory/checks/watchdog.py: `FIX_STARTED_EVENT` (`fix_session_started`) is not progress.
+    - docs/build-plan.md (subtasks ticked), CLAUDE.md (layout line).
+- Design (decision 0069; all Claude's, "flag if wrong"):
+  - The cap: up to `limits.attempts_per_check` (3) fix rounds run. If the review after the third still has important findings, the story escalates `STUCK-RETRY-LIMIT` (`details.limit: fix_rounds`) and no fourth session starts. This follows the done-when, "after 3 fix rounds the story escalates". The alternative was to escalate at the third `changes_requested` review, after two fixes, as the critic's revise cap does. No new config key.
+  - Fix rounds are counted from the files (`fix_round_for`, `committed_fix_rounds`), with no counter in the state, so a rerun or a crash cannot double-count.
+  - Editable files = the reviewed PR's changed code files (every finding's `file` is one of them). Tests are locked, test runs are blocked, and the session gets the implementer's tools on the `cheap` tier. Any other changed file → `STUCK-POLICY`, no retry, nothing committed.
+  - The bundle holds only the round's important findings (by ID `R<r>-F<n>`), not the minor ones.
+  - The fix session returns a structured `FixReport` `{answers: [{finding, cites, change}]}`. The brief does not list one for this role; it was added so that "address each finding by ID" is checked in code: one answer per important finding, no unknown IDs, and known cites.
+  - Failed try (not done, invalid report, no change) → `fix_invalid`, then a fresh session, up to `attempts_per_check`, then `STUCK-RETRY-LIMIT` (`limit: attempts_per_check`).
+  - The orchestrator commits through `commit_task` on the reviewed `HEAD`, folding the session's own commits. Subject `<story> fix round <k>: address code review round <r>`, with `Addresses:`/`Cites:`/`Session:` lines in the body. The SHA goes into `verified.commit`.
+- Checks:
+  - Done-when: `uv run pytest tests/unit/test_fix_rounds.py` → `14 passed`. Covers:
+    - a committed fix routes back to review: calls reviewer 1 → fix 1 → reviewer 2 (clean); state `review_round` 2/`clean`, `fix_round` 1/`committed`; the commit is on the reviewed HEAD with only `convert.py`, has the right subject, and leaves the worktree clean; cheap tier, `FixReport` schema, and a bundle with only `R1-F1` (the minor finding is left out), the editable files without the test file, and the PR at the reviewed head; the record's `verified.commit` = the SHA; a cheap cost row; one `fix_committed`; a rerun starts nothing and writes no event;
+    - the fix node alone: a rerun reuses the round (no session, no record sent again); the next review is round 2; a clean story gets no fix;
+    - the cap: 4 reviews and 3 fixes, then `fix-4.json` escalated with no sessions, `STUCK-RETRY-LIMIT`, `limit: fix_rounds`, `fix_rounds: 3`, `findings: [R4-F1]`; one story-level row, story row `escalated`, one `on_escalation` (step `fix`, no task), one `code_fix_escalated`; a rerun skips the story;
+    - an unanswered finding → `fix_invalid` and a second session that commits the first session's edit; three no-change sessions → `STUCK-RETRY-LIMIT` (`attempts_per_check`), HEAD unchanged, three records;
+    - an edit to the test file or to a new file → `STUCK-POLICY` with that file, not retried, nothing committed; a `secrets` guard block → `STUCK-SAFETY`;
+    - a session that ran `git commit` itself is folded into the factory's one commit; a crash after git committed (round and commit files lost) is rebuilt with the same commit and no new session;
+    - `check_fix_report` (failed, missing, schema, unanswered, duplicate, unknown ID, bad cites, rule cites accepted); tools, policy, `outside_files`, the start event not counting as watchdog progress; the prompt's rules, its `{finding, cites, change}` keys matching the schema, LF endings.
+  - `uv run pytest` → `1727 passed, 20 skipped` (the skips are the opt-in PostgreSQL, Langfuse, and image tests; the one warning was there before).
+  - `uv run ruff check src/` → `All checks passed!`; `uv run ruff format --check src/` → `84 files already formatted`; `uv run mypy src/` → `Success: no issues found in 75 source files`; `uv run mypy --strict tests/unit/test_fix_rounds.py` (with `MYPYPATH=tests/unit`) → `Success`; `uv run pytest tests/unit/test_review_code_node.py` → `30 passed` after the shared-escalation refactor.
+  - `uv run --env-file .env factory check` → `READY`; smoke-pack `factory check` → `READY`.
+  - Mutation checks: all 8 caught, and both files were restored byte for byte. The first run missed one: "saved round not reused" behaved the same, because saved sessions are reused anyway. A rerun now asserts that no record is sent again, which catches it (1 test fails). The other seven: cap off by one (1 test fails), unanswered finding accepted (2), outside edits allowed (2), record commit dropped (1), minor findings in the bundle (1), no fix in the loop (2), no change accepted (1).
+- Issues found: none.
+- Open questions: none new. Carried over: E2-S3-T1's two, and all of E2-S2-T3's and E2-S2-T1's.
+- Notes for the next task (E3-S6-T1):
+  - Every factory commit on a story branch starts with a Jira key: the test writer's with the story key, each task's `<task-key> <task-id>: ...` (decision 0067), and each fix's `<story-key> fix round <k>: ...`. The traceability check can rely on that.
+  - For E3-S7: `make_verify_code_node` is stage 6's review part (review → fix → review); after it each story is `review_status: clean` or `status: escalated`. The fix session does not run tests, so the merge's test check must catch a fix that broke one. The builder executor must use `fix_tools()`/`fix_policy()` for `Role.FIX`.
 
 ---
 

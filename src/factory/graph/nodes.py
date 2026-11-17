@@ -548,6 +548,35 @@ def all_tasks_done(state: RunState, story_key: str) -> bool:
     )
 
 
+def _escalate_story(
+    session_factory: sessionmaker[Session],
+    request: EscalationRequest,
+    story_id: uuid.UUID | None,
+    events: EventSink,
+    kind: str,
+    what: str,
+    data: dict[str, Any],
+    on_escalation: Callable[[EscalationRequest], None] | None,
+) -> EscalationRef:
+    """Stage 6's story escalation: the row once, ``kind`` when it is new, then
+    ``on_escalation(request)`` on every run. Returns the state's reference."""
+    new, row_status = _record_story_escalation(session_factory, request, story_id)
+    if new:
+        events(
+            kind,
+            f"{what} {request.code.value}: {request.reason}",
+            {"escalation_id": request.escalation_id, "stop_code": request.code.value, **data},
+        )
+    if on_escalation is not None:
+        on_escalation(request)
+    return {
+        "id": request.escalation_id,
+        "kind": "escalation",
+        "status": row_status,
+        "stop_code": request.code.value,
+    }
+
+
 def make_review_code_node(
     config: FactoryConfig,
     session_factory: sessionmaker[Session],
@@ -633,28 +662,16 @@ def make_review_code_node(
             request = escalation_for(review, run_id)
             if request is not None:
                 story_state["status"] = "escalated"
-                new, row_status = _record_story_escalation(
-                    session_factory, request, setup.story_id(run_id, story.key)
+                escalations[request.escalation_id] = _escalate_story(
+                    session_factory,
+                    request,
+                    setup.story_id(run_id, story.key),
+                    events,
+                    CODE_REVIEW_ESCALATED_EVENT,
+                    f"{story.key}: code review escalated",
+                    {"round": review.round},
+                    on_escalation,
                 )
-                if new:
-                    events(
-                        CODE_REVIEW_ESCALATED_EVENT,
-                        f"{story.key}: code review escalated {request.code.value}: "
-                        f"{request.reason}",
-                        {
-                            "escalation_id": request.escalation_id,
-                            "stop_code": request.code.value,
-                            "round": review.round,
-                        },
-                    )
-                escalations[request.escalation_id] = {
-                    "id": request.escalation_id,
-                    "kind": "escalation",
-                    "status": row_status,
-                    "stop_code": request.code.value,
-                }
-                if on_escalation is not None:
-                    on_escalation(request)
             stories[story.key] = story_state
         update: StageUpdate = {"stage": "verify_merge", "stories": stories}
         if escalations:
@@ -664,3 +681,210 @@ def make_review_code_node(
     node.__name__ = "verify_merge"
     node.__qualname__ = "verify_merge"
     return node
+
+
+# --- stage 6: fix rounds (E3-S5-T2) -------------------------------------------------------
+
+
+def make_fix_node(
+    config: FactoryConfig,
+    session_factory: sessionmaker[Session],
+    runner_for: Callable[[str, Path], AgentRunner],
+    *,
+    index: SpecIndex | Callable[[], SpecIndex] | None = None,
+    on_record: RecordSink | None = None,
+    on_cost: CostSink | None = None,
+    on_event: Callable[[str], EventSink] | None = None,
+    on_escalation: Callable[[EscalationRequest], None] | None = None,
+    tracing: Tracing | None = None,
+) -> Node:
+    """Stage 6's fix round: one fix session answers each story's latest review findings.
+
+    Decision 0069. A story gets a fix round when its state is not ``escalated`` or
+    ``done`` and its latest code review (``StoryState.review_round``) ended
+    ``changes_requested``. The node runs :func:`~factory.agents.fixer.fix_story_code`
+    with ``runner_for(story_key, worktree)``; a rerun reuses the saved round.
+
+    The story's state gets ``fix_round``, ``fix_status``, and ``code_fix`` (the round
+    file). ``committed``: the fix moved ``HEAD``, so the next review node run reviews it
+    as a new round (:func:`make_verify_code_node` does that at once). ``escalated`` (the
+    fix-round cap, failed sessions, or a policy stop): as the review node, one open
+    story-level ``escalations`` row (``fix_escalation_id(run, story, fix_round)``), the
+    story row and state ``escalated``, a ``code_fix_escalated`` event when the row is new,
+    then ``on_escalation(request)`` on every run.
+    """
+    from factory.agents.code_reviewer import read_round
+    from factory.agents.fixer import (
+        FIX_ESCALATED_EVENT,
+        escalation_for,
+        fix_story_code,
+        round_path,
+    )
+    from factory.agents.test_writer import StoryTestSpec
+    from factory.graph.worktree import create_worktree, ensure_app_clone
+    from factory.jira.importer import read_run_plan
+
+    setup = _StorySetup(config, session_factory, index, on_record, on_event)
+
+    def node(state: RunState) -> StageUpdate:
+        run_id = state["run_id"]
+        logger.info("run %s: entering stage verify_merge (fix)", run_id)
+        run_plan = read_run_plan(config, run_id)
+        if run_plan is None:
+            raise RuntimeError(f"run {run_id} has no plan.json; stage 3 writes it")
+        stories: dict[str, StoryState] = {}
+        escalations: dict[str, EscalationRef] = {}
+        for story in run_plan.plan.stories:
+            current = state["stories"].get(story.key)
+            if (
+                current is None
+                or current["status"] in _NO_TESTS
+                or current.get("review_status") != "changes_requested"
+                or "review_round" not in current
+            ):
+                continue
+            review = read_round(config, run_id, story.key, current["review_round"])
+            if review is None or review.status != "changes_requested":
+                continue
+            ensure_app_clone(config)
+            worktree = create_worktree(run_id, story.key, config, summary=story.summary)
+            spec = StoryTestSpec.from_plan(run_plan.plan, story.key, setup.spec_index())
+            events = setup.story_events(run_id, story.key)
+            fix = fix_story_code(
+                spec,
+                review,
+                config=config,
+                index=setup.spec_index(),
+                run_id=run_id,
+                worktree=worktree,
+                runner=runner_for(story.key, worktree),
+                on_record=setup.record_sink,
+                on_cost=on_cost,
+                on_event=events,
+                tracing=tracing,
+            )
+            story_state: StoryState = {
+                **current,
+                "fix_round": fix.fix_round,
+                "fix_status": fix.status,
+                "code_fix": setup.rel(round_path(config, run_id, story.key, fix.fix_round)),
+            }
+            request = escalation_for(fix, run_id)
+            if request is not None:
+                story_state["status"] = "escalated"
+                escalations[request.escalation_id] = _escalate_story(
+                    session_factory,
+                    request,
+                    setup.story_id(run_id, story.key),
+                    events,
+                    FIX_ESCALATED_EVENT,
+                    f"{story.key}: fix round {fix.fix_round} escalated",
+                    {"fix_round": fix.fix_round, "review_round": fix.review_round},
+                    on_escalation,
+                )
+            stories[story.key] = story_state
+        update: StageUpdate = {"stage": "verify_merge", "stories": stories}
+        if escalations:
+            update["escalations"] = escalations
+        return update
+
+    node.__name__ = "verify_merge"
+    node.__qualname__ = "verify_merge"
+    return node
+
+
+def make_verify_code_node(
+    config: FactoryConfig,
+    session_factory: sessionmaker[Session],
+    runner_for: Callable[[str, Path], AgentRunner],
+    *,
+    index: SpecIndex | Callable[[], SpecIndex] | None = None,
+    on_record: RecordSink | None = None,
+    on_cost: CostSink | None = None,
+    on_event: Callable[[str], EventSink] | None = None,
+    on_escalation: Callable[[EscalationRequest], None] | None = None,
+    ready: Callable[[RunState, str], bool] = all_tasks_done,
+    tracing: Tracing | None = None,
+) -> Node:
+    """Stage 6's review loop: review, fix, and review again until each story is ``clean``
+    or ``escalated`` (decisions 0068, 0069).
+
+    Each pass runs :func:`make_review_code_node`, then :func:`make_fix_node` for the
+    stories whose review asked for changes; a committed fix routes the story back to
+    review. The fix-round cap ends the loop: after ``limits.attempts_per_check``
+    committed fix rounds, a review that still has important findings escalates the story
+    (``STUCK-RETRY-LIMIT``). Both nodes are repeat-safe, so this one is too. The update
+    holds every story the passes changed.
+    """
+    review = make_review_code_node(
+        config,
+        session_factory,
+        runner_for,
+        index=index,
+        on_record=on_record,
+        on_cost=on_cost,
+        on_event=on_event,
+        on_escalation=on_escalation,
+        ready=ready,
+        tracing=tracing,
+    )
+    fix = make_fix_node(
+        config,
+        session_factory,
+        runner_for,
+        index=index,
+        on_record=on_record,
+        on_cost=on_cost,
+        on_event=on_event,
+        on_escalation=on_escalation,
+        tracing=tracing,
+    )
+    passes = config.limits.attempts_per_check + 2
+
+    def node(state: RunState) -> StageUpdate:
+        current = state
+        stories: dict[str, StoryState] = {}
+        escalations: dict[str, EscalationRef] = {}
+        for _ in range(passes):
+            reviewed = review(current)
+            current = _apply(current, reviewed, stories, escalations)
+            wanting = [
+                key
+                for key, story in reviewed.get("stories", {}).items()
+                if story.get("review_status") == "changes_requested"
+                and story["status"] != "escalated"
+            ]
+            if not wanting:
+                break
+            fixed = fix(current)
+            current = _apply(current, fixed, stories, escalations)
+            changed = fixed.get("stories", {})
+            if not any(
+                k in changed and changed[k].get("fix_status") == "committed" for k in wanting
+            ):
+                break
+        update: StageUpdate = {"stage": "verify_merge", "stories": stories}
+        if escalations:
+            update["escalations"] = escalations
+        return update
+
+    node.__name__ = "verify_merge"
+    node.__qualname__ = "verify_merge"
+    return node
+
+
+def _apply(
+    state: RunState,
+    update: StageUpdate,
+    stories: dict[str, StoryState],
+    escalations: dict[str, EscalationRef],
+) -> RunState:
+    """``state`` with ``update``'s stories and escalations merged in by key (as the
+    graph's reducers do); both are also collected into ``stories``/``escalations``."""
+    stories.update(update.get("stories", {}))
+    escalations.update(update.get("escalations", {}))
+    return {
+        **state,
+        "stories": {**state["stories"], **update.get("stories", {})},
+        "escalations": {**state["escalations"], **update.get("escalations", {})},
+    }

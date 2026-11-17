@@ -308,10 +308,16 @@ def read_pull_request(
     *,
     test_paths: Sequence[str] = DEFAULT_TEST_PATHS,
     max_diff_chars: int = MAX_DIFF_CHARS,
+    base: str | None = None,
+    head: str | None = None,
 ) -> PullRequest:
-    """The story branch checked out in ``worktree``, against ``app_default_branch``."""
-    base = merge_base(worktree, config.app_default_branch)
-    head = head_commit(worktree)
+    """The story branch checked out in ``worktree``, against ``app_default_branch``.
+
+    ``base`` and ``head`` default to the merge base and ``HEAD``; the fix session
+    (E3-S5-T2) passes a review round's own, so it sees the code that round reviewed.
+    """
+    base = base or merge_base(worktree, config.app_default_branch)
+    head = head or head_commit(worktree)
     changed = changed_between(worktree, base, head)
     code = tuple(p for p in changed if not matches_entries(p, test_paths))
     tests = tuple(p for p in changed if matches_entries(p, test_paths))

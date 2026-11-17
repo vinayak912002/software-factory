@@ -91,6 +91,8 @@ TEST_WRITER_STARTED_EVENT: Final = "test_writer_session_started"
 TEST_REVIEWER_STARTED_EVENT: Final = "test_reviewer_session_started"
 #: Written by the code reviewer when its session begins (``factory.agents.code_reviewer``).
 CODE_REVIEWER_STARTED_EVENT: Final = "code_reviewer_session_started"
+#: Written by the fix session when it begins (``factory.agents.fixer``).
+FIX_STARTED_EVENT: Final = "fix_session_started"
 #: Events that are activity but not progress: a resumed step starts its session again
 #: at once, which must not give back the restart (decision 0047).
 NOT_PROGRESS_EVENTS: Final = WATCHDOG_EVENTS | {
@@ -98,6 +100,7 @@ NOT_PROGRESS_EVENTS: Final = WATCHDOG_EVENTS | {
     TEST_WRITER_STARTED_EVENT,
     TEST_REVIEWER_STARTED_EVENT,
     CODE_REVIEWER_STARTED_EVENT,
+    FIX_STARTED_EVENT,
 }
 #: The ``limit`` detail on the watchdog's :class:`StopSignal`.
 LIMIT_NAME: Final = "stall_minutes"

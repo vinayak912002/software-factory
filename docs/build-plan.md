@@ -856,11 +856,11 @@ This plan covers all six epics for building the software factory. Each task is s
 - **Depends on:** E3-S5-T1, E1-S7-T3
 - **Brief sections:** 7.6, 7.10
 - **Subtasks:**
-  - [ ] Write `fix.md` prompt: same permissions as implementation, address each finding by ID, cite requirement IDs; runs on the cheap tier
-  - [ ] Implement `fix_node`: increment fix_round counter, run session, commit, trigger re-review
-  - [ ] At `fix_round == 3`: set stop code `STUCK-RETRY-LIMIT`; escalate
-  - [ ] Save the session's handoff record (§7.8) through `database_record_sink` (E1-S7-T3, decision 0037), with its commit in `verified.commit` when the session commits
-  - [ ] Unit tests: round 1 succeeds → re-review, round 3 → escalate
+  - [x] Write `fix.md` prompt: same permissions as implementation, address each finding by ID, cite requirement IDs; runs on the cheap tier
+  - [x] Implement `fix_node`: increment fix_round counter, run session, commit, trigger re-review
+  - [x] At `fix_round == 3`: set stop code `STUCK-RETRY-LIMIT`; escalate
+  - [x] Save the session's handoff record (§7.8) through `database_record_sink` (E1-S7-T3, decision 0037), with its commit in `verified.commit` when the session commits
+  - [x] Unit tests: round 1 succeeds → re-review, round 3 → escalate
 
 ---
 
