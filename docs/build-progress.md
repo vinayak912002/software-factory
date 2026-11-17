@@ -5,11 +5,48 @@
 | E0 | Done | 13 of 13 |
 | E1 | Done | 16 of 16 |
 | E2 | Done | 13 of 13 |
-| E3 | In progress | 6 of 14 |
+| E3 | In progress | 7 of 14 |
 | E4 | Not started | 0 of 10 |
 | E5 | Not started | 0 of 5 |
 
-Next task: E3-S4-T3
+Next task: E3-S4-T4
+
+---
+
+## 2026-11-17 · E3-S4-T3 · Critic session and critique gate · Done
+
+- Commit: see the "E3-S4-T3: Critic session and critique gate" commit
+- Files changed:
+  - New: src/factory/rpi/critique.py, src/factory/agents/prompts/critic.md, tests/unit/test_critique_gate.py, docs/decisions/0066-critic-session.md.
+  - Changed:
+    - src/factory/rpi/nodes.py: the critique node passes `write_violation(Role.CRITIC, ...)` to `checked(..., written=)` and runs `check_critique` instead of a bare `CritiqueVerdict.model_validate`; an invalid verdict is a `retry` of the critique step; docstring rule.
+    - docs/build-plan.md (subtasks ticked; the `run_critique` subtask reworded, decision 0066 item 2), CLAUDE.md (layout line).
+- Design (decision 0066; all Claude's, "flag if wrong"):
+  - No separate `run_critique`, as with `run_research`/`run_plan`: the chain's critique node already runs, saves, reuses, traces, costs, and retries the session, applies the gate, and writes `plan_reviews` through `on_verdict`.
+  - Read only, the same three layers as the researcher and planner. A critic that changed a file stops with `STUCK-POLICY`, no retry, no `plan_reviews` row.
+  - Citations: each finding's `cites` is any spec-index ID or an engineering rule `<file>#<heading>` from `bundles.engineering_rules` (heading normalized). Design sections, `plan-structure`/`owner`/`test-run`, and free text are refused; the prompt says to cite the AC or BR a design section serves.
+  - Invalid verdict (off-schema, a `block` with a code outside the four allowed or no reason, an uncited finding): no `plan_reviews` row, not counted as a revise, critique rerun in a fresh session with the same bundle (problems not added, so the bundle stays as §7.5 defines it); the `attempts_per_check`-th gives `STUCK-RETRY-LIMIT`.
+- Checks:
+  - Done-when: `uv run pytest tests/unit/test_critique_gate.py` → `36 passed`. Covers:
+    - the prompt's rules (the four block codes and no others, cite, never suggest code, as data, no planner inputs); its `output.*` keys equal the `CritiqueVerdict` fields; LF endings;
+    - a pass on `strong` (`claude-opus-5-5`) with schema `CritiqueVerdict`; the tier follows `factory.yaml`;
+    - each verdict through the chain with a real `plan_reviews` table (SQLite, `database_verdict_sink`): `pass` (with rule-citing findings reaching the implement bundle), `revise` (findings in the next plan bundle; rows for rounds 1 and 2), the third revise → `STUCK-RETRY-LIMIT` with 3 rows, `block` for each of the four codes → escalated with that code and one row;
+    - verdict checks: any spec ID and a configured rule accepted (heading whitespace normalized); unknown ID, design section, unknown rule, `plan-structure`, free text refused, each listed; 11 invalid verdicts (block with `STUCK-RETRY-LIMIT`/`STUCK-LIMIT`/`STUCK-PERMISSION`/no code/no reason, revise without findings, stop code on pass, unknown verdict, extra key, empty cite) refused;
+    - in the chain: an invalid block and an uncited finding each rerun the critique fresh with an identical bundle and write no row; three invalid verdicts → `STUCK-RETRY-LIMIT`, no rows;
+    - fresh session: the critique bundle holds the plan, the rules' exact text, the spec, the test log, and none of `research_note`/`questions`/`note_problems`/`revision`/`approved_plan`/`critic_findings`; with the real record sink and handoff lookup, the task's own research and planner records (saved: 6 rows) and the first verdict never reach a critic bundle;
+    - read only: tools and policy; a write the runner reports and one only git sees each stop with `STUCK-POLICY` and no row; a `secrets` block beats a write;
+    - a critic question pauses the task with its code and no row;
+    - handoff records `<run>/<story>/<task>/critic/1` and `/2` with the summary.
+  - `uv run pytest` → `1654 passed, 20 skipped` (the skips are the opt-in PostgreSQL, Langfuse, and image tests; the one warning was there before this task).
+  - `uv run ruff check src/` → `All checks passed!`; `uv run ruff format --check src/` → all formatted; `uv run mypy src/` → `Success: no issues found in 72 source files`; strict mypy on the new test file → `Success`.
+  - `uv run --env-file .env factory check` → `READY`; smoke-pack `factory check` → `READY`.
+  - Mutation checks: 4 of 4 caught (critic write check off: 2 failed; citation check off: 2 failed; engineering-rule cites dropped: 3 failed; research note added to the critique bundle: 2 failed), each file restored.
+- Issues found: none in the factory. A patch script missed `nodes.py` because the working copy has CRLF endings (`core.autocrlf=true`, index LF); it changed nothing, and the edits were made with the Edit tool. `git diff` shows only the intended lines.
+- Open questions: none new. Carried over: E2-S3-T1's two, and all of E2-S2-T3's and E2-S2-T1's.
+- Notes for the next task (E3-S4-T4):
+  - The implement bundle already holds the approved plan and the critic's findings (`BundleBuilder.implement`; findings from the passing verdict's record, `state["critique"]`).
+  - Wire `critique_tools()`/`critique_policy()` (with the researcher's and planner's) into the real builder executor when it is built; it is still a stub.
+  - Still open from E3-S3-T1: add `lock_check` to each task's `stop_checks` in the real factory wiring.
 
 ---
 

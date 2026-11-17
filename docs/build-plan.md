@@ -816,9 +816,9 @@ This plan covers all six epics for building the software factory. Each task is s
 - **Depends on:** E3-S4-T2
 - **Brief sections:** 7.5, 7.6, 7.10, 7.15, 7.16
 - **Subtasks:**
-  - [ ] Write `critic.md`: check the plan against the quoted ACs, BRs, design sections, and engineering rules; `revise` for anything fixable with specific findings; `block` only for a decision a person must make, naming the stop code; never suggest code
-  - [ ] Implement `run_critique(task, plan, bundle, runner, config)` returning a validated verdict and writing `plan_reviews`
-  - [ ] Unit tests: each verdict, invalid block rejected, findings without citation rejected, fresh session (no prior chat); the session's handoff record is saved (E1-S7-T3)
+  - [x] Write `critic.md`: check the plan against the quoted ACs, BRs, design sections, and engineering rules; `revise` for anything fixable with specific findings; `block` only for a decision a person must make, naming the stop code; never suggest code
+  - [x] Validate the session's verdict: `check_critique` in `src/factory/rpi/critique.py` (schema, then every finding cites a spec ID or an engineering rule), called by the chain's critique node, which is the session runner and writes `plan_reviews` through `on_verdict` (no separate `run_critique`; decision 0066)
+  - [x] Unit tests: each verdict, invalid block rejected, findings without citation rejected, fresh session (no prior chat); the session's handoff record is saved (E1-S7-T3)
 
 #### E3-S4-T4. Implementation session
 - **Goal:** An implementation session on the cheap tier follows the approved plan, edits only the plan's files, never runs the test suite, and commits; the re-plan attempt runs on `implementer_replan_tier`.

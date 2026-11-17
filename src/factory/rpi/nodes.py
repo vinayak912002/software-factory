@@ -19,6 +19,11 @@ Rules the nodes apply (decision 0034):
   stops the task with ``STUCK-POLICY``; the note checks are ``factory.rpi.research``'s.
 - **Read-only planning (decision 0065).** The planner is read-only the same way; the
   plan checks (schema, then structure) are ``factory.rpi.plan``'s.
+- **Read-only critique (decision 0066).** The critic is read-only the same way. Its
+  verdict is checked by ``factory.rpi.critique.check_critique`` (schema, then every
+  finding cites a spec ID or an engineering rule); an invalid verdict writes no
+  ``plan_reviews`` row and runs the critique again in a fresh session with the same
+  bundle, up to ``limits.attempts_per_check`` tries.
 - **Questions.** A session that leaves an unanswered question in the task's questions
   folder pauses the task with the question's stop code.
 - **Stop codes (decision 0044).** Every stop goes through the ``escalate`` node: a node
@@ -121,6 +126,7 @@ from factory.records.sink import (
     git_changes,
     snapshot_worktree,
 )
+from factory.rpi.critique import check_critique
 from factory.rpi.plan import check_plan, check_plan_structure
 from factory.rpi.research import check_research, check_research_note, write_violation
 from factory.rpi.schemas import CritiqueVerdict, ImplementationPlan, ResearchNote
@@ -920,10 +926,16 @@ class _Chain:
             lambda: self.bundles(state).critique(self.spec(state), plan),
         )
         self.record(state, "critique", n)
-        stop = self.checked(state, "critique", n, result, needs_output=True)
+        written = write_violation(Role.CRITIC, self.changed_files(record, result))
+        stop = self.checked(state, "critique", n, result, needs_output=True, written=written)
         if stop is not None:
             return stop
-        verdict = CritiqueVerdict.model_validate(result.structured_output)
+        check = check_critique(
+            result.structured_output, index=self.ctx.index, config=self.ctx.config
+        )
+        if check.verdict is None:
+            return self.retry(state, "critique", n, "; ".join(check.problems))
+        verdict = check.verdict
         findings = [f.model_dump(mode="json") for f in verdict.findings]
         if self.ctx.on_verdict is not None:
             self.ctx.on_verdict(
