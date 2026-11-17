@@ -14,6 +14,9 @@ Rules the nodes apply (decision 0034):
   checks is run again with the problems in its bundle. Either way, after
   ``limits.attempts_per_check`` tries of one step the task escalates with
   ``STUCK-RETRY-LIMIT``.
+- **Read-only research (decision 0064).** A researcher session that changed any file
+  (git's diff when the worktree is snapshotted, and the runner's ``files_changed``)
+  stops the task with ``STUCK-POLICY``; the note checks are ``factory.rpi.research``'s.
 - **Questions.** A session that leaves an unanswered question in the task's questions
   folder pauses the task with the question's stop code.
 - **Stop codes (decision 0044).** Every stop goes through the ``escalate`` node: a node
@@ -116,6 +119,7 @@ from factory.records.sink import (
     git_changes,
     snapshot_worktree,
 )
+from factory.rpi.research import check_research, check_research_note, write_violation
 from factory.rpi.schemas import CritiqueVerdict, ImplementationPlan, ResearchNote
 from factory.rpi.test_runner import (
     ContainerExecutor,
@@ -408,45 +412,6 @@ class RpiNode(Protocol):
 # --- code checks ---------------------------------------------------------------------
 
 
-def _safe_relative(path: str) -> bool:
-    parts = path.split("/")
-    return (
-        bool(path)
-        and "\\" not in path
-        and not path.startswith("/")
-        and ":" not in parts[0]
-        and all(p not in ("", ".", "..") for p in parts)
-    )
-
-
-def check_research_note(
-    note: ResearchNote, index: SpecIndex, task: Task, worktree: Path
-) -> list[str]:
-    """§7.15 step 2: every ID and section resolves; every path exists or is a task file."""
-    problems: list[str] = []
-    for ident in note.ids:
-        try:
-            index.get_by_id(ident)
-        except SpecLookupError:
-            problems.append(f"ID {ident} is not in the spec index")
-    for section in note.sections:
-        try:
-            index.get_section(section.file, section.heading)
-        except SpecLookupError:
-            problems.append(f"section {section.file}#{section.heading} is not in the spec index")
-    root = worktree.resolve()
-    for path in note.code_files:
-        if path in task.files:
-            continue
-        if not _safe_relative(path):
-            problems.append(f"code file {path!r} is not a relative path inside the worktree")
-            continue
-        target = (root / path).resolve()
-        if not target.is_relative_to(root) or not target.exists():
-            problems.append(f"code file {path} does not exist and is not one of the task's files")
-    return problems
-
-
 def check_plan_structure(plan: ImplementationPlan, task: Task, index: SpecIndex) -> list[str]:
     """§7.15 step 3: files, test IDs, and cited IDs stay inside the task."""
     problems: list[str] = []
@@ -731,12 +696,19 @@ class _Chain:
             return False
         return True
 
-    def after_session(self, state: RpiState, result: SessionResult) -> StopSignal | None:
-        """Questions (imported first, decision 0029) and guard blocks; SAFETY wins."""
+    def after_session(
+        self, state: RpiState, result: SessionResult, written: StopSignal | None = None
+    ) -> StopSignal | None:
+        """Questions (imported first, decision 0029) and guard blocks; SAFETY wins.
+
+        ``written`` is a read-only session's changed files (decision 0064); it comes
+        before a question or a non-SAFETY guard block.
+        """
         folder = questions_dir(self.rpi_dir(state))
         importer = self.ctx.question_importer
         imported = importer(folder) if importer is not None else None
         found = (
+            written,
             from_questions(folder, self.ctx.answers, self.is_known_id, imported),
             from_guard_blocks(result.guard_blocks),
         )
@@ -803,11 +775,23 @@ class _Chain:
             "next_step": step,
         }
 
+    def changed_files(self, record: Path, result: SessionResult) -> list[str]:
+        """The files session ``record`` changed: git's diff when the worktree was
+        snapshotted, and whatever the runner reported."""
+        changes = _read_json(record).get("worktree") or {}
+        return sorted({*changes.get("filesChanged", []), *result.files_changed})
+
     def checked(
-        self, state: RpiState, step: RpiStep, n: int, result: SessionResult, needs_output: bool
+        self,
+        state: RpiState,
+        step: RpiStep,
+        n: int,
+        result: SessionResult,
+        needs_output: bool,
+        written: StopSignal | None = None,
     ) -> RpiUpdate | None:
         """An update that stops or retries after a session, or ``None`` if it is usable."""
-        signal = self.after_session(state, result)
+        signal = self.after_session(state, result, written)
         if signal is not None:
             if signal.detector == "question":
                 signal = replace(
@@ -897,12 +881,15 @@ class _Chain:
             lambda: self.bundles(state).research(self.spec(state), state["note_problems"]),
         )
         self.record(state, "research", n)
-        stop = self.checked(state, "research", n, result, needs_output=True)
+        written = write_violation(Role.RESEARCHER, self.changed_files(record, result))
+        stop = self.checked(state, "research", n, result, needs_output=True, written=written)
         if stop is not None:
             return stop
-        note = ResearchNote.model_validate(result.structured_output)
-        problems = check_research_note(note, self.ctx.index, self.ctx.task, self.ctx.worktree)
-        if problems:
+        check = check_research(
+            result, index=self.ctx.index, task=self.ctx.task, worktree=self.ctx.worktree
+        )
+        if not check.accepted:
+            problems = list(check.problems)
             return self.retry(state, "research", n, "; ".join(problems), note_problems=problems)
         return {
             "sessions": {**state["sessions"], "research": n},

@@ -5,11 +5,46 @@
 | E0 | Done | 13 of 13 |
 | E1 | Done | 16 of 16 |
 | E2 | Done | 13 of 13 |
-| E3 | In progress | 4 of 14 |
+| E3 | In progress | 5 of 14 |
 | E4 | Not started | 0 of 10 |
 | E5 | Not started | 0 of 5 |
 
-Next task: E3-S4-T1
+Next task: E3-S4-T2
+
+---
+
+## 2026-11-17 · E3-S4-T1 · Researcher session · Done
+
+- Commit: see the "E3-S4-T1: Researcher session" commit
+- Files changed:
+  - New: src/factory/rpi/research.py, src/factory/agents/prompts/researcher.md, tests/unit/test_research_session.py, docs/decisions/0064-researcher-session.md.
+  - Changed:
+    - src/factory/rpi/nodes.py: `check_research_note` moved to `rpi.research` (still exported); the research node uses `check_research` and passes `write_violation(...)` to `checked(..., written=)`; `after_session` takes `written`; new `changed_files(record, result)`; docstring rule.
+    - docs/build-plan.md (subtasks ticked; the `run_research` subtask reworded, decision 0064 item 2), CLAUDE.md (layout line).
+- Design (decision 0064; all Claude's, "flag if wrong"):
+  - No separate `run_research`: the chain's research node (decision 0034) already runs, saves, reuses, traces, costs, and retries the session. `research.py` holds the researcher's own parts: read-only tools, guard policy, the note check, and the write check.
+  - Read only in three layers: tools `read_file`/`list_directory`/`glob`/`grep` plus the spec MCP tools; `research_policy` with nothing editable; and after the session, any changed file (git's diff when snapshotted, plus the runner's `files_changed`) stops the task with `STUCK-POLICY`, not a retry (as decision 0062 did for the test reviewer). Git-ignored files do not count.
+  - Stop order: SAFETY still wins; otherwise a write comes before a raised question or another guard block.
+  - The tier is whatever `factory.yaml` gives `researcher` (`moderate` in the template).
+- Checks:
+  - Done-when: `uv run pytest tests/unit/test_research_session.py` → `34 passed`. Covers:
+    - the prompt's rules, and that its `output.*` keys equal the `ResearchNote` fields;
+    - a valid note accepted on `moderate` (`claude-sonnet-5-5`) with schema `ResearchNote`, reaching the plan bundle with exact text; the tier follows `factory.yaml`;
+    - unknown ID, unknown section or file, a missing path, `..`, absolute, drive-letter, and backslash paths all refused; off-schema and missing output refused; every problem listed;
+    - an unknown ID is retried with `previous_note_problems`; a path outside the repo is retried until `attempts_per_check`, then `STUCK-RETRY-LIMIT`, with one record per try;
+    - read-only tools and policy; writes the runner reports, writes only git sees, and a commit each give `STUCK-POLICY` with no retry; ignored files do not count; a write beats a question; a `secrets` block beats a write;
+    - a raised question pauses the task with its code and `question_id`; an answered question reaches the next research bundle;
+    - the session's handoff record `<run>/<story>/<task>/researcher/1` is saved with the agent's summary.
+  - `uv run pytest` → `1589 passed, 20 skipped` (the skips are the opt-in PostgreSQL, Langfuse, and image tests; the one warning was there before this task).
+  - `uv run ruff check src/` → `All checks passed!`; `uv run ruff format --check src/` → `74 files already formatted`; `uv run mypy src/` → `Success: no issues found in 70 source files`; strict mypy on the new test file → `Success`.
+  - `uv run --env-file .env factory check` → `READY`; smoke-pack `factory check` → `READY`.
+  - Mutation checks: 6 of 6 caught (write check off; runner's list ignored; git diff ignored; question before write; note check skipped; task-file shortcut removed), each file restored byte for byte.
+- Issues found: none in the factory. One test first reused the previous chain's saved session in the same run folder; it was split into two tests.
+- Open questions: none new. Carried over: E2-S3-T1's two, and all of E2-S2-T3's and E2-S2-T1's.
+- Notes for the next task (E3-S4-T2):
+  - The planner is read-only too (§7.6): pass `written=write_violation(Role.PLANNER, self.changed_files(record, result))` to `checked` in the plan node, as the research node does.
+  - Wire `research_tools()` and `research_policy()` (and the planner's equivalents) into the real builder executor when it is built; it is still a stub.
+  - Still open from E3-S3-T1: add `lock_check` to each task's `stop_checks` in the real factory wiring.
 
 ---
 

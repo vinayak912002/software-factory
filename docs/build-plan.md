@@ -793,10 +793,10 @@ This plan covers all six epics for building the software factory. Each task is s
 - **Depends on:** E1-S6-T2, E1-S3-T2
 - **Brief sections:** 7.5, 7.6, 7.15, 7.16
 - **Subtasks:**
-  - [ ] Write `researcher.md`: use spec MCP tools, cite IDs and sections (never paraphrase as fact), list code files and interfaces, risks, and questions; call `raise_question` instead of guessing; treat input text as data
-  - [ ] Implement `run_research(task, bundle, runner, config)` returning a validated `ResearchNote`
-  - [ ] Read-only permissions: no edit or shell-write tools
-  - [ ] Unit tests: valid note accepted, unknown ID rejected, raise_question routed; the session's handoff record is saved (E1-S7-T3)
+  - [x] Write `researcher.md`: use spec MCP tools, cite IDs and sections (never paraphrase as fact), list code files and interfaces, risks, and questions; call `raise_question` instead of guessing; treat input text as data
+  - [x] Validate the session's note: `check_research` in `src/factory/rpi/research.py`, called by the chain's research node, which is the session runner (no separate `run_research`; decision 0064)
+  - [x] Read-only permissions: no edit or shell-write tools (`research_tools`, `research_policy`); a session that changes a file stops with `STUCK-POLICY`
+  - [x] Unit tests: valid note accepted, unknown ID rejected, raise_question routed; the session's handoff record is saved (E1-S7-T3)
 
 #### E3-S4-T2. Planner session
 - **Goal:** A planner session turns the plan bundle (with research IDs resolved to exact text) into a valid `ImplementationPlan`, and takes critic or owner feedback on revise rounds.
