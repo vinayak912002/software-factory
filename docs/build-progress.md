@@ -5,13 +5,23 @@
 | E0 | Done | 13 of 13 |
 | E1 | Done | 16 of 16 |
 | E2 | Done | 13 of 13 |
-| E3 | In progress | 11 of 14 |
+| E3 | In progress | 11 of 13 |
 | E4 | Not started | 0 of 10 |
-| E5 | Not started | 0 of 5 |
+| E5 | Not started | 0 of 6 |
 
 Next task: E3-S7-T3
 
 ---
+
+## 2026-11-17 · E3-S7-T1 → E5-S5-T1 · Parallel stories run last · Plan change
+
+- Commit: see the "Plan change: parallel stories run last" commit
+- Files changed: docs/build-plan.md, docs/decisions/0072-parallel-stories-last.md
+- What changed: the owner wants parallel stories only after the factory has been tested with the real input pack and real model output. Parallel story execution (was E3-S7-T1) is now E5-S5-T1, the last task of the plan, depending also on E4-S4-T1 (FT-01 on the input pack), E5-S1-T2 (full fault suite), and E5-S4-T1. Goal, done-when, and subtasks are unchanged. E3 now has 13 tasks, E5 has 6. Supersedes decision 0071 item 2; stories still run one at a time until then.
+- Checks: docs only; no code changed. No FT in the pack and no epic done criterion needs parallel stories (checked the plan's done-criteria table and the pack).
+- Issues found: none.
+- Open questions: none new.
+- Notes for the next task (E3-S7-T3): unchanged from the entry below.
 
 ## 2026-11-17 · E3-S7 order · One story before parallel stories · Plan change
 

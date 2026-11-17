@@ -719,7 +719,7 @@ This plan covers all six epics for building the software factory. Each task is s
 
 ---
 
-## E3. Jira import, tests, RPI sessions and critique gate, reviewer, fix rounds, traceability, parallel stories, merging
+## E3. Jira import, tests, RPI sessions and critique gate, reviewer, fix rounds, traceability, merging
 
 ### E3-S1. Jira plan import
 
@@ -880,23 +880,10 @@ This plan covers all six epics for building the software factory. Each task is s
 
 ---
 
-### E3-S7. Parallel stories and PR merging
-
-#### E3-S7-T1. Parallel story execution
-- **Order (plan change, decision 0071):** runs last in E3, after E3-S7-T2. Until then the factory builds one story at a time, end to end.
-- **Goal:** The graph runs up to `stories_in_progress` stories in parallel using LangGraph's map-reduce or parallel branch pattern.
-- **Files:** `src/factory/graph/builder.py`, `src/factory/graph/nodes.py`, `tests/unit/test_parallel_stories.py`
-- **Done when:** `uv run pytest tests/unit/test_parallel_stories.py` passes; three stories run concurrently with FakeAgentRunner; a story slot freed by escalation is immediately filled by the next ready story.
-- **Depends on:** E3-S5-T2, E2-S1-T2
-- **Brief sections:** 7.1
-- **Subtasks:**
-  - [ ] Implement story slot manager: `available_slots = stories_in_progress - active_story_count`
-  - [ ] Wire parallel branches in LangGraph using fan-out/fan-in on ready story list
-  - [ ] Dependency resolution: a story only starts when all its dependency stories are merged
-  - [ ] Unit tests with FakeAgentRunner: 3 concurrent, slot freed on escalation, dep ordering
+### E3-S7. PR merging (parallel stories moved to E5-S5-T1, decision 0072)
 
 #### E3-S7-T3. Run agent sessions inside the builder container
-- **Goal:** `BuilderContainerExecutor` (a `NotImplementedError` stub since decision 0026) starts one agent session in the builder image with the §7.13 mounts and returns its `ExecutionOutcome`, so real-model sessions can run (decision 0052). Runs before E3-S7-T2 (E3-S7-T1 moved after E3-S7-T2, decision 0071).
+- **Goal:** `BuilderContainerExecutor` (a `NotImplementedError` stub since decision 0026) starts one agent session in the builder image with the §7.13 mounts and returns its `ExecutionOutcome`, so real-model sessions can run (decision 0052). Runs before E3-S7-T2 (parallel stories moved to E5-S5-T1, decisions 0071, 0072).
 - **Files:** `src/factory/agents/container_executor.py`, `src/factory/agents/openhands_runner.py`, `containers/builder/Dockerfile`, `tests/unit/test_container_executor.py`, `tests/integration/test_container_session.py`, `docs/decisions/NNNN-container-session-protocol.md` (next free number)
 - **Done when:** `uv run pytest tests/unit/test_container_executor.py` passes; the `docker run` arguments mount exactly the story's worktree at `/workspace`, the pack snapshot at `/pack` read-only, the task's bundle at `/bundle` read-only, and the questions folder (decision 0029), run as the non-root `builder` user, never mount the Docker socket, and pass only the short-lived proxy session key (no other secret); with `FACTORY_TEST_BUILDER_IMAGE=factory-builder`, `uv run pytest tests/integration/test_container_session.py` runs one scripted session (an SDK `TestLLM`, no real model call and no spend) in the real image and gets back its structured output, `tool_calls`, and `guard_blocks`; a session that hangs is stopped at its timeout and its container removed.
 - **Depends on:** E1-S2-T2, E1-S5-T2, E1-S6-T1, E1-S8-T1
@@ -1078,7 +1065,7 @@ This plan covers all six epics for building the software factory. Each task is s
 
 ---
 
-## E5. Full fault suite, scorecard, cost reports, dashboards, documentation
+## E5. Full fault suite, scorecard, cost reports, dashboards, documentation, parallel stories
 
 ### E5-S1. Full fault suite command
 
@@ -1154,6 +1141,23 @@ This plan covers all six epics for building the software factory. Each task is s
 
 ---
 
+### E5-S5. Parallel stories (run last; decision 0072)
+
+#### E5-S5-T1. Parallel story execution (formerly E3-S7-T1)
+- **Order (plan change, decisions 0071, 0072):** the last task of the plan, after the factory has run on the real input pack with real model output (FT-01, E4-S4-T1; full fault suite, E5-S1-T2). Until then the factory builds one story at a time, end to end.
+- **Goal:** The graph runs up to `stories_in_progress` stories in parallel using LangGraph's map-reduce or parallel branch pattern.
+- **Files:** `src/factory/graph/builder.py`, `src/factory/graph/nodes.py`, `tests/unit/test_parallel_stories.py`
+- **Done when:** `uv run pytest tests/unit/test_parallel_stories.py` passes; three stories run concurrently with FakeAgentRunner; a story slot freed by escalation is immediately filled by the next ready story.
+- **Depends on:** E3-S5-T2, E2-S1-T2, E4-S4-T1, E5-S1-T2, E5-S4-T1
+- **Brief sections:** 7.1
+- **Subtasks:**
+  - [ ] Implement story slot manager: `available_slots = stories_in_progress - active_story_count`
+  - [ ] Wire parallel branches in LangGraph using fan-out/fan-in on ready story list
+  - [ ] Dependency resolution: a story only starts when all its dependency stories are merged
+  - [ ] Unit tests with FakeAgentRunner: 3 concurrent, slot freed on escalation, dep ordering
+
+---
+
 ## Open questions (to answer before the relevant epic)
 
 The following items are unclear or not fully specified in `docs/factory-brief.md`. They must be resolved before the epics that depend on them.
@@ -1172,3 +1176,4 @@ The following items are unclear or not fully specified in `docs/factory-brief.md
 | Q10 | ~~May a task's `testIds` use slice tags such as `@AC-017:api` (a subset of the AC's tests, named in the test title), so early tasks in a story can pass before the story's full AC tests?~~ **Answered 2026-11-12:** yes; `@AC-xxx:<slice>` tags, written into test names (docs/decisions/0011). | — |
 | Q11 | ~~Should the plan check's "fits the code structure" rule allow root project files (`package.json`, `tsconfig.json`, `Dockerfile`, `docker-compose.yml`, `.github/workflows/`, `scripts/`, and similar) that the pack requires but the code structure document does not list?~~ **Answered 2026-11-12:** yes, through `plan_checks.allowed_root_files` globs in `factory.yaml` (docs/decisions/0011). | — |
 | Q12 | ~~§7.14 says every task lists its BR IDs, but some ACs cite no BR. Allow an empty (`null`) Business rules field when the task's ACs cite none?~~ **Answered 2026-11-12:** yes, but a task must cite every BR its ACs cite, checked in code (docs/decisions/0011). | — |
+
