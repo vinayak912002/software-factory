@@ -40,6 +40,7 @@ from test_e2e_smoke import (
     CONVERT_NOTE,
     ENV,
     SCRIPTS,
+    STAGE4_SESSIONS,
     STORY,
     SmokeExecutor,
     done,
@@ -125,6 +126,7 @@ def test_ft09_task_budget_stop_escalates_waits_and_resumes(
     assert state["tasks"][CONVERT]["status"] == "escalated"
     assert state["stories"][STORY]["status"] == "escalated"
     assert sessions(factory) == [
+        *STAGE4_SESSIONS,
         (CONVERT, Role.RESEARCHER, "moderate"),
         (CONVERT, Role.DIAGNOSIS, "moderate"),
     ]
@@ -155,7 +157,7 @@ def test_ft09_task_budget_stop_escalates_waits_and_resumes(
     # Other tasks do not start while the issue is unanswered: a rerun adds nothing.
     state = run_to_end(factory, run_id)
     assert state["tasks"][AUDIT]["status"] == "pending"
-    assert [s[0] for s in sessions(factory)] == [CONVERT, CONVERT]
+    assert [s[0] for s in sessions(factory)] == [STORY, STORY, CONVERT, CONVERT]
     assert len(escalation_rows(engine)) == 1 and issue_files(config, run_id) == [path]
     assert check_issue(path, config, remind=False).answer is None
 

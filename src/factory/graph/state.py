@@ -46,7 +46,7 @@ STAGES: tuple[Stage, ...] = (
 
 RunStatusValue = Literal["pending", "running", "stopped", "done", "failed"]
 StoryStatusValue = Literal["pending", "ready", "in_progress", "escalated", "done"]
-TestsStatusValue = Literal["approved", "escalated"]
+TestsStatusValue = Literal["approved", "locked", "escalated"]
 TaskStatusValue = Literal[
     "pending", "ready", "in_progress", "awaiting_approval", "escalated", "done"
 ]
@@ -78,9 +78,12 @@ class StoryState(TypedDict):
     tests_result: NotRequired[str]
     """That round's result file, relative to ``workspace_root`` (decision 0061)."""
     tests_status: NotRequired[TestsStatusValue]
-    """Where the story's stage-4 chain ended: ``approved`` or ``escalated`` (decision 0062)."""
+    """Where the story's stage-4 chain ended: ``approved``, then ``locked`` once its tests
+    are locked (decision 0063), or ``escalated`` (decision 0062)."""
     tests_review: NotRequired[str]
     """The last test-reviewer verdict file, relative to ``workspace_root`` (decision 0062)."""
+    tests_lock: NotRequired[str]
+    """The story's test lock file, relative to ``workspace_root`` (decision 0063)."""
 
 
 class TaskState(TypedDict):

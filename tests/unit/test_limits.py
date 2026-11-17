@@ -392,6 +392,26 @@ def test_usd_keeps_digits_that_two_decimals_would_hide(value: float, text: str) 
     assert usd(value) == text
 
 
+def test_run_clock_reason_shows_seconds_below_a_minute(
+    tmp_path: Path, limits: LimitsConfig
+) -> None:
+    """FT-10: 0.1 min would hide both a 3.6 s limit and a 4 s elapsed time."""
+    at = [datetime(2026, 1, 1, tzinfo=UTC)]
+    small = limits.model_copy(update={"run_hours": 0.001})
+    clock = RunClock(small, TimerStore(tmp_path / "t.json"), lambda: at[0])
+    clock.start()
+    at[0] += timedelta(seconds=4)
+    stop = clock.limit_reached()
+    assert stop is not None
+    assert stop.reason == "run working time 4.0 s reached run_hours (3.6 s); no new work starts"
+    big = limits.model_copy(update={"run_hours": 1})
+    clock = RunClock(big, TimerStore(tmp_path / "u.json"), lambda: at[0])
+    clock.start()
+    at[0] += timedelta(minutes=90)
+    stop = clock.limit_reached()
+    assert stop is not None and "90.0 min reached run_hours (60.0 min)" in stop.reason
+
+
 def test_cost_rows_are_written_once_per_session_with_role_tier_and_model(
     factory: sessionmaker[Session], run_id: uuid.UUID, limits: LimitsConfig
 ) -> None:

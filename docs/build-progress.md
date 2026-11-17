@@ -5,11 +5,57 @@
 | E0 | Done | 13 of 13 |
 | E1 | Done | 16 of 16 |
 | E2 | Done | 13 of 13 |
-| E3 | In progress | 3 of 14 |
+| E3 | In progress | 4 of 14 |
 | E4 | Not started | 0 of 10 |
 | E5 | Not started | 0 of 5 |
 
-Next task: E3-S3-T1
+Next task: E3-S4-T1
+
+---
+
+## 2026-11-17 · E3-S3-T1 · Lock tests after reviewer approval; smoke-pack FT-10 · Done
+
+- Commit: see the "E3-S3-T1: Lock tests after reviewer approval; smoke-pack FT-10" commit
+- Owner decisions (asked this session; the recommended option chosen both times), recorded in decision 0063:
+  - The lock is held by the factory: `runs/<run>/tests/<story>/lock.json` plus the story state. No sentinel file in the worktree.
+  - FT-10 follows the pack's `factory-tests/FT-10.md` (run clock limit), as decision 0058 did for FT-02/03/08/09. The plan's locked-tests scenario is still tested, but not under the name FT-10. Plan change: the E3-S3-T1 entry in docs/build-plan.md is rewritten.
+- Files changed:
+  - New: src/factory/checks/test_lock.py, tests/unit/test_lock_tests_node.py, tests/fault_injection/test_ft10.py, docs/decisions/0063-test-lock.md.
+  - Changed:
+    - src/factory/graph/nodes.py: `make_review_tests_node` locks by default (`lock_tests=` still overrides and may return the lock file); the story state gets `tests_lock` and `tests_status: locked`.
+    - src/factory/graph/state.py: `TestsStatusValue` adds `locked`; `StoryState.tests_lock`.
+    - src/factory/checks/limits.py: stop-reason durations under one minute are shown in seconds.
+    - tests/integration/test_e2e_smoke.py: the smoke run runs the full stage 4 (writer, reviewer, lock) and `lock_check`; `SmokeFactory.make_runner` and `SmokeFactory.now`; a new test for an implementer touching locked tests.
+    - tests/integration/test_tracing.py, tests/fault_injection/test_ft09.py: the two extra stage-4 sessions.
+    - tests/unit/test_limits.py, docs/build-plan.md, CLAUDE.md (layout line).
+  - `hooks/guard_edit.py` is unchanged: it already blocks locked test paths when the policy says so (decision 0032).
+- Design (decision 0063; items 1–8 are Claude's, "flag if wrong"):
+  - `lock_story_tests` records `HEAD`, the test paths, and the SHA-256 of each test file. It refuses uncommitted test files and stories with no test files. It keeps an existing lock and never re-locks. It writes one `tests_locked` event.
+  - `lock_check` is a `StopCheck`, so it runs before every RPI step. It gives `STUCK-POLICY` when a test file was added, changed, or removed since the lock, and also when there is **no lock at all**, so stage 5 never runs on unapproved tests.
+  - `story_policy(config, role, *, run_id, story_key, plan_files=)`: before the lock only the test writer may edit tests; after it, nobody may.
+  - FT-10 runs on a fake clock that moves one second per session. SMOKE-3 stops with `STUCK-LIMIT` before its plan-structure check (4.0 s against 3.6 s). The diagnosis session counts as working time, so the clock pauses at 5 s.
+- Checks:
+  - Done-when: `uv run pytest tests/unit/test_lock_tests_node.py` → `23 passed`. Covers:
+    - the node locks approved tests (file, state, event, commit = the writer's commit), is repeat-safe, does not re-lock, and never locks an escalated story;
+    - uncommitted files (changed, untracked, staged, deleted) are refused;
+    - `lock_changes`/`lock_check` find changes, additions, deletions, a new `conftest.py`, and committed changes, ignore source-only changes, and stop a story with no lock;
+    - policies per role before and after the lock;
+    - the real `hooks/guard_edit.py` allows the writer's edit before the lock and blocks a file-editor edit and a shell redirect into `tests/` after it (exit 2, rule `tests-locked`), for the writer and the implementer; the SDK hook event becomes a guard block, a `STUCK-POLICY` stop, and a `guard_blocked` event row.
+  - Done-when: `uv run pytest tests/fault_injection/test_ft10.py` → `1 passed`. `STUCK-LIMIT`; the issue's raw error is `run working time 4.0 s reached run_hours (3.6 s); no new work starts`, with `elapsed_seconds`/`limit_seconds`; waiting for the owner adds no time; a rerun starts nothing and a fresh task's check stops at once; after the owner raises `run_hours` in both places and answers, SMOKE-3 resumes at the stopped step and the next pass builds SMOKE-4.
+  - `uv run pytest tests/integration/test_e2e_smoke.py` → `13 passed, 1 skipped`. Includes the new test: an implementer edit to a locked test stops at `test_run` before the tests run; a reported tests-locked guard block stops at `implement`; SMOKE-4 never starts.
+  - Full suite: `uv run pytest` → `1555 passed, 20 skipped` (the skips are the opt-in PostgreSQL, Langfuse, and image tests).
+  - `uv run ruff check src/` → `All checks passed!`; `uv run ruff format --check src/` → `72 files already formatted`; `uv run mypy src/` → `Success: no issues found in 69 source files`; strict mypy on the new and changed test files → `Success`.
+  - `uv run --env-file .env factory check` → `READY`; smoke-pack `factory check` → `READY`.
+  - Mutation checks: 11 of 11 caught, each file restored byte for byte: changed files not reported; no lock passes the check; uncommitted tests locked; lock rewritten every run; policy ignores the lock; other roles unlocked before the lock; untracked test files ignored; node skips the default lock; state not updated; durations back to minutes; smoke run without the lock check.
+- Issues found:
+  - The run-clock reason printed `0.1 min reached run_hours (0.1 min)` for FT-10, which states neither value. It is fixed (seconds under a minute), as decision 0058 did for USD.
+  - The plan's sentinel design would have put the lock where agents can edit it (owner chose the factory-held lock).
+- Open questions: none new. Carried over: E2-S3-T1's two, and all of E2-S2-T3's and E2-S2-T1's.
+- Notes for the next task (E3-S4-T1):
+  - Add `lock_check(config, run_id, story, worktree)` to each task's `RpiContext.stop_checks` wherever the real factory wires the RPI chain; the smoke harness shows how.
+  - The real builder executor (still a stub) should write `story_policy(...)` to `/bundle/guard-policy.json` before each session.
+  - The smoke run now has 12 sessions and records; the oldest 10 records are trimmed, and each task's bundles carry the two story-level stage-4 records.
+  - Not done here (decision 0063): resuming a task stopped by the lock check needs a person to restore the test file first.
 
 ---
 

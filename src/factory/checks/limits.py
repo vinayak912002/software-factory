@@ -386,7 +386,15 @@ class StoryTimer:
 
 
 def _minutes(delta: timedelta) -> str:
-    return f"{delta.total_seconds() / 60:.1f} min"
+    """A duration for a stop reason: minutes, or seconds below one minute.
+
+    ``0.1 min`` would hide a 3.6-second limit and a 4-second elapsed time behind the
+    same text, so an issue would not state them (FT-10).
+    """
+    seconds = delta.total_seconds()
+    if abs(seconds) < 60:
+        return f"{seconds:.1f} s"
+    return f"{seconds / 60:.1f} min"
 
 
 def usd(value: float) -> str:

@@ -392,19 +392,23 @@ def make_review_tests_node(
     on_cost: CostSink | None = None,
     on_event: Callable[[str], EventSink] | None = None,
     on_escalation: Callable[[EscalationRequest], None] | None = None,
-    lock_tests: Callable[[str, Path], None] | None = None,
+    lock_tests: Callable[[str, Path], Path | None] | None = None,
     tracing: Tracing | None = None,
 ) -> Node:
-    """The stage-4 node: each story's tests are written, reviewed, and approved (decision 0062).
+    """The stage-4 node: each story's tests are written, reviewed, approved, and locked.
+
+    Decisions 0062 (review) and 0063 (lock).
 
     For each story (as :func:`make_write_tests_node` picks them) the node walks
     :func:`~factory.agents.test_reviewer.run_story_tests` with one
     ``runner_for(story_key, worktree)``: write, review in a fresh read-only session,
     rewrite once on a rejection, and escalate on a second.
 
-    - Approved: the story's state gets ``tests_status: approved``, and ``lock_tests(story,
-      worktree)`` is called when given (the lock is E3-S3-T1's), on every run, so it must
-      be repeat-safe.
+    - Approved: the story's state gets ``tests_status: approved``, then ``lock_tests(story,
+      worktree)`` runs on every run, so it must be repeat-safe. The default is
+      :func:`~factory.checks.test_lock.lock_story_tests` with the story's event sink; a
+      returned lock file goes into the state as ``tests_lock`` (relative to
+      ``workspace_root``) with ``tests_status: locked``.
     - Escalated: one open ``escalations`` row for the story (ID
       ``tests_escalation_id(run, story)``), the story row and state ``escalated``, a
       ``tests_escalated`` event when the row is new, then ``on_escalation(request)`` on
@@ -419,6 +423,7 @@ def make_review_tests_node(
         run_story_tests,
     )
     from factory.agents.test_writer import result_path as written_path
+    from factory.checks.test_lock import lock_story_tests
     from factory.db.models import Escalation, EscalationKind, EscalationStatus, StoryStatus
     from factory.db.models import Story as StoryRow
 
@@ -505,8 +510,16 @@ def make_review_tests_node(
                 }
                 if on_escalation is not None:
                     on_escalation(request)
-            elif lock_tests is not None:
-                lock_tests(spec.key, worktree)
+            else:
+                if lock_tests is not None:
+                    locked = lock_tests(spec.key, worktree)
+                else:
+                    locked = lock_story_tests(
+                        spec.key, worktree, config=config, run_id=run_id, on_event=events
+                    )
+                if locked is not None:
+                    story_state["tests_lock"] = setup.rel(locked)
+                    story_state["tests_status"] = "locked"
             stories[spec.key] = story_state
         update: StageUpdate = {"stage": "tests", "stories": stories}
         if escalations:

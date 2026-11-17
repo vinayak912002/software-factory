@@ -36,6 +36,7 @@ from test_e2e_smoke import (  # the smoke run
     CONVERT_NOTES,
     EXPECTED_SESSIONS,
     SCRIPTS,
+    STAGE4_SESSIONS,
     STORY,
     compile_smoke_graph,
     expected_record_names,
@@ -297,17 +298,25 @@ def test_smoke_run_has_the_span_hierarchy(
     assert story.name == f"story {STORY}" and parent_id(story) == span_id(stages[-1])
 
     sessions = level(spans, "session")
-    assert {parent_id(s) for s in sessions} == {span_id(story)}
+    # Stage 4's story-level sessions sit under the tests stage; the tasks' under the story.
+    stage4 = len(STAGE4_SESSIONS)
+    assert {parent_id(s) for s in sessions[:stage4]} == {span_id(stages[4])}
+    assert {parent_id(s) for s in sessions[stage4:]} == {span_id(story)}
     attrs = [dict(s.attributes or {}) for s in sessions]
     assert [
-        (a["factory.task"], Role(str(a["factory.role"])), a["factory.model_tier"]) for a in attrs
+        (
+            a.get("factory.task", a["factory.story"]),
+            Role(str(a["factory.role"])),
+            a["factory.model_tier"],
+        )
+        for a in attrs
     ] == (EXPECTED_SESSIONS)
     assert [a["factory.session"] for a in attrs] == expected_record_names(run_id)
     assert {a["factory.status"] for a in attrs} == {"done"}
     assert {a["langfuse.observation.type"] for a in attrs} == {"agent"}
     assert all(a["gen_ai.request.model"] and "gen_ai.usage.input_tokens" in a for a in attrs)
-    implement = sessions[5]
-    assert attrs[5]["factory.files_changed"] == (
+    implement = sessions[stage4 + 5]
+    assert attrs[stage4 + 5]["factory.files_changed"] == (
         "src/tempconv/__init__.py",
         "src/tempconv/convert.py",
     )
@@ -328,7 +337,7 @@ def test_smoke_run_has_the_span_hierarchy(
     for secret in PLANTED:
         assert secret not in text, secret
     assert NOTES_TEXT not in text and "agentNotes" not in text
-    assert len(spans) == 1 + 6 + 1 + 10 + 2
+    assert len(spans) == 1 + 6 + 1 + 12 + 2
 
 
 def test_rows_carry_the_run_trace_id(
@@ -345,7 +354,7 @@ def test_rows_carry_the_run_trace_id(
         events = set(session.scalars(select(Event.trace_id)))
     records = {r.trace_id for r in record_rows(engine)}
     assert events == records == {trace_id_hex(run_id)}
-    assert len(record_rows(engine)) == 10
+    assert len(record_rows(engine)) == 12
 
 
 def test_resumed_run_stays_in_one_trace_without_repeated_sessions(

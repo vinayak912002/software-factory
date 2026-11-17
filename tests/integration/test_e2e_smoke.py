@@ -50,7 +50,15 @@ from factory.agents.fake_runner import FakeAgentRunner, FakeSession
 from factory.agents.openhands_runner import OpenHandsAgentRunner
 from factory.agents.runner import SessionResult
 from factory.checks import ReadinessError, check_jira_plan, check_pack
-from factory.checks.limits import BudgetTracker, Limits, database_cost_sink, timers_path
+from factory.checks.limits import (
+    BudgetTracker,
+    Limits,
+    Now,
+    database_cost_sink,
+    timers_path,
+    utc_now,
+)
+from factory.checks.test_lock import TESTS_LOCKED_EVENT, lock_changes, lock_check, read_test_lock
 from factory.cli import app
 from factory.config import FactoryConfig, load_config
 from factory.db import metadata
@@ -60,7 +68,7 @@ from factory.db.models import SessionRecord as SessionRecordRow
 from factory.db.models import Story as StoryRow
 from factory.db.models import Task as TaskRow
 from factory.graph.builder import build_graph, compile_rpi_graph
-from factory.graph.nodes import NODES, Node, make_import_plan_node
+from factory.graph.nodes import NODES, Node, make_import_plan_node, make_review_tests_node
 from factory.graph.state import (
     STAGES,
     RunState,
@@ -175,8 +183,23 @@ CONVERT_NOTES: dict[str, Any] = {
 CONVERT_CODE = "def to_fahrenheit(celsius: float) -> float:\n    ...\n"
 AUDIT_CODE = "class AuditLog:\n    ...\n"
 
+#: Stage 4's test file: one tagged test per AC, named as the test runner selects them.
+TEST_FILE = "tests/test_tempconv.py"
+SMOKE_TESTS = "".join(
+    f'\n\ndef test_ac_00{n}__{name}() -> None:\n    """@AC-00{n}"""\n'
+    for n, name in enumerate(
+        ("boiling_point", "body_temperature", "below_absolute_zero", "audit_line"), start=1
+    )
+)
+TEST_WRITER_NOTES: dict[str, Any] = {"summary": f"Wrote {TEST_FILE}, one test per AC."}
+APPROVE: dict[str, Any] = {"verdict": "approve", "findings": []}
+
 #: One ``revise`` round for SMOKE-3 (2 plans, 2 verdicts); SMOKE-4 passes and is high risk.
 SCRIPTS: dict[tuple[str, Role, int], SessionResult | FakeSession] = {
+    (STORY, Role.TEST_WRITER, 1): FakeSession(
+        done(notes=TEST_WRITER_NOTES), edits={TEST_FILE: SMOKE_TESTS}
+    ),
+    (STORY, Role.TEST_REVIEWER, 1): done(APPROVE),
     (CONVERT, Role.RESEARCHER, 1): done(CONVERT_NOTE),
     (CONVERT, Role.PLANNER, 1): done(CONVERT_PLAN),
     (CONVERT, Role.CRITIC, 1): done(CONVERT_REVISE),
@@ -193,7 +216,13 @@ SCRIPTS: dict[tuple[str, Role, int], SessionResult | FakeSession] = {
         done(), edits={"src/tempconv/audit.py": AUDIT_CODE, "src/tempconv/convert.py": CONVERT_CODE}
     ),
 }
+#: Stage 4's two story-level sessions, then each task's chain.
+STAGE4_SESSIONS: list[tuple[str, Role, str]] = [
+    (STORY, Role.TEST_WRITER, "moderate"),
+    (STORY, Role.TEST_REVIEWER, "strong"),
+]
 EXPECTED_SESSIONS: list[tuple[str, Role, str]] = [
+    *STAGE4_SESSIONS,
     (CONVERT, Role.RESEARCHER, "moderate"),
     (CONVERT, Role.PLANNER, "moderate"),
     (CONVERT, Role.CRITIC, "strong"),
@@ -268,6 +297,8 @@ class SmokeFactory:
     tracing: Tracing | None = None
     track_jira: bool = False
     """Write Jira status changes (E2-S7-T1): ``To Do`` at import, then every event."""
+    now: Now = utc_now
+    """The limits' clock (FT-10 runs on a fake one)."""
     _index: SpecIndex | None = None
 
     @property
@@ -344,9 +375,23 @@ class SmokeFactory:
         )
         return dict(node(state))
 
-    # stage 4: the test writer and reviewer are E3-S2; nothing to do yet.
+    # stage 4: the factory's own node: write, review, lock (E3-S2, E3-S3-T1)
     def tests(self, state: RunState) -> dict[str, Any]:
-        return {}
+        node = make_review_tests_node(
+            self.config,
+            self.session_factory,
+            self.make_runner,
+            index=self.index,
+            on_cost=database_cost_sink(self.session_factory, uuid.UUID(state["run_id"])),
+            tracing=self.tracing,
+        )
+        return dict(node(state))
+
+    def make_runner(self, _key: str, worktree: Path) -> FakeAgentRunner:
+        """A scripted runner on ``worktree``, kept in :attr:`runners` (one per story pass)."""
+        runner = FakeAgentRunner(self.scripts, workdir=worktree)
+        self.runners.append(runner)
+        return runner
 
     # stage 5
     def build(self, state: RunState) -> dict[str, Any]:
@@ -358,8 +403,7 @@ class SmokeFactory:
         for story_key, story in state["stories"].items():
             summary = next(s.summary for s in _plan_stories(self.config) if s.key == story_key)
             worktree = create_worktree(state["run_id"], story_key, self.config, summary=summary)
-            runner = FakeAgentRunner(self.scripts, workdir=worktree)
-            self.runners.append(runner)
+            runner = self.make_runner(story_key, worktree)
             current = {k: state["tasks"][k] for k in story["task_keys"]}
             with self.story_span(state["run_id"], story_key):
                 for key in _dependency_order(current):
@@ -429,6 +473,7 @@ class SmokeFactory:
             state["run_id"],
             budget=BudgetTracker(self.session_factory, run_uuid, self.config.limits),
             on_event=database_event_sink(self.session_factory, context, observer=observer),
+            now=self.now,
         )
 
         def approve(key: str, plan_round: int) -> OwnerApproval:
@@ -449,7 +494,10 @@ class SmokeFactory:
             on_record=database_record_sink(self.session_factory),
             handoff_lookup=database_handoff_lookup(self.session_factory),
             tracing=self.tracing,
-            stop_checks=limits.stop_checks(),
+            stop_checks=(
+                *limits.stop_checks(),
+                lock_check(self.config, state["run_id"], task.story_key, worktree),
+            ),
             on_cost=database_cost_sink(self.session_factory, run_uuid),
             on_task_end=limits.task_ended,
             **self.context_extras(task, context, runner),
@@ -645,7 +693,8 @@ def expected_record_names(run_id: str) -> list[str]:
     names: list[str] = []
     for key, role, _tier in EXPECTED_SESSIONS:
         seen[(key, role)] = seen.get((key, role), 0) + 1
-        names.append(session_name(run_id, STORY, key, role, seen[(key, role)]))
+        task = None if key == STORY else key
+        names.append(session_name(run_id, STORY, task, role, seen[(key, role)]))
     return names
 
 
@@ -766,46 +815,80 @@ def test_smoke_run_completes_stages_0_to_5(
         assert kinds.count("rpi_tests") == 4
         assert "record_notes_dropped" not in kinds
 
-    # One cost row per session (10), with its role and tier; the limits stopped nothing.
+    # One cost row per session (12), with its role and tier; the limits stopped nothing.
     with Session(engine) as session:
         costs = {c.session: (c.role, c.tier) for c in session.scalars(select(Cost))}
     assert sorted(costs) == sorted(expected_record_names(run_id))
     assert costs[session_name(run_id, STORY, AUDIT, Role.CRITIC, 1)] == (Role.CRITIC, "strong")
+    assert costs[session_name(run_id, STORY, None, Role.TEST_REVIEWER, 1)] == (
+        Role.TEST_REVIEWER,
+        "strong",
+    )
     assert timers_path(config, run_id).is_file()
 
-    # Exactly one handoff record per session (10), in session order (§7.8).
+    # Stage 4 wrote, reviewed, and locked the story's tests before any task started.
+    story = state["stories"][STORY]
+    assert story["tests_status"] == "locked"
+    assert story["test_files"] == [TEST_FILE]
+    lock = read_test_lock(config, run_id, STORY)
+    assert lock is not None and sorted(lock.files) == [TEST_FILE]
+    assert lock_changes(lock, worktree) == []  # the implementers left the tests alone
+    assert (worktree / TEST_FILE).read_text(encoding="utf-8") == SMOKE_TESTS
+    with Session(engine) as session:
+        kinds = list(session.scalars(select(Event.kind)))
+    assert kinds.count(TESTS_LOCKED_EVENT) == 1
+    assert kinds.index(TESTS_LOCKED_EVENT) < kinds.index("rpi_task_done")
+
+    # Exactly one handoff record per session (12), in session order (§7.8). With more
+    # than TRIM_AFTER (10) records, all but the newest 2 are trimmed.
     saved = record_rows(engine)
-    assert [r.session for r in saved] == expected_record_names(run_id)
+    names = expected_record_names(run_id)
+    assert [r.session for r in saved] == names
     assert {r.status for r in saved} == {SessionStatus.DONE}
-    assert not any(r.trimmed for r in saved)  # 10 records: nothing is trimmed yet
+    assert [r.trimmed for r in saved] == [True] * 10 + [False] * 2
     by_name = {r.session: r for r in saved}
     smoke3 = by_name[session_name(run_id, STORY, CONVERT, Role.IMPLEMENTER, 1)]
     smoke4 = by_name[session_name(run_id, STORY, AUDIT, Role.IMPLEMENTER, 1)]
     # ``verified`` is tool output: the git diff, the test run, and the session's cost.
-    assert smoke3.verified == {
+    # SMOKE-3's row is trimmed now; its full record is in SMOKE-4's first bundle.
+    research_bundle = config.bundles_dir(run_id, STORY) / f"{AUDIT}.research.json"
+    full = {
+        r["session"]: r
+        for r in json.loads(research_bundle.read_text(encoding="utf-8"))["handoff_records"]
+    }
+    assert full[smoke3.session]["verified"] == {
         "commit": None,
         "filesChanged": ["src/tempconv/__init__.py", "src/tempconv/convert.py"],
         "tests": [{"id": f"@AC-00{n}", "result": "pass"} for n in (1, 2, 3)],
         "checks": {"lint": "pass", "typecheck": "pass", "build": "pass"},
         "costUsd": 0.0,
     }
+    assert smoke3.verified["filesChanged"] == [
+        "src/tempconv/__init__.py",
+        "src/tempconv/convert.py",
+    ]
     assert smoke3.agent_notes["followUps"] == CONVERT_NOTES["followUps"]
     # SMOKE-4's fake rewrote convert.py unchanged; only the diff counts, not the claim.
     assert smoke4.verified["filesChanged"] == ["src/tempconv/audit.py"]
     assert [t["id"] for t in smoke4.verified["tests"]] == ["@AC-004"]
-    research = by_name[session_name(run_id, STORY, CONVERT, Role.RESEARCHER, 1)]
-    assert research.verified["filesChanged"] == [] and research.verified["tests"] == []
+    research = full[session_name(run_id, STORY, CONVERT, Role.RESEARCHER, 1)]
+    assert research["verified"]["filesChanged"] == [] and research["verified"]["tests"] == []
+    # The test writer's record holds its commit of the test file.
+    writer = full[names[0]]
+    assert writer["verified"]["filesChanged"] == [TEST_FILE]
+    assert writer["verified"]["commit"] == lock.commit
 
-    # SMOKE-4 is blocked by SMOKE-3, so each of its bundles carries SMOKE-3's records.
-    smoke3_names = expected_record_names(run_id)[:6]
+    # Each bundle carries the story-level records (stage 4's two sessions), then, for
+    # SMOKE-4, which SMOKE-3 blocks, SMOKE-3's records.
     for step in ("research", "plan", "critique", "implement"):
         bundle = config.bundles_dir(run_id, STORY) / f"{AUDIT}.{step}.json"
         records = json.loads(bundle.read_text(encoding="utf-8"))["handoff_records"]
-        assert [r["session"] for r in records] == smoke3_names, step
+        assert [r["session"] for r in records] == names[:8], step
         assert records[-1]["agentNotes"]["followUps"] == CONVERT_NOTES["followUps"]
-    # SMOKE-3 has no blockers and the story has no story-level records yet.
+    # SMOKE-3 has no blockers: only the story-level records.
     bundle = config.bundles_dir(run_id, STORY) / f"{CONVERT}.implement.json"
-    assert json.loads(bundle.read_text(encoding="utf-8"))["handoff_records"] == []
+    records = json.loads(bundle.read_text(encoding="utf-8"))["handoff_records"]
+    assert [r["session"] for r in records] == names[:2]
 
 
 def test_run_killed_during_build_resumes_without_repeating_sessions(
@@ -827,7 +910,7 @@ def test_run_killed_during_build_resumes_without_repeating_sessions(
     assert factory.executor.runs == 4
     with Session(engine) as session:
         assert session.scalar(select(func.count()).select_from(PlanReview)) == 3
-        assert session.scalar(select(func.count()).select_from(Cost)) == 10  # none twice
+        assert session.scalar(select(func.count()).select_from(Cost)) == 12  # none twice
         assert session.scalar(select(func.count()).select_from(TaskRow)) == 2
     assert [r.session for r in record_rows(engine)] == expected_record_names(run_id)
 
@@ -848,7 +931,7 @@ def test_rerun_of_a_finished_run_changes_nothing(
         assert session.scalar(select(func.count()).select_from(StoryRow)) == 1
         assert session.scalar(select(func.count()).select_from(TaskRow)) == 2
         assert session.scalar(select(func.count()).select_from(PlanReview)) == 3
-        assert session.scalar(select(func.count()).select_from(Cost)) == 10  # none twice
+        assert session.scalar(select(func.count()).select_from(Cost)) == 12  # none twice
     assert [r.session for r in record_rows(engine)] == expected_record_names(run_id)
 
 
@@ -885,11 +968,75 @@ def test_blocked_plan_keeps_its_dependent_task_from_starting(
     assert state["tasks"][AUDIT]["status"] == "pending"
     assert state["stories"][STORY]["status"] == "escalated"
     assert sessions(factory) == [
+        *STAGE4_SESSIONS,
         (CONVERT, Role.RESEARCHER, "moderate"),
         (CONVERT, Role.PLANNER, "moderate"),
         (CONVERT, Role.CRITIC, "strong"),
     ]
     assert factory.executor.runs == 1  # SMOKE-3's baseline only
+
+
+#: A tests-locked block as the builder's ``edit`` guard reports it (decision 0032).
+LOCKED_BLOCK: dict[str, Any] = {
+    "guard": "edit",
+    "rule": "tests-locked",
+    "reason": f"[guard_edit] edit blocked: {TEST_FILE} is a locked test path",
+    "paths": [f"/workspace/{TEST_FILE}"],
+    "tool_name": "file_editor",
+    "tool_input": {"command": "str_replace", "path": f"/workspace/{TEST_FILE}"},
+    "action_id": "a1",
+}
+
+
+@pytest.mark.parametrize("how", ["edited", "guard-blocked"])
+def test_an_implementer_touching_locked_tests_stops_its_task(
+    config: FactoryConfig, engine: Engine, no_network: None, no_model_calls: None, how: str
+) -> None:
+    """After the lock, a tests edit stops SMOKE-3 with ``STUCK-POLICY``; SMOKE-4 waits.
+
+    ``edited``: the fake changes the test file (as if a guard missed it), and the lock
+    check finds it before the tests run. ``guard-blocked``: the session reports the
+    guard's block, as the builder runner does.
+    """
+    edits = {"src/tempconv/__init__.py": "", "src/tempconv/convert.py": CONVERT_CODE}
+    result = done(notes=CONVERT_NOTES)
+    if how == "edited":
+        edits[TEST_FILE] = SMOKE_TESTS + "\n# loosened\n"
+    else:
+        result = result.model_copy(update={"guard_blocks": [LOCKED_BLOCK]})
+    factory = make_factory(
+        config,
+        engine,
+        InMemorySaver(),
+        scripts={**SCRIPTS, (CONVERT, Role.IMPLEMENTER, 1): FakeSession(result, edits=edits)},
+    )
+    run_id = str(uuid.uuid4())
+    state = run_to_end(factory, run_id)
+
+    assert state["tasks"][CONVERT]["status"] == "escalated"
+    assert state["tasks"][AUDIT]["status"] == "pending"
+    chain = factory.checkpointer.get_tuple(task_config(run_id, CONVERT))  # type: ignore[union-attr]
+    assert chain is not None
+    final = validate_rpi_state(dict(chain.checkpoint["channel_values"]))
+    assert final["stop_code"] == "STUCK-POLICY"
+    assert {c[0] for c in sessions(factory)} == {STORY, CONVERT}  # SMOKE-4 never started
+    lock = read_test_lock(config, run_id, STORY)
+    assert lock is not None
+    worktree = config.worktrees_dir(run_id) / STORY
+    if how == "edited":
+        assert lock_changes(lock, worktree) == [f"{TEST_FILE} was changed"]
+        assert factory.executor.runs == 1  # stopped before the tests ran on the change
+    else:
+        assert lock_changes(lock, worktree) == []
+    if how == "edited":  # the lock check, before the test run
+        assert final["stop_step"] == "test_run"
+        assert final["stop_details"]["check"] == "test_lock"
+        assert final["stop_details"]["changes"] == [f"{TEST_FILE} was changed"]
+        assert f"{TEST_FILE} was changed" in str(final["stop_reason"])
+    else:  # the guard block, right after the session
+        assert final["stop_step"] == "implement"
+        assert final["stop_details"]["blocks"][0]["rule"] == "tests-locked"
+        assert "is a locked test path" in str(final["stop_reason"])
 
 
 def test_dependency_order_puts_blockers_first() -> None:

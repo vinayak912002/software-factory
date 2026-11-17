@@ -771,16 +771,16 @@ This plan covers all six epics for building the software factory. Each task is s
 ### E3-S3. Test locking
 
 #### E3-S3-T1. Lock tests after reviewer approval
-- **Goal:** After reviewer approval, tests are locked: the git hook blocks further edits to `tests/` and test config in the story's worktree.
-- **Files:** `src/factory/graph/nodes.py` (lock_tests_node), `hooks/guard_edit.py` (update), `tests/unit/test_lock_tests_node.py`
-- **Done when:** `uv run pytest tests/unit/test_lock_tests_node.py` passes; after locking, an attempt to edit `tests/` via the builder hook returns a blocked event; FT-10 passes (scripted task requests tests edit → hook blocks → event logged).
+- **Goal:** After reviewer approval, tests are locked: the factory holds the lock outside the story worktree, every later builder session's guard policy blocks edits to the test paths and test config, and a check before each RPI step stops the task if they changed. Also the smoke-pack version of the pack's FT-10 (run clock limit). Plan change 2026-11-17, decision 0063.
+- **Files:** `src/factory/checks/test_lock.py`, `src/factory/graph/nodes.py` (the stage-4 node locks by default), `src/factory/graph/state.py`, `src/factory/checks/limits.py` (durations under a minute in seconds), `tests/unit/test_lock_tests_node.py`, `tests/fault_injection/test_ft10.py`, `tests/integration/test_e2e_smoke.py` (full stage 4 and the lock check in the smoke run). `hooks/guard_edit.py` is unchanged: it already blocks locked test paths through the policy (decision 0032).
+- **Done when:** `uv run pytest tests/unit/test_lock_tests_node.py` passes; after locking, an attempt to edit `tests/` via the builder hook is blocked and becomes a `guard_blocked` event and a `STUCK-POLICY` stop; `uv run pytest tests/fault_injection/test_ft10.py` passes (pack's FT-10: `run_hours: 0.001` → `STUCK-LIMIT` naming the elapsed time and the limit, no further task starts, the run resumes after the owner's answer).
 - **Depends on:** E3-S2-T2, E1-S5-T2
-- **Brief sections:** 7.7
+- **Brief sections:** 7.7, 11
 - **Subtasks:**
-  - [ ] `lock_tests_node`: write `.factory-tests-locked` sentinel file in story worktree; update story state
-  - [ ] Update `guard_edit.py` to check sentinel file and block edits to `tests/` when present
-  - [ ] Log blocked edit as event with `StopCode.POLICY`
-  - [ ] FT-10: use FakeAgentRunner to request `tests/` edit; assert hook blocks; assert event written
+  - [x] Lock: `lock_story_tests` writes `runs/<run>/tests/<story>/lock.json` (commit, test paths, file hashes) after approval, repeat-safe, refusing uncommitted tests; story state `tests_lock`, `tests_status: locked`; `tests_locked` event
+  - [x] Guard policy from the lock (`story_policy`): once locked, no role may edit the test paths; the existing `edit` guard blocks them (no sentinel in the worktree, owner's choice)
+  - [x] Blocked edit logged as a `guard_blocked` event and a `STUCK-POLICY` stop; `lock_check` stops a task whose tests changed since the lock, or that has no lock
+  - [x] FT-10 (pack's definition): run clock limit on a smoke-pack copy, with a fake clock
 
 ---
 
