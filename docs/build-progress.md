@@ -5,13 +5,39 @@
 | E0 | Done | 13 of 13 |
 | E1 | Done | 16 of 16 |
 | E2 | Done | 13 of 13 |
-| E3 | In progress | 10 of 14 |
+| E3 | In progress | 11 of 14 |
 | E4 | Not started | 0 of 10 |
 | E5 | Not started | 0 of 5 |
 
-Next task: E3-S6-T1
+Next task: E3-S7-T1
 
 ---
+
+## 2026-11-17 · E3-S6-T1 · Traceability checker script · Done
+
+- Commit: see the "E3-S6-T1: Traceability checker script" commit
+- Files changed:
+  - New: src/factory/checks/traceability.py, tests/unit/test_traceability.py, docs/decisions/0070-traceability-check.md.
+  - Changed: docs/build-plan.md (subtasks ticked), CLAUDE.md (layout line).
+- Design (decision 0070; all Claude's, "flag if wrong"):
+  - `check_traceability(repo, plan, results, *, base, head="HEAD", story_key=None, test_paths=)` → `TraceabilityReport` (`ok`, `passing_acs`, `missing_acs`, `not_passing_acs`, `unlinked_commits`, `linked_commits`, `acs`, `problems()`, `to_json()`). It takes a `JiraPlan` and is not exported from `factory.checks`, because the importer imports `factory.checks` (cycle).
+  - Commits: every commit in `base..head` that changes a file must have a subject whose first word is a plan key (the story's or one of its tasks'; with `story_key`, of that story). No key, an unknown key, or another story's key → unlinked, with the reason. Keys later in the subject or in the body do not count (`Cites: AC-001` looks like a key). Commits changing no file are skipped; a merge commit's files are against its first parent.
+  - ACs: those the story's tasks list. `missing` = no test file at `head` carries `@AC-xxx` (slice tags count, `@AC-0031` does not count for `AC-003`); `not_passing` = no test ID of the AC has `pass` in `results`. One passing test is enough; "all tests pass" is the merge's own check.
+  - Test files are read from the `head` commit through git, not the working tree.
+  - `results` is an input (test ID → pass/fail); `results_from_runs` merges `TestRunResult.to_json()` files, later wins. Which run counts at the merge is E3-S7-T2's choice.
+  - Each `AcTrace` lists the commits of the tasks that list the AC (for E4-S3's evidence table).
+  - Script: `uv run python -m factory.checks.traceability --repo <wt> --base <ref> --plan <run>/plan/plan.json [--story K] [--results f.json ...] [--json]` → `TRACEABLE` (0) / `NOT TRACEABLE` + problems (1) / error (2). Not added to the `factory` CLI.
+- Checks:
+  - Done-when: `uv run pytest tests/unit/test_traceability.py` → `20 passed`. Covers full coverage passing (with AC → commit links and JSON), a file changed with no story ID flagged, unknown/other-story/later-in-subject/prefix keys flagged, the whole-run scope, empty commits skipped, an AC with no test flagged, an AC with no passing result flagged, one passing slice enough, tags not matching longer IDs, tests read from `head`, `test_paths`, the real factory commit subjects (test writer, `implement.commit_message`, fix) linking, merge commit files, errors, `results_from_runs`, and the script's exit codes and output.
+  - `uv run pytest` → `1747 passed, 20 skipped, 1 warning` (skips are the opt-in PostgreSQL, Langfuse, and image tests; the warning was there before). A first background run was killed by Claude Code for low system memory, not by a failure; the rerun above passed.
+  - `uv run ruff check src/` → `All checks passed!`; `uv run ruff format --check src/` → `86 files already formatted`; `uv run mypy src/` → `Success: no issues found in 76 source files`; `uv run mypy --strict tests/unit/test_traceability.py` (with `MYPYPATH=tests/unit`) → `Success`.
+  - `uv run --env-file .env factory check` → `READY`; smoke-pack `factory check` → `READY`.
+  - Mutation checks: all 8 caught, file restored byte for byte: story scope off (2 tests fail), no-key subject accepted (2), all commits skipped (9), tag check off (3), failed results count as pass (3), tag prefix match (1), tests read from the working tree (1), earlier result wins (2).
+- Issues found: the plan entry lists brief section "13-definition-of-done"; the definition of done is §10 (noted in decision 0070).
+- Open questions: none new. Carried over: E2-S3-T1's two, and all of E2-S2-T3's and E2-S2-T1's.
+- Notes for the next task (E3-S7-T1 now; E3-S7-T2 uses this check):
+  - The merge (E3-S7-T2 `merge_pr`) should call `check_traceability(worktree, run_plan.plan, results, base=merge_base(worktree, config.app_default_branch), story_key=story)` and block on `not report.ok`, putting `report.problems()` in the reason. It must pick the test results (e.g. a final merge test run, through `results_from_runs`).
+  - Any commit the merge step itself adds to the story branch (e.g. the rendered progress file) must start its subject with the story key, or the check flags it.
 
 ## 2026-11-17 · E3-S5-T2 · Fix session and fix round counting · Done
 

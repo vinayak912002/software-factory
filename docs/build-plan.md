@@ -873,10 +873,10 @@ This plan covers all six epics for building the software factory. Each task is s
 - **Depends on:** E3-S1-T1
 - **Brief sections:** 7.4, 13-definition-of-done
 - **Subtasks:**
-  - [ ] Parse git log for story IDs in commit messages; flag commits with no story ID
-  - [ ] Cross-reference AC IDs in plan with test tags `@AC-xxx` in test files
-  - [ ] Produce `TraceabilityReport`: passing ACs, missing ACs, unlinked commits
-  - [ ] Unit tests: unlinked commit flagged, missing AC test flagged, full coverage passes
+  - [x] Parse git log for story IDs in commit messages; flag commits with no story ID
+  - [x] Cross-reference AC IDs in plan with test tags `@AC-xxx` in test files
+  - [x] Produce `TraceabilityReport`: passing ACs, missing ACs, unlinked commits
+  - [x] Unit tests: unlinked commit flagged, missing AC test flagged, full coverage passes
 
 ---
 
