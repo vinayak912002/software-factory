@@ -13,6 +13,22 @@ Next task: E3-S7-T2
 
 ---
 
+## 2026-11-17 · E3-S7-T3 follow-up · Plan files for code sessions in the container · Done
+
+- Commit: see the "E3-S7-T3 follow-up: plan files for code sessions" commit
+- Why: the owner asked for the plan-file wiring that the E3-S7-T3 entry left for E3-S7-T2. The owner will handle the API key (`ANTHROPIC_API_KEY`, decision 0052) themselves.
+- Files changed: src/factory/agents/container_executor.py, tests/unit/test_container_executor.py, tests/unit/test_implement_session.py, tests/unit/test_fix_rounds.py, tests/integration/test_container_session.py, docs/decisions/0073-container-session-protocol.md (items 13–15), CLAUDE.md.
+- Design (decision 0073 items 13–15; "flag if wrong"): `story_policy_for` now defaults `plan_files` to `plan_files_from_bundle`, which reads the session's own bundle: `approved_plan.files` for the implementer, `editable_files` for fix. These are the same lists the chain's after-session checks use, so no node or the runner interface changed. A code session whose bundle names no files is refused before a container starts. The built policy must match the files with tests locked and test runs blocked. Read-only roles get nothing editable.
+- Checks:
+  - `uv run pytest tests/unit/test_container_executor.py tests/unit/test_implement_session.py tests/unit/test_fix_rounds.py` → `82 passed` (the implement and fix tests assert the reader on the real bundles the chain wrote).
+  - Image rebuilt; `FACTORY_TEST_BUILDER_IMAGE=factory-builder uv run pytest tests/integration/test_container_session.py tests/integration/test_builder_container.py tests/unit/test_container_executor.py` → `52 passed` (the scripted fix session's editable file now comes from its bundle; the out-of-plan edit is still blocked).
+  - `uv run pytest` → `1785 passed, 24 skipped, 1 warning`.
+  - `uv run ruff check src/` → `All checks passed!`; `ruff format --check` → `88 files already formatted`; `uv run mypy src/` → `Success: no issues found in 77 source files`; strict mypy on the two new test files → `Success`.
+  - Mutation checks: 5 of 5 caught, file restored (fix reads the plan key, empty list allowed, non-strings allowed, code roles get no files, default reads nothing).
+- Issues found: none new.
+- Open questions: none new.
+- Notes for the next task (E3-S7-T2): `runner_for(story, worktree)` can build `BuilderContainerExecutor(config, run_id=, story_key=, worktree=, pack_snapshot=config.pack_snapshot_dir(pack_sha), policy_for=story_policy_for(config, run_id=, story_key=))`; no plan files need passing. The other notes in the E3-S7-T3 entry still apply.
+
 ## 2026-11-17 · E3-S7-T3 · Run agent sessions inside the builder container · Done
 
 - Commit: see the "E3-S7-T3: Run agent sessions inside the builder container" commit

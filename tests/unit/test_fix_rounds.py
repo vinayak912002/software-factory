@@ -43,6 +43,7 @@ from test_write_tests_node import (  # noqa: F401  (pytest fixtures used by name
 )
 
 from factory.agents.code_reviewer import read_round
+from factory.agents.container_executor import bundle_plan_files
 from factory.agents.fake_runner import FakeAgentRunner, FakeSession
 from factory.agents.fixer import (
     FIX_COMMITTED_EVENT,
@@ -270,6 +271,8 @@ def test_a_committed_fix_routes_back_to_review(
     assert bundle["findings"][0] == {**IMPORTANT, "id": "R1-F1"}
     assert sorted(bundle["editable_files"]) == sorted([CONVERT_FILE, AUDIT_FILE])
     assert TEST_FILE not in bundle["editable_files"]
+    # The builder container's guard policy reads the editable files from this bundle.
+    assert sorted(bundle_plan_files(Role.FIX, bundle)) == sorted([CONVERT_FILE, AUDIT_FILE])
     assert bundle["pull_request"]["head"] == reviewed_head
     assert bundle["fix_round"] == 1 and bundle["review_round"] == 1
     assert bundle["engineering_rules"]

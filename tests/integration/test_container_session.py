@@ -31,9 +31,9 @@ from factory.agents.container_executor import (
     BuilderContainerExecutor,
     DockerResult,
     SubprocessDocker,
+    story_policy_for,
 )
 from factory.agents.fixer import FixReport
-from factory.agents.guards import policy_for_role
 from factory.agents.openhands_runner import (
     ExecutionRequest,
     LlmSettings,
@@ -125,7 +125,10 @@ def story(tmp_path: Path) -> tuple[Path, Path, Path]:
     shutil.copytree(READY_PACK / "build-input", pack / "build-input")
     bundle = tmp_path / "bundles" / "T-1.fix-1.json"
     bundle.parent.mkdir()
-    bundle.write_text('{"findings": ["R1-F1"]}\n', encoding="utf-8")
+    # A fix bundle: the guard policy's editable files come from its ``editable_files``.
+    bundle.write_text(
+        '{"findings": ["R1-F1"], "editable_files": ["src/app.py"]}\n', encoding="utf-8"
+    )
     return worktree, pack, bundle
 
 
@@ -139,7 +142,6 @@ def _executor(
     timeout: float = 300,
 ) -> BuilderContainerExecutor:
     worktree, pack, _ = story
-    policy = policy_for_role(config, Role.FIX, plan_files=["src/app.py"])
     assert IMAGE is not None
     return BuilderContainerExecutor(
         config,
@@ -147,7 +149,7 @@ def _executor(
         story_key="S-1",
         worktree=worktree,
         pack_snapshot=pack,
-        policy_for=lambda request: policy,
+        policy_for=story_policy_for(config, run_id="run1", story_key="S-1"),
         image=IMAGE,
         network=network,
         timeout_seconds=timeout,

@@ -41,6 +41,7 @@ from test_rpi_chain import (
 )
 
 from factory.agents import builder_image
+from factory.agents.container_executor import bundle_plan_files
 from factory.agents.fake_runner import FakeAgentRunner, FakeSession
 from factory.agents.guard_checks import GuardPolicy
 from factory.agents.guards import GUARD_EVENT_KIND, guard_blocks_from_events, write_policy
@@ -741,6 +742,8 @@ def test_the_bundle_holds_the_approved_plan_and_the_critics_findings(
     assert call.output_schema is None
     assert call.bundle is not None
     assert call.bundle["approved_plan"] == PLAN
+    # The builder container's guard policy reads the editable files from this bundle.
+    assert bundle_plan_files(IM, call.bundle) == tuple(PLAN["files"])
     assert call.bundle["critic_findings"] == REVISE["findings"]
     for absent in ("research_note", "questions", "revision"):
         assert absent not in call.bundle, absent

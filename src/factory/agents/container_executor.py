@@ -32,7 +32,7 @@ import shutil
 import subprocess
 import sys
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Protocol
@@ -349,25 +349,75 @@ class ContainerSession:
 PolicyFor = Callable[[ExecutionRequest], GuardPolicy]
 
 
+#: Where each code role's bundle names the files the session may edit: the implementer's
+#: approved plan (``BundleBuilder.implement``) and the fix round's pull-request files
+#: (``fixer.fix_bundle``). The chain's after-session checks use the same lists
+#: (``implement.out_of_plan``, ``fixer.outside_files``).
+PLAN_FILES_KEYS: dict[Role, tuple[str, ...]] = {
+    Role.IMPLEMENTER: ("approved_plan", "files"),
+    Role.FIX: ("editable_files",),
+}
+
+
+def bundle_plan_files(role: Role, bundle: Mapping[str, Any]) -> tuple[str, ...]:
+    """The files a code session may edit, as the orchestrator wrote them into its bundle.
+
+    Raises :class:`ValueError` when the bundle names none, so the session never starts
+    with a policy that makes nothing (or everything) editable.
+    """
+    path = PLAN_FILES_KEYS.get(role)
+    if path is None:
+        raise ValueError(f"role {role.value!r} edits no plan files")
+    found: Any = bundle
+    for key in path:
+        found = found.get(key) if isinstance(found, Mapping) else None
+    where = ".".join(path)
+    if not isinstance(found, list) or not found:
+        raise ValueError(f"the {role.value} bundle names no files at {where}")
+    if not all(isinstance(f, str) and f for f in found):
+        raise ValueError(f"the {role.value} bundle's {where} must be file paths")
+    return tuple(found)
+
+
+def plan_files_from_bundle(request: ExecutionRequest) -> tuple[str, ...]:
+    """:func:`bundle_plan_files` of the request's bundle file on the host."""
+    if request.bundle_path is None:
+        raise ValueError(f"a {request.role.value} session needs its bundle on the host")
+    bundle = json.loads(request.bundle_path.read_text(encoding="utf-8"))
+    if not isinstance(bundle, dict):
+        raise ValueError(f"bundle {request.bundle_path} is not a JSON object")
+    return bundle_plan_files(request.role, bundle)
+
+
 def story_policy_for(
     config: FactoryConfig,
     *,
     run_id: str,
     story_key: str,
-    plan_files: Callable[[ExecutionRequest], Sequence[str]] | None = None,
+    plan_files: Callable[[ExecutionRequest], Sequence[str]] = plan_files_from_bundle,
 ) -> PolicyFor:
-    """``test_lock.story_policy`` per request; implementer and fix need ``plan_files``."""
+    """``test_lock.story_policy`` per request.
+
+    Implementer and fix sessions may edit only ``plan_files(request)`` (by default, the
+    files their own bundle names), with tests locked and test runs blocked; any other
+    result is refused.
+    """
     from factory.checks.test_lock import story_policy
 
     def policy_for(request: ExecutionRequest) -> GuardPolicy:
         files: Sequence[str] = ()
         if request.role.value in CODE_ROLES:
-            if plan_files is None:
-                raise ValueError(f"a {request.role.value} session needs its plan's files")
             files = plan_files(request)
-        return story_policy(
+        policy = story_policy(
             config, request.role, run_id=run_id, story_key=story_key, plan_files=files
         )
+        if request.role.value in CODE_ROLES and (
+            set(policy.editable) != set(files)
+            or not policy.tests_locked
+            or not policy.block_test_runs
+        ):
+            raise ValueError(f"{request.role.value} policy does not match its plan's files")
+        return policy
 
     return policy_for
 
@@ -511,6 +561,7 @@ __all__ = [
     "ERROR_MARKER",
     "NO_OUTCOME_ERROR",
     "OUTCOME_MARKER",
+    "PLAN_FILES_KEYS",
     "ROLE_TOOLS",
     "SESSION_COMMAND",
     "BindMount",
@@ -523,9 +574,11 @@ __all__ = [
     "SubprocessDocker",
     "WireLlm",
     "WireRequest",
+    "bundle_plan_files",
     "from_wire",
     "main",
     "parse_outcome",
+    "plan_files_from_bundle",
     "resolve_schema",
     "role_tools",
     "schema_ref",

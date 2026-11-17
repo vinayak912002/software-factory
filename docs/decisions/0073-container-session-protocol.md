@@ -30,7 +30,7 @@
 8. **Timeout and cleanup.** The executor's timeout defaults to `session_key_ttl_minutes × 60`, the runner's own. On timeout the CLI is killed, `docker rm -f <name>` runs (always, in a `finally`, on success and failure too), and the executor raises `SessionTimeoutError`, which the runner now treats like its own timeout (`stopped`, `stop_reason: timeout`, key revoked).
 9. **Failures.** Exit 125 with no outcome → `ContainerStartError` (an `InfrastructureUnavailableError`, `STUCK-PERMISSION`): Docker, the image, or the network is missing. Any other exit without an outcome → a `failed` `ExecutionOutcome` with `error_code: ContainerSessionError` and the error line or stderr tail, so the step's normal retry applies.
 10. **Log.** The container's stderr is saved to `runs/<run>/logs/sessions/<container>.log`, scrubbed line by line with `Scrubber.from_config(config)` plus the session key (`Scrubber.text` shortens values over its attribute limit, so the log is not scrubbed as one string).
-11. **Policy seam.** `ExecutionRequest.bundle_path` (new) carries the host bundle path; `OpenHandsAgentRunner` fills it. The executor gets the session's policy from `policy_for(request)`; `story_policy_for(config, run_id=, story_key=, plan_files=)` wraps `test_lock.story_policy` and refuses implementer and fix sessions without `plan_files`. One executor serves one story (worktree and pack snapshot are constructor arguments), matching the `runner_for(story, worktree)` seam of the stage nodes.
+11. **Policy seam.** `ExecutionRequest.bundle_path` (new) carries the host bundle path; `OpenHandsAgentRunner` fills it. The executor gets the session's policy from `policy_for(request)`; `story_policy_for(config, run_id=, story_key=, plan_files=)` wraps `test_lock.story_policy`. For implementer and fix sessions the editable files come, by default, from the session's own bundle (`plan_files_from_bundle`, follow-up below). One executor serves one story (worktree and pack snapshot are constructor arguments), matching the `runner_for(story, worktree)` seam of the stage nodes.
 12. **Test seam.** `InProcessExecutor` and `run_conversation` take `llm_factory` (default `build_llm`); the integration test replaces the container command with a `python -I -c` that calls the same `container_executor.main(llm_factory=<TestLLM>)`. Production code has no scripted-LLM switch.
 
 ## Limits (known)
@@ -40,7 +40,13 @@
 - The SDK's `read_file`/`list_directory` (the read-only roles' tools) are not in `guard_checks.GUARDED_TOOLS`, so the secrets guard does not check them. The container holds no secret and no `holdout/` (only the four mounts), so they cannot reach one; recorded as an issue for the guard owner.
 - LiteLLM tries to fetch its remote price map on start and falls back to its bundled copy (no internet on `builder-net`). Harmless; a log line per session.
 - Package registries are still unreachable from `builder-net` (decision 0031); unchanged.
-- No production node builds a `BuilderContainerExecutor` yet; E3-S7-T2's real-agent smoke build wires `runner_for` with it and passes the implementer's and fix's plan files to `story_policy_for`.
+- No production node builds a `BuilderContainerExecutor` yet; E3-S7-T2's real-agent smoke build wires `runner_for` with it and `story_policy_for(config, run_id=, story_key=)`.
+
+## Follow-up: plan files for code sessions (owner's request, 2026-11-17)
+
+13. **The editable files come from the session's bundle.** `bundle_plan_files(role, bundle)` reads `approved_plan.files` for the implementer (what `BundleBuilder.implement` writes) and `editable_files` for fix (what `fixer.fix_bundle` writes); `PLAN_FILES_KEYS` names the two paths. These are the same lists the chain checks after the session (`implement.out_of_plan`, `fixer.outside_files`), so the guard and the after-session check cannot disagree, and no node or the `AgentRunner` interface had to change. The bundle is written by the orchestrator before the session and the host reads it, not the agent. (flag if wrong)
+14. **Fail closed.** A code session whose bundle names no files, an empty list, or a non-string entry is refused before any container starts (`ValueError`). After building the policy, `story_policy_for` checks that a code role's `editable` equals the files, with tests locked and test runs blocked, as `implement_policy`/`fix_policy` do. Read-only roles get nothing editable whatever their bundle holds. A caller can still pass its own `plan_files`.
+15. **Tests:** the existing implement-chain and fix-round tests now assert `bundle_plan_files` on the real bundles the chain wrote; the image test's fix session takes its editable file from its bundle through `story_policy_for`.
 
 ## Verification
 

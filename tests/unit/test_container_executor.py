@@ -22,11 +22,13 @@ from factory.agents.container_executor import (
     ERROR_MARKER,
     NO_OUTCOME_ERROR,
     OUTCOME_MARKER,
+    PLAN_FILES_KEYS,
     ROLE_TOOLS,
     BuilderContainerExecutor,
     ContainerStartError,
     DockerResult,
     WireRequest,
+    bundle_plan_files,
     from_wire,
     parse_outcome,
     resolve_schema,
@@ -482,17 +484,88 @@ def test_serve_refuses_to_start_without_a_guard_policy(
 # --- policies ------------------------------------------------------------------------------
 
 
-def test_story_policy_for_needs_plan_files_for_code_roles(
+def _bundle_at(path: Path, bundle: dict[str, Any]) -> Path:
+    path.write_text(json.dumps(bundle), encoding="utf-8")
+    return path
+
+
+def test_the_implementers_policy_edits_the_approved_plans_files_from_its_bundle(
+    config: FactoryConfig, tmp_path: Path
+) -> None:
+    bundle = _bundle_at(
+        tmp_path / "T-7.implement.json",
+        {"approved_plan": {"files": ["src/app.py", "src/util.py"]}, "editable_files": ["x"]},
+    )
+    policy = story_policy_for(config, run_id=RUN, story_key=STORY)(
+        _request(bundle, role=Role.IMPLEMENTER)
+    )
+    assert sorted(policy.editable) == ["src/app.py", "src/util.py"]
+    assert policy.tests_locked and policy.block_test_runs
+
+
+def test_the_fix_policy_edits_the_bundles_pull_request_files(
+    config: FactoryConfig, tmp_path: Path
+) -> None:
+    bundle = _bundle_at(
+        tmp_path / "S-1.fix-1.json",
+        {"editable_files": ["src/convert.py"], "approved_plan": {"files": ["x"]}},
+    )
+    policy = story_policy_for(config, run_id=RUN, story_key=STORY)(_request(bundle, role=Role.FIX))
+    assert policy.editable == ("src/convert.py",)
+    assert policy.tests_locked and policy.block_test_runs
+
+
+@pytest.mark.parametrize(
+    ("role", "bundle", "problem"),
+    [
+        (Role.IMPLEMENTER, {}, "no files at approved_plan.files"),
+        (Role.IMPLEMENTER, {"approved_plan": {"files": []}}, "no files"),
+        (Role.IMPLEMENTER, {"approved_plan": ["src/app.py"]}, "no files"),
+        (Role.IMPLEMENTER, {"approved_plan": {"files": ["ok.py", 3]}}, "must be file paths"),
+        (Role.FIX, {"approved_plan": {"files": ["src/app.py"]}}, "no files at editable_files"),
+        (Role.FIX, {"editable_files": [""]}, "must be file paths"),
+    ],
+)
+def test_a_code_session_whose_bundle_names_no_files_is_refused(
+    config: FactoryConfig, tmp_path: Path, role: Role, bundle: dict[str, Any], problem: str
+) -> None:
+    docker = FakeDocker(_ok())
+    path = _bundle_at(tmp_path / "b.json", bundle)
+    worktree, pack = tmp_path / "wt", tmp_path / "pack"
+    worktree.mkdir()
+    pack.mkdir()
+    executor = BuilderContainerExecutor(
+        config,
+        run_id=RUN,
+        story_key=STORY,
+        worktree=worktree,
+        pack_snapshot=pack,
+        policy_for=story_policy_for(config, run_id=RUN, story_key=STORY),
+        docker=docker,
+    )
+    with pytest.raises(ValueError, match=problem):
+        executor.execute(_request(path, role=role))
+    assert docker.runs == []
+
+
+def test_read_only_roles_get_no_editable_files_whatever_their_bundle_says(
+    config: FactoryConfig, tmp_path: Path
+) -> None:
+    bundle = _bundle_at(tmp_path / "T-7.research.json", {"approved_plan": {"files": ["a.py"]}})
+    policy = story_policy_for(config, run_id=RUN, story_key=STORY)(_request(bundle))
+    assert policy.editable == ()
+    with pytest.raises(ValueError, match="edits no plan files"):
+        bundle_plan_files(Role.RESEARCHER, {"approved_plan": {"files": ["a.py"]}})
+
+
+def test_a_custom_plan_files_source_replaces_the_bundle(
     config: FactoryConfig, dirs: tuple[Path, Path, Path]
 ) -> None:
-    read_only = story_policy_for(config, run_id=RUN, story_key=STORY)
-    assert read_only(_request(dirs[2])).editable == ()
-    with pytest.raises(ValueError, match="plan's files"):
-        read_only(_request(dirs[2], role=Role.IMPLEMENTER))
-
-    with_plan = story_policy_for(
+    custom = story_policy_for(
         config, run_id=RUN, story_key=STORY, plan_files=lambda request: ["src/app.py"]
     )
-    policy = with_plan(_request(dirs[2], role=Role.IMPLEMENTER))
-    assert policy.editable == ("src/app.py",)
-    assert policy.tests_locked and policy.block_test_runs
+    assert custom(_request(dirs[2], role=Role.IMPLEMENTER)).editable == ("src/app.py",)
+    assert PLAN_FILES_KEYS == {
+        Role.IMPLEMENTER: ("approved_plan", "files"),
+        Role.FIX: ("editable_files",),
+    }
