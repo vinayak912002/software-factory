@@ -5,13 +5,42 @@
 | E0 | Done | 13 of 13 |
 | E1 | Done | 16 of 16 |
 | E2 | Done | 13 of 13 |
-| E3 | In progress | 11 of 13 |
+| E3 | In progress | 12 of 13 |
 | E4 | Not started | 0 of 10 |
 | E5 | Not started | 0 of 6 |
 
-Next task: E3-S7-T3
+Next task: E3-S7-T2
 
 ---
+
+## 2026-11-17 · E3-S7-T3 · Run agent sessions inside the builder container · Done
+
+- Commit: see the "E3-S7-T3: Run agent sessions inside the builder container" commit
+- Files changed:
+  - New: src/factory/agents/container_executor.py, tests/unit/test_container_executor.py, tests/integration/test_container_session.py, docs/decisions/0073-container-session-protocol.md.
+  - Changed: src/factory/agents/openhands_runner.py (stub removed; `SessionTimeoutError`, `ExecutionRequest.bundle_path`, `llm_factory` seam), src/factory/agents/builder_image.py (`NETWORK`), containers/builder/Dockerfile (session `CMD`), tests/unit/test_openhands_runner.py (stub tests replaced), docs/build-plan.md (subtasks ticked), CLAUDE.md (layout and commands).
+- Design (decision 0073; all Claude's, "flag if wrong"):
+  - Request on the container's stdin (JSON, holds the session key), outcome as one `FACTORY-SESSION-OUTCOME` line on stdout; the entrypoint moves fd 1 onto stderr first, so nothing else can corrupt it. No output mount.
+  - The key is never in the environment: no `-e`/`--env`/`--env-file` at all (closes decision 0032's open point about the terminal seeing the key).
+  - Exactly four mounts: worktree `/workspace`, pack snapshot `/pack` (ro), a per-session staging folder `/bundle` (ro; a copy of only this task's bundle plus `guard-policy.json`, under `runs/<run>/sessions/<container>/bundle/`), questions folder `/questions`. Flags: `-i --rm --read-only`, tmpfs `/tmp` and HOME, `--network builder-net`, `--user 10001:10001`, `--cap-drop ALL`, `--security-opt no-new-privileges`.
+  - The container uses its own guard hooks, spec MCP server, and role tools; the host cannot pass hook or MCP config. Output schema loads only from `factory.*`.
+  - New tool lists: test writer = implementer's tools; test reviewer = researcher's read-only tools.
+  - Timeout (default = session key TTL) → `docker rm -f`, `SessionTimeoutError` → runner `stopped`/`timeout`. Container always removed. Exit 125 → `ContainerStartError` (`STUCK-PERMISSION`). No outcome → `failed` session (normal retry).
+  - stderr saved to `runs/<run>/logs/sessions/<container>.log`, scrubbed line by line.
+- Checks:
+  - Done-when: `uv run pytest tests/unit/test_container_executor.py` → `30 passed`. `FACTORY_TEST_BUILDER_IMAGE=factory-builder uv run pytest tests/integration/test_container_session.py tests/integration/test_builder_container.py` (image rebuilt) → `13 passed`: the scripted `TestLLM` session returned `done` with its `FixReport` output, notes, 5 tool calls (file edit ok, edit outside the plan `rejected` with one `edit` guard block, terminal ok, spec MCP `get_rule` ok, finish), the worktree held only the allowed file, the container was gone, and the log had no key; the key was absent from the container's environment; a `sleep 600` session stopped at 5 s and its container was removed; on `builder-net` the container reached `llm-proxy` (200) and not `pypi.org`.
+  - `uv run pytest` → `1776 passed, 24 skipped, 1 warning`.
+  - `uv run ruff check src/` → `All checks passed!`; `uv run ruff format --check src/` → `88 files already formatted`; `uv run mypy src/` → `Success: no issues found in 77 source files`; strict mypy on both new test files → `Success`.
+  - `uv run --env-file .env factory check` → `READY`; smoke-pack check → `READY`.
+  - Mutation checks: 10 of 10 caught, file restored byte for byte (no `--read-only`, pack mounted rw, key as `-e`, root user, no cleanup, timeout ignored, first outcome line wins, key not scrubbed, any schema module, exit 125 not special). The first run missed "key not scrubbed" because the test key looked like `sk-…`, which the generic scrubber pattern hides anyway; the test now uses a key with no known shape.
+- Issues found:
+  - The SDK's `read_file`/`list_directory` (the read-only roles' tools) are not in `guard_checks.GUARDED_TOOLS`, so the secrets guard does not check them. The container holds no secret or `holdout/`, so nothing is reachable today; recorded in decision 0073.
+  - On a Linux host the container (uid 10001) could not write the worktree without a uid change; Docker Desktop on Windows is fine. Recorded in decision 0073.
+- Open questions: none new. Carried over: E2-S3-T1's two, and all of E2-S2-T3's and E2-S2-T1's.
+- Notes for the next task (E3-S7-T2):
+  - For the real-agent smoke build, `runner_for(story, worktree)` should build `OpenHandsAgentRunner(config, run_id, proxy, BuilderContainerExecutor(config, run_id=, story_key=, worktree=, pack_snapshot=config.pack_snapshot_dir(pack_sha), policy_for=story_policy_for(config, run_id=, story_key=, plan_files=...)), budget, ...)`. Implementer and fix sessions need `plan_files` (the approved plan's files; the PR's changed code files for fix): no production node passes them yet.
+  - Rebuild the image first (`docker build -f containers/builder/Dockerfile -t factory-builder .`); the owner sets `ANTHROPIC_API_KEY` in `.env` and runs `docker compose up -d llm-proxy` (decision 0052).
+  - `builder-net` must exist (`docker compose` creates it); without it `docker run` exits 125 → `STUCK-PERMISSION`.
 
 ## 2026-11-17 · E3-S7-T1 → E5-S5-T1 · Parallel stories run last · Plan change
 

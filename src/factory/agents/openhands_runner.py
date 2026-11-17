@@ -20,8 +20,8 @@ session it:
 
 Where the agent loop runs is the executor's job. :class:`InProcessExecutor` runs it in the
 current process (this is what runs inside the builder container); the orchestrator-side
-:class:`BuilderContainerExecutor` that starts that container is stubbed until the builder
-image exists (E1-S5-T1, E1-S6-T1).
+``factory.agents.container_executor.BuilderContainerExecutor`` starts that container
+(decision 0073).
 
 SDK API used (``openhands-sdk`` 1.62.0, confirmed from the installed source; decision 0026):
 ``LLM(model="litellm_proxy/<model>", base_url, api_key, reasoning_effort, usage_id)``;
@@ -104,6 +104,10 @@ def _log_event(kind: str, message: str, data: dict[str, Any]) -> None:
     logger.warning("%s: %s %s", kind, message, data)
 
 
+class SessionTimeoutError(Exception):
+    """An executor stopped a session at its timeout; the runner treats it as one."""
+
+
 class BudgetExhaustedError(Exception):
     """No budget is left for another session (§7.16)."""
 
@@ -152,6 +156,8 @@ class ExecutionRequest(BaseModel):
     #: ``limits.context_fraction``: the share of the context window a prompt may reach
     #: before the session is ended (decision 0039).
     context_fraction: float = Field(default=1.0, gt=0, le=1)
+    #: The task's bundle on the host; the builder container mounts it (decision 0073).
+    bundle_path: Path | None = None
 
 
 class ExecutionOutcome(BaseModel):
@@ -512,10 +518,16 @@ def outcome_from_conversation(
 
 
 def run_conversation(
-    request: ExecutionRequest, workspace: Path, tools: Sequence[Tool] = ()
+    request: ExecutionRequest,
+    workspace: Path,
+    tools: Sequence[Tool] = (),
+    llm_factory: Callable[[LlmSettings], LLM] = build_llm,
 ) -> ExecutionOutcome:
-    """Run one session in this process, with ``workspace`` as the agent's working directory."""
-    agent = build_agent(build_llm(request.llm), request.output_schema, request.mcp_config, tools)
+    """Run one session in this process, with ``workspace`` as the agent's working directory.
+
+    ``llm_factory`` is a test seam: an SDK ``TestLLM`` in place of the proxy (decision 0073).
+    """
+    agent = build_agent(llm_factory(request.llm), request.output_schema, request.mcp_config, tools)
     return run_agent(request, agent, workspace)
 
 
@@ -569,37 +581,19 @@ class InProcessExecutor:
         proxy_base_url: str,
         workspace: Path,
         tools_for_role: Callable[[Role], Sequence[Tool]] | None = None,
+        llm_factory: Callable[[LlmSettings], LLM] = build_llm,
     ) -> None:
         self.proxy_base_url = proxy_base_url
         self.workspace = workspace
         self._tools_for_role = tools_for_role
+        self._llm_factory = llm_factory
 
     def bundle_path_for_agent(self, bundle_path: Path) -> str:
         return str(bundle_path)
 
     def execute(self, request: ExecutionRequest) -> ExecutionOutcome:
         tools = self._tools_for_role(request.role) if self._tools_for_role else ()
-        return run_conversation(request, self.workspace, tools)
-
-
-class BuilderContainerExecutor:
-    """Starts the builder container that runs :class:`InProcessExecutor` (decision 0026).
-
-    Not built yet: it needs the builder image (E1-S5-T1) and the workspace mounts
-    (E1-S6-T1). The agent sees the bundle at ``/bundle`` (§7.13).
-    """
-
-    def __init__(self, proxy_base_url: str) -> None:
-        self.proxy_base_url = proxy_base_url
-
-    def bundle_path_for_agent(self, bundle_path: Path) -> str:
-        return f"/bundle/{bundle_path.name}"
-
-    def execute(self, request: ExecutionRequest) -> ExecutionOutcome:
-        raise NotImplementedError(
-            "BuilderContainerExecutor needs the builder image (E1-S5-T1) and the "
-            "workspace mounts (E1-S6-T1); see decision 0026"
-        )
+        return run_conversation(request, self.workspace, tools, self._llm_factory)
 
 
 # --------------------------------------------------------------------------- cost
@@ -691,12 +685,15 @@ class OpenHandsAgentRunner:
         return budget
 
     def _execute_with_timeout(self, request: ExecutionRequest) -> ExecutionOutcome | None:
-        """The outcome, or ``None`` on timeout. Revoking the key then stops the agent's calls."""
+        """The outcome, or ``None`` on timeout (the runner's or the executor's own).
+
+        Revoking the key then stops the agent's calls.
+        """
         pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
         future = pool.submit(self.executor.execute, request)
         try:
             return future.result(timeout=self.timeout_seconds)
-        except concurrent.futures.TimeoutError:
+        except (concurrent.futures.TimeoutError, SessionTimeoutError):
             return None
         finally:
             pool.shutdown(wait=False, cancel_futures=True)
@@ -760,6 +757,7 @@ class OpenHandsAgentRunner:
                 mcp_config=self.mcp_config,
                 hook_config=self.hook_config,
                 context_fraction=self.config.limits.context_fraction,
+                bundle_path=context_bundle_path,
             )
             outcome = self._execute_with_timeout(request)
             proxy_cost = self._proxy_spend(key)

@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 #
-# Builder image: runs one agent session inside the container (decision 0026), with the
-# factory's own code for the spec MCP server and the agent loop (decision 0031).
+# Builder image: runs one agent session inside the container (decisions 0026, 0073), with
+# the factory's own code for the spec MCP server and the agent loop (decision 0031).
 #
 # Build from the repository root; containers/builder/Dockerfile.dockerignore is the
 # allow-list for the context:
@@ -75,3 +75,9 @@ RUN set -eux; \
 
 USER builder
 WORKDIR /workspace
+
+# One agent session (decision 0073): the request (with the short-lived proxy session key)
+# arrives on stdin, never in the environment; the outcome is the single
+# FACTORY-SESSION-OUTCOME line on stdout. BuilderContainerExecutor passes this command
+# explicitly, with -i, --read-only, the four mounts, and --network builder-net.
+CMD ["/opt/factory/.venv/bin/python", "-I", "-m", "factory.agents.container_executor"]

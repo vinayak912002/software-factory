@@ -28,6 +28,10 @@ PYTHON = "/opt/factory/.venv/bin/python"
 #: Guard scripts, owned by root and read-only to the agent.
 HOOKS = "/opt/factory/hooks"
 
+#: The internal Docker network sessions run on: it reaches the LLM proxy and nothing else
+#: (docker-compose.yml; decisions 0026, 0031).
+NETWORK = "builder-net"
+
 #: The non-root user every session runs as, with the uid and gid the Dockerfile gives it.
 USER = "builder"
 UID = 10001

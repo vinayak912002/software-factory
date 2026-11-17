@@ -889,12 +889,12 @@ This plan covers all six epics for building the software factory. Each task is s
 - **Depends on:** E1-S2-T2, E1-S5-T2, E1-S6-T1, E1-S8-T1
 - **Brief sections:** 7.7, 7.13, 7.17, 9
 - **Subtasks:**
-  - [ ] Confirm in the installed SDK and the Docker docs how the session's result leaves the container (stdout JSON or a file in a mounted output folder); record it in the decision record
-  - [ ] Add the session entrypoint to the builder image (decision 0031 left the base `CMD`); it runs `run_agent` with the role's tools, the guard hooks, and the spec MCP server
-  - [ ] Implement `BuilderContainerExecutor.execute(request)`: build the `docker run` arguments, start the container, wait up to the session timeout, read the outcome, and always remove the container
-  - [ ] Return `ExecutionOutcome` with `tool_calls` (decision 0042) and `guard_blocks` (decision 0032), the same as `InProcessExecutor`
-  - [ ] The proxy is reachable from the container; no other network access (network guard)
-  - [ ] Unit tests: mounts, user, no socket, only the session key in the environment, timeout, cleanup on failure, result parsing; opt-in integration test with a scripted `TestLLM` in the real image
+  - [x] Confirm in the installed SDK and the Docker docs how the session's result leaves the container (stdout JSON or a file in a mounted output folder); record it in the decision record
+  - [x] Add the session entrypoint to the builder image (decision 0031 left the base `CMD`); it runs `run_agent` with the role's tools, the guard hooks, and the spec MCP server
+  - [x] Implement `BuilderContainerExecutor.execute(request)`: build the `docker run` arguments, start the container, wait up to the session timeout, read the outcome, and always remove the container
+  - [x] Return `ExecutionOutcome` with `tool_calls` (decision 0042) and `guard_blocks` (decision 0032), the same as `InProcessExecutor`
+  - [x] The proxy is reachable from the container; no other network access (network guard)
+  - [x] Unit tests: mounts, user, no socket, only the session key in the environment, timeout, cleanup on failure, result parsing; opt-in integration test with a scripted `TestLLM` in the real image
 
 #### E3-S7-T2. PR creation, merging, and worktree cleanup
 - **Goal:** Each story creates one pull request against `app_default_branch`; it is merged after the definition of done is met; the story's worktree is removed after merge.

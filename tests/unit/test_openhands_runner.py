@@ -22,8 +22,8 @@ from fake_proxy import (
 )
 from pydantic import BaseModel, SecretStr, ValidationError
 
+from factory.agents.container_executor import BuilderContainerExecutor
 from factory.agents.openhands_runner import (
-    BuilderContainerExecutor,
     ExecutionOutcome,
     ExecutionRequest,
     InProcessExecutor,
@@ -239,7 +239,7 @@ def test_runner_rejects_an_executor_not_pointed_at_the_proxy(
 
 
 def test_container_proxy_address_is_accepted(
-    proxy: tuple[str, FakeProxyState], prompts: Path
+    proxy: tuple[str, FakeProxyState], prompts: Path, tmp_path: Path
 ) -> None:
     url, _ = proxy
     config = make_config(url)
@@ -247,7 +247,14 @@ def test_container_proxy_address_is_accepted(
         config,
         "run1",
         ProxyAdminClient(url, SecretStr(ADMIN_KEY)),
-        BuilderContainerExecutor(config.llm_proxy.url_for_containers),
+        BuilderContainerExecutor(
+            config,
+            run_id="run1",
+            story_key="S1",
+            worktree=tmp_path,
+            pack_snapshot=tmp_path,
+            policy_for=lambda request: pytest.fail("no session runs"),
+        ),
         Budget(1.0, 1.0),
         prompts_dir=prompts,
     )
@@ -270,6 +277,7 @@ def test_every_request_llm_uses_the_executor_proxy_url_and_session_key(
     assert request.max_turns == spec.max_turns
     assert "You are the implementer." in request.instruction
     assert "/bundle/T1.json" in request.instruction
+    assert request.bundle_path == Path("bundles/S1/T1.json")
 
 
 def test_missing_role_prompt_stops_before_any_key_is_issued(
@@ -286,16 +294,6 @@ def test_missing_role_prompt_stops_before_any_key_is_issued(
             None,
         )
     assert state.requests == []
-
-
-def test_builder_container_executor_is_a_stub() -> None:
-    executor = BuilderContainerExecutor("http://llm-proxy:4000")
-    assert executor.bundle_path_for_agent(Path("x/y/T7.json")) == "/bundle/T7.json"
-    request = ExecutionRequest(
-        role=Role.FIX, task_id="T7", instruction="x", llm=_settings(), max_turns=1, max_budget_usd=1
-    )
-    with pytest.raises(NotImplementedError, match="E1-S5-T1"):
-        executor.execute(request)
 
 
 def test_in_process_executor_shows_the_host_bundle_path(tmp_path: Path) -> None:
