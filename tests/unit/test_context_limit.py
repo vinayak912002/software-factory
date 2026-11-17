@@ -519,7 +519,7 @@ def test_implement_edits_survive_the_restart_and_reach_the_record(
     config: FactoryConfig, index: SpecIndex
 ) -> None:
     half = FakeSession(ctx_stop(notes={}), edits={"src/cache.rs": "// half done\n"})
-    rest = FakeSession(done(), edits={"src/expiry.rs": "// expiry\n"})
+    rest = done()  # the plan names only src/cache.rs; any other file stops (decision 0067)
     script = {**scripts(), (KEY, IM, 1): half, (KEY, IM, 2): rest}
     run = Run(config, index, script)
     final = run.start()

@@ -93,6 +93,7 @@ from factory.rpi.nodes import (
     new_rpi_state,
     validate_rpi_state,
 )
+from factory.rpi.implement import database_commit_sink
 from factory.rpi.reviews import database_verdict_sink
 from factory.rpi.test_runner import ContainerCommand, ContainerOutput
 from factory.spec import SpecIndex, build_spec_index
@@ -500,6 +501,8 @@ class SmokeFactory:
             ),
             on_cost=database_cost_sink(self.session_factory, run_uuid),
             on_task_end=limits.task_ended,
+            commit_tasks=True,
+            on_commit=database_commit_sink(self.session_factory),
             **self.context_extras(task, context, runner),
         )
         return compile_rpi_graph(make_rpi_nodes(ctx), checkpointer=self.checkpointer)
@@ -856,8 +859,24 @@ def test_smoke_run_completes_stages_0_to_5(
         r["session"]: r
         for r in json.loads(research_bundle.read_text(encoding="utf-8"))["handoff_records"]
     }
+    # The story branch: the test writer's commit, then one factory commit per task, each
+    # starting with the task's Jira key and issue ID (decision 0067); tasks.commit_sha and
+    # each implementer record's verified.commit name the task's commit.
+    branch = subprocess.run(
+        ["git", "log", "--format=%H %s", f"{lock.commit}..HEAD"],
+        cwd=worktree,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.splitlines()
+    task_commits = {line.split()[1]: line.split()[0] for line in reversed(branch)}
+    assert list(task_commits) == [CONVERT, AUDIT]
+    with Session(engine) as session:
+        shas = {t.jira_key: t.commit_sha for t in session.scalars(select(TaskRow))}
+    assert shas == task_commits
+    assert smoke4.verified["commit"] == task_commits[AUDIT]
     assert full[smoke3.session]["verified"] == {
-        "commit": None,
+        "commit": task_commits[CONVERT],
         "filesChanged": ["src/tempconv/__init__.py", "src/tempconv/convert.py"],
         "tests": [{"id": f"@AC-00{n}", "result": "pass"} for n in (1, 2, 3)],
         "checks": {"lint": "pass", "typecheck": "pass", "build": "pass"},
@@ -994,9 +1013,10 @@ def test_an_implementer_touching_locked_tests_stops_its_task(
 ) -> None:
     """After the lock, a tests edit stops SMOKE-3 with ``STUCK-POLICY``; SMOKE-4 waits.
 
-    ``edited``: the fake changes the test file (as if a guard missed it), and the lock
-    check finds it before the tests run. ``guard-blocked``: the session reports the
-    guard's block, as the builder runner does.
+    ``edited``: the fake changes the test file (as if a guard missed it); the test file
+    is not one of the plan's files, so the implement step stops the task right after the
+    session (decision 0067), before the tests run; the lock check would find it too.
+    ``guard-blocked``: the session reports the guard's block, as the builder runner does.
     """
     edits = {"src/tempconv/__init__.py": "", "src/tempconv/convert.py": CONVERT_CODE}
     result = done(notes=CONVERT_NOTES)
@@ -1028,11 +1048,11 @@ def test_an_implementer_touching_locked_tests_stops_its_task(
         assert factory.executor.runs == 1  # stopped before the tests ran on the change
     else:
         assert lock_changes(lock, worktree) == []
-    if how == "edited":  # the lock check, before the test run
-        assert final["stop_step"] == "test_run"
-        assert final["stop_details"]["check"] == "test_lock"
-        assert final["stop_details"]["changes"] == [f"{TEST_FILE} was changed"]
-        assert f"{TEST_FILE} was changed" in str(final["stop_reason"])
+    if how == "edited":  # outside the plan's files, right after the session
+        assert final["stop_step"] == "implement"
+        assert final["stop_details"]["files"] == [TEST_FILE]
+        assert f"outside the approved plan: {TEST_FILE}" in str(final["stop_reason"])
+        assert lock_check(config, run_id, STORY, worktree)(final) is not None
     else:  # the guard block, right after the session
         assert final["stop_step"] == "implement"
         assert final["stop_details"]["blocks"][0]["rule"] == "tests-locked"

@@ -24,6 +24,11 @@ Rules the nodes apply (decision 0034):
   finding cites a spec ID or an engineering rule); an invalid verdict writes no
   ``plan_reviews`` row and runs the critique again in a fresh session with the same
   bundle, up to ``limits.attempts_per_check`` tries.
+- **Implementation (decision 0067).** An implementation session that changed a file
+  outside the approved plan's files stops the task with ``STUCK-POLICY``
+  (``factory.rpi.implement.out_of_plan``). With :attr:`RpiContext.commit_tasks` the
+  orchestrator then commits the plan's changed files as one commit, whose message starts
+  with the Jira key; a session that changed none of them is retried.
 - **Questions.** A session that leaves an unanswered question in the task's questions
   folder pauses the task with the question's stop code.
 - **Stop codes (decision 0044).** Every stop goes through the ``escalate`` node: a node
@@ -113,6 +118,7 @@ from factory.escalation.stop_codes import (
     from_verdict,
     retry_limit,
 )
+from factory.graph.worktree import HistoryRewrittenError, head_commit
 from factory.jira.plan_loader import Task
 from factory.observability.events import EventSink
 from factory.observability.tracing import Tracing
@@ -127,6 +133,16 @@ from factory.records.sink import (
     snapshot_worktree,
 )
 from factory.rpi.critique import check_critique
+from factory.rpi.implement import (
+    COMMIT_EVENT,
+    CommitSink,
+    TaskCommit,
+    commit_message,
+    commit_task,
+    history_violation,
+    out_of_plan,
+    saved_commit,
+)
 from factory.rpi.plan import check_plan, check_plan_structure
 from factory.rpi.research import check_research, check_research_note, write_violation
 from factory.rpi.schemas import CritiqueVerdict, ImplementationPlan, ResearchNote
@@ -361,6 +377,12 @@ class RpiContext:
     per session name, so it may be called again on a rerun). ``on_task_end`` receives
     the task's state whenever the chain ends (``done``, ``escalated``,
     ``awaiting_approval``, ``stopped``); ``Limits.task_ended`` pauses the clocks there.
+
+    Commits (decision 0067): with ``commit_tasks`` the orchestrator commits each usable
+    implementation session's changes to the plan's files on the story branch
+    (``factory.rpi.implement.commit_task``; ``worktree`` must be a git worktree), and
+    ``on_commit`` receives each commit (``database_commit_sink`` sets
+    ``tasks.commit_sha``). Without it nothing is committed.
     """
 
     config: FactoryConfig
@@ -389,6 +411,8 @@ class RpiContext:
     on_attempt: AttemptRecorder | None = None
     on_cost: CostSink | None = None
     on_task_end: Callable[[RpiState], None] | None = None
+    commit_tasks: bool = False
+    on_commit: CommitSink | None = None
 
 
 #: The role that runs each session step.
@@ -533,7 +557,9 @@ class _Chain:
         model = ModelSpec.for_role(
             self.ctx.config, role, replan=state["replan"] and role == Role.IMPLEMENTER
         )
-        before = self.ctx.snapshot(self.ctx.worktree) if self.ctx.on_record else None
+        commits = self.commits(role)
+        before = self.ctx.snapshot(self.ctx.worktree) if self.ctx.on_record or commits else None
+        base = head_commit(self.ctx.worktree) if commits else None
         self.emit(
             SESSION_STARTED_EVENT,
             f"{state['task_key']}: {step} session {n} started",
@@ -554,6 +580,7 @@ class _Chain:
                 "model": model.model_dump(mode="json"),
                 "result": result.model_dump(mode="json"),
                 "worktree": changes,
+                **({"base_commit": base} if base is not None else {}),
             },
         )
         self.cost(state, n, role, model.tier, result)
@@ -569,6 +596,10 @@ class _Chain:
             },
         )
         return n, result, record
+
+    def commits(self, role: Role) -> bool:
+        """True when the orchestrator commits this role's sessions (decision 0067)."""
+        return self.ctx.commit_tasks and role == Role.IMPLEMENTER
 
     def cost(self, state: RpiState, n: int, role: Role, tier: str, result: SessionResult) -> None:
         """Send session ``n``'s cost to ``on_cost``; the sink writes it once per name."""
@@ -638,10 +669,15 @@ class _Chain:
         name = session_name(
             state["run_id"], state["story_key"], state["task_key"], STEP_ROLES[step], n
         )
+        changes = saved.get("worktree")
+        commit_file = self.rpi_dir(state) / f"commit-{n}.json"
+        if step == "implement" and commit_file.is_file():
+            # The orchestrator's commit holds the session's changes (decision 0067).
+            changes = {**(changes or {}), "commit": saved_commit(_read_json(commit_file))}
         return build_record(
             name,
             SessionResult.model_validate(saved["result"]),
-            worktree_changes=saved.get("worktree"),
+            worktree_changes=changes,
             tests=tests,
         )
 
@@ -820,6 +856,68 @@ class _Chain:
         )
         return {"revise_count": count, "revision": self.rel(path), "next_step": "plan", **extra}
 
+    def committed(
+        self, state: RpiState, n: int, record: Path, plan: Mapping[str, Any]
+    ) -> RpiUpdate | None:
+        """Commit session ``n``; an update that stops or retries, or ``None`` when done.
+
+        A rewritten branch stops the task with ``STUCK-POLICY``; no change to the plan's
+        files is a failed try of the step.
+        """
+        try:
+            sha = self.commit(state, n, record, plan)
+        except HistoryRewrittenError as error:
+            sessions = {**state["sessions"], "implement": n}
+            return self.stop(state, history_violation(error), sessions=sessions)
+        if sha is None:
+            return self.retry(
+                state, "implement", n, "the session left no change to the plan's files"
+            )
+        return None
+
+    def commit(self, state: RpiState, n: int, record: Path, plan: Mapping[str, Any]) -> str | None:
+        """Commit implementation session ``n``'s changes to the plan's files (decision 0067).
+
+        The outcome is saved to ``commit-<n>.json``; a rerun reuses it. Returns the SHA,
+        or ``None`` when no plan file changed (nothing is committed then).
+        """
+        path = self.rpi_dir(state) / f"commit-{n}.json"
+        if path.is_file():
+            data: dict[str, Any] = _read_json(path)
+        else:
+            base = _read_json(record).get("base_commit")
+            if not base:
+                raise RuntimeError(f"session record {self.rel(record)} has no base commit")
+            name = session_name(
+                state["run_id"], state["story_key"], state["task_key"], Role.IMPLEMENTER, n
+            )
+            parsed = ImplementationPlan.model_validate(plan)
+            message = commit_message(self.ctx.task, parsed, name)
+            done = commit_task(
+                self.ctx.worktree, base=str(base), plan_files=parsed.files, message=message
+            )
+            data = {"base": base, "message": message, **done.to_json()}
+            _write_json(path, data)
+        sha = saved_commit(data)
+        if sha is None:
+            return None
+        self.emit(
+            COMMIT_EVENT,
+            f"{state['task_key']}: implement session {n} committed as {sha[:12]}",
+            {"session": n, "commit": sha, "files": data["files"], "folded": data["folded"]},
+        )
+        if self.ctx.on_commit is not None:
+            self.ctx.on_commit(
+                TaskCommit(
+                    run_id=state["run_id"],
+                    story_key=state["story_key"],
+                    task_key=state["task_key"],
+                    session=n,
+                    commit=sha,
+                )
+            )
+        return sha
+
     def tests(self, state: RpiState, label: str) -> dict[str, Any]:
         """Run the task's tests and checks as ``label``, or reuse the saved result."""
         record = self.rpi_dir(state) / f"tests-{label}.json"
@@ -996,14 +1094,17 @@ class _Chain:
         findings: list[dict[str, Any]] = []
         if state["critique"]:
             findings = list(self.output(state["critique"]).get("findings", []))
-        n, result, _record = self.session(
+        n, result, record = self.session(
             state,
             "implement",
             Role.IMPLEMENTER,
             None,
             lambda: self.bundles(state).implement(self.spec(state), plan, findings),
         )
-        stop = self.checked(state, "implement", n, result, needs_output=False)
+        outside = out_of_plan(plan["files"], self.changed_files(record, result))
+        stop = self.checked(state, "implement", n, result, needs_output=False, written=outside)
+        if stop is None and self.commits(Role.IMPLEMENTER):
+            stop = self.committed(state, n, record, plan)
         if stop is not None:
             self.record(state, "implement", n)  # no test run follows this session
             return stop

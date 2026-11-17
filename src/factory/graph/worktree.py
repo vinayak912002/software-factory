@@ -39,6 +39,10 @@ class WorkspaceError(Exception):
     """A workspace step cannot run, or found something it did not make."""
 
 
+class HistoryRewrittenError(WorkspaceError):
+    """A session rewrote the story branch's history instead of adding to it."""
+
+
 # --- git -------------------------------------------------------------------------------
 
 
@@ -296,3 +300,67 @@ def last_commit_of(worktree: Path, rel_paths: Sequence[str]) -> str | None:
         return None
     out = _git("log", "-1", "--format=%H", "--", *rel_paths, cwd=worktree).stdout.strip()
     return out or None
+
+
+def head_commit(worktree: Path) -> str:
+    """The worktree's ``HEAD`` commit SHA."""
+    return _git("rev-parse", "HEAD", cwd=worktree).stdout.strip()
+
+
+def dirty_paths(worktree: Path, rel_paths: Sequence[str]) -> list[str]:
+    """Those of ``rel_paths`` whose content differs from ``HEAD``: changed, added, or
+    removed, staged or not. Paths that do not exist and are not tracked are left out."""
+    if not rel_paths:
+        return []
+    out = _git(
+        "status",
+        "--porcelain=v1",
+        "-z",
+        "--untracked-files=all",
+        "--no-renames",
+        "--",
+        *rel_paths,
+        cwd=worktree,
+    ).stdout
+    wanted = set(rel_paths)
+    found = {entry[3:] for entry in out.split("\0") if len(entry) > 3}
+    return sorted(found & wanted)
+
+
+def fold_commits(worktree: Path, base: str) -> bool:
+    """Undo the commits made on top of ``base``, keeping their changes staged.
+
+    For a session that committed although the orchestrator commits (decision 0067):
+    ``git reset --soft base`` moves the branch back and leaves every change in the index
+    and the files, so the orchestrator's one commit holds them. Nothing is pushed, and
+    the undone commits stay in the reflog. Returns ``False`` when ``HEAD`` is ``base``.
+    Raises :class:`HistoryRewrittenError` when ``base`` is not an ancestor of ``HEAD``
+    (the branch's history was rewritten, not added to).
+    """
+    if head_commit(worktree) == base:
+        return False
+    ancestor = _git("merge-base", "--is-ancestor", base, "HEAD", cwd=worktree, check=False)
+    if ancestor.returncode != 0:
+        raise HistoryRewrittenError(
+            f"the branch was rewritten: {base[:12]} is no longer an ancestor of HEAD "
+            f"{head_commit(worktree)[:12]}"
+        )
+    _git("reset", "--quiet", "--soft", base, cwd=worktree)
+    return True
+
+
+def head_message(worktree: Path) -> str:
+    """The full message of ``HEAD``, without its trailing newline."""
+    return _git("log", "-1", "--format=%B", cwd=worktree).stdout.strip()
+
+
+def parent_commit(worktree: Path) -> str | None:
+    """``HEAD``'s first parent, or ``None`` for a root commit."""
+    out = _git("rev-parse", "--verify", "--quiet", "HEAD^", cwd=worktree, check=False)
+    return out.stdout.strip() or None
+
+
+def changed_between(worktree: Path, base: str, head: str) -> list[str]:
+    """The paths whose content differs between commits ``base`` and ``head``."""
+    out = _git("diff", "--name-only", "--no-renames", "-z", base, head, cwd=worktree).stdout
+    return sorted(path for path in out.split("\0") if path)

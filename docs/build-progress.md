@@ -5,11 +5,58 @@
 | E0 | Done | 13 of 13 |
 | E1 | Done | 16 of 16 |
 | E2 | Done | 13 of 13 |
-| E3 | In progress | 7 of 14 |
+| E3 | In progress | 8 of 14 |
 | E4 | Not started | 0 of 10 |
 | E5 | Not started | 0 of 5 |
 
-Next task: E3-S4-T4
+Next task: E3-S5-T1
+
+---
+
+## 2026-11-17 · E3-S4-T4 · Implementation session · Done
+
+- Commit: see the "E3-S4-T4: Implementation session" commit
+- Files changed:
+  - New: src/factory/rpi/implement.py, src/factory/agents/prompts/implementer.md, tests/unit/test_implement_session.py, docs/decisions/0067-implementation-session.md.
+  - Changed:
+    - src/factory/rpi/nodes.py: `RpiContext.commit_tasks`/`on_commit`; the implement node passes `out_of_plan(...)` to `checked(..., written=)`, then (with `commit_tasks`) commits through `_Chain.committed`/`commit`; the session file keeps `base_commit`; `built()` puts the commit from `commit-<n>.json` into `verified.commit`; docstring rule.
+    - src/factory/graph/worktree.py: `head_commit`, `dirty_paths`, `fold_commits` (`HistoryRewrittenError`), `head_message`, `parent_commit`, `changed_between`.
+    - tests/integration/test_e2e_smoke.py: the smoke harness commits (`commit_tasks=True`, `database_commit_sink`); the run asserts one factory commit per task starting with its Jira key, equal to `tasks.commit_sha` and the records' `verified.commit`; an implementer edit to a locked test now stops at `implement` (outside the plan), one step before the lock check.
+    - tests/unit/test_context_limit.py: the restarted implementer wrote `src/expiry.rs`, which is not in the test plan; it now changes nothing.
+    - tests/integration/test_tracing.py: the opt-in Langfuse test still expected 10 sessions (stale since E3-S3-T1; it failed the same way on the previous commit in a clean worktree); now 12, with stage 4's two under the `tests` stage span.
+    - docs/build-plan.md (subtasks ticked; the `run_implement` subtask reworded, decision 0067 item 2), CLAUDE.md (layout lines).
+- Design (decision 0067; all Claude's, "flag if wrong"):
+  - No separate `run_implement`: the chain's implement node is the runner, and it already switches to `implementer_replan_tier` after a re-plan.
+  - Tools `terminal`, `file_editor`, `glob`, `grep`, only ones a guard checks. `implement_policy` = `story_policy` with the plan's files: tests locked, test runs blocked.
+  - In code as well as in the guard: a session that changed a file outside the plan stops with `STUCK-POLICY`, no retry, nothing committed.
+  - The orchestrator commits (not the agent), only the plan's changed files, one commit per usable session. Subject `<jira-key> <task-id>: <summary>` (Jira key, Jira issue ID, task summary); body `Cites:` the plan's IDs, `Tests:`, `Session:`. Commits the agent made are folded in with `git reset --soft <base>` (local, unpushed, kept in the reflog); a rewritten branch (for example an amend of the previous task's commit) stops with `STUCK-POLICY` `history-rewritten`. A session that changed no plan file is a failed try.
+  - Repeat-safe: `rpi_dir/commit-<n>.json`; a crash between `git commit` and that file is recognised by the commit's message and parent.
+  - The SHA goes to a `task_committed` event, `tasks.commit_sha` (`database_commit_sink`; each attempt replaces the last), and the record's `verified.commit` (decision 0037).
+- Checks:
+  - Done-when: `uv run pytest tests/unit/test_implement_session.py` → `29 passed`. Covers:
+    - the prompt's rules (follow the plan, only `approved_plan.files`, never edit or run tests, do not commit, no installs, cite IDs, `raise_question`, as data); LF endings;
+    - tools (the guarded set; `apply_patch`, `read_file`, `browser_use` refused) and the policy, with and without a test lock;
+    - the real `hooks/guard_edit.py` allows `src/cache.rs` and blocks `src/other.rs` (file editor and shell redirect; exit 2, rule `outside-plan`), and the SDK hook event becomes a guard block, a `STUCK-POLICY` stop, and a `guard_blocked` event row;
+    - the real `hooks/guard_tests_run.py` blocks `uv run pytest`, `pytest tests/`, `python -m pytest -k ac_001`, `cargo test` (rule `test-run`) and allows `ls src`, `cargo build`, `git status`;
+    - in the chain: an `edit` or `tests_run` guard block stops the task at `implement` with `STUCK-POLICY`, no commit, no test run after the baseline; an outside-the-plan edit only git sees, and one only the runner reports, each stop with `STUCK-POLICY` and the files;
+    - the commit: subject `PROJ-3 10003: Expire cached pages`, body lines, only `src/cache.rs` committed, an unrelated untracked file left alone, parent = the start commit; `tasks.commit_sha`, `verified.commit`, the event, and `commit-1.json` agree; the event comes before the test run; message unit test (summary on one line, cited IDs once each in order);
+    - an agent's own commit is folded into one factory commit; an amend stops with `history-rewritten`; a no-change session is retried, three escalate `STUCK-RETRY-LIMIT`;
+    - repeat safety: the node rerun and a lost `commit-1.json` give the same SHA and no new commit; `commit_task` on its own (a plan file never created is fine);
+    - tiers: implement 1 and 2 on `cheap` (`claude-haiku-5-5`), the re-plan attempt 3 on `moderate` (`claude-sonnet-5-5`); three commits each starting with the Jira key; `tasks.commit_sha` = the last; each record holds its own commit;
+    - without `commit_tasks` nothing is committed; the bundle holds the approved plan and the critic's findings and no research note, questions, or revision; the commit sink is idempotent and refuses an unknown task.
+  - `uv run pytest` → `1683 passed, 20 skipped` (the skips are the opt-in PostgreSQL, Langfuse, and image tests; the one warning was there before this task).
+  - `uv run --env-file .env pytest tests/integration/test_tracing.py` → `24 passed` (the Langfuse export test included).
+  - `uv run ruff check src/` → `All checks passed!`; `uv run ruff format --check src/` → `80 files already formatted`; `uv run mypy src/` → `Success: no issues found in 73 source files`; strict mypy on the new and changed test files → `Success`.
+  - `uv run --env-file .env factory check` → `READY`; smoke-pack `factory check` → `READY`.
+  - Mutation checks: 7 of 7 caught, each file restored byte for byte: out-of-plan check off (3 failed); subject without the Jira key (4); agent commits not folded (1); commit sink writes nothing (6); record ignores the commit (4); no-change session accepted (2); re-plan tier ignored (1).
+- Issues found:
+  - The opt-in Langfuse tracing test had been failing since E3-S3-T1 (`assert 22 == 20`); fixed here. It runs only when the three `LANGFUSE_*` variables are set, so the default suite never showed it.
+  - The guards allow `git commit` and `git reset --soft`, so an implementer could amend the previous task's commit. The commit step now detects that and stops the task.
+- Open questions: none new. Carried over: E2-S3-T1's two, and all of E2-S2-T3's and E2-S2-T1's.
+- Notes for the next task (E3-S5-T1):
+  - The real factory wiring (E4) must pass `commit_tasks=True` and `on_commit=database_commit_sink(sf)` to each task's `RpiContext`, next to `lock_check` in `stop_checks`; the smoke harness shows how.
+  - Each task's commit is on the story branch with subject `<jira-key> <task-id>: <summary>`; `tasks.commit_sha` holds the latest attempt's commit.
+  - Wire `implement_tools()`/`implement_policy()` (with the researcher's, planner's, and critic's) into the real builder executor when it is built; it is still a stub. The fix session (E3-S5-T2) can reuse `implement_policy`, `out_of_plan`, and `commit_task`.
 
 ---
 

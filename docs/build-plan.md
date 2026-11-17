@@ -827,10 +827,10 @@ This plan covers all six epics for building the software factory. Each task is s
 - **Depends on:** E3-S4-T3, E3-S3-T1, E1-S5-T2
 - **Brief sections:** 7.6, 7.7, 7.15, 7.16
 - **Subtasks:**
-  - [ ] Write `implementer.md`: follow the approved plan step by step, cite IDs in the commit message, never edit tests, never run tests, call `raise_question` instead of deviating from the plan
-  - [ ] Implement `run_implement(task, plan, bundle, runner, config, replan=False)`; pass the plan's files to `guard_edit`
-  - [ ] Commit with `<jira-key> <task-id>: <summary>`; set `tasks.commit_sha` to the commit; record the handoff record (§7.8) with that commit in `verified.commit` (decision 0037)
-  - [ ] Unit tests: guard blocks, test-run block, commit format, tier switch on replan
+  - [x] Write `implementer.md`: follow the approved plan step by step, cite IDs (the orchestrator's commit message cites the plan's IDs; the agent's notes cite them too), never edit tests, never run tests, never commit, call `raise_question` instead of deviating from the plan
+  - [x] Pass the plan's files to `guard_edit` through `implement_policy` in `src/factory/rpi/implement.py`, and check the session's changed files against them in code (`out_of_plan`); the chain's implement node is the session runner, on `implementer_replan_tier` after a re-plan (no separate `run_implement`; decision 0067)
+  - [x] Commit with `<jira-key> <task-id>: <summary>` (the orchestrator, `commit_task`, with `RpiContext(commit_tasks=True)`); set `tasks.commit_sha` to the commit (`database_commit_sink`); record the handoff record (§7.8) with that commit in `verified.commit` (decision 0037)
+  - [x] Unit tests: guard blocks, test-run block, commit format, tier switch on replan
 
 ---
 

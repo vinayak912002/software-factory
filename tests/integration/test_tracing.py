@@ -391,7 +391,8 @@ def test_resumed_run_stays_in_one_trace_without_repeated_sessions(
 # --- opt-in: the same run in Langfuse -------------------------------------------------------
 
 LANGFUSE_ENV = ("LANGFUSE_HOST", "LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY")
-EXPECTED_OBSERVATIONS = 1 + 6 + 1 + 10 + 2
+#: Run, stages, story, sessions (stage 4's two and the tasks' ten), tool calls.
+EXPECTED_OBSERVATIONS = 1 + 6 + 1 + 12 + 2
 
 
 def _observations(host: str, auth: str, trace_id: str) -> list[dict[str, Any]]:
@@ -449,13 +450,16 @@ def test_smoke_run_trace_is_visible_in_langfuse(
     build = next(o for o in by_level["stage"] if o["name"] == "stage build")
     (story,) = by_level["story"]
     assert story["parentObservationId"] == build["id"]
-    assert len(by_level["session"]) == 10
-    assert {o["parentObservationId"] for o in by_level["session"]} == {story["id"]}
+    assert len(by_level["session"]) == 12
+    # Stage 4's story-level sessions sit under the tests stage; the tasks' under the story.
+    tests_stage = next(o for o in by_level["stage"] if o["name"] == "stage tests")
+    parents = sorted(o["parentObservationId"] for o in by_level["session"])
+    assert parents == sorted([tests_stage["id"]] * 2 + [story["id"]] * 10)
     assert {o["type"] for o in by_level["session"]} == {"AGENT"}
     implement = next(
         o
         for o in by_level["session"]
-        if o["metadata"]["attributes.factory.session"] == expected_record_names(run_id)[5]
+        if o["metadata"]["attributes.factory.session"] == expected_record_names(run_id)[7]
     )
     assert {o["parentObservationId"] for o in by_level["tool_call"]} == {implement["id"]}
     assert {o["type"] for o in by_level["tool_call"]} == {"TOOL"}
