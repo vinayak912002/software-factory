@@ -1,0 +1,633 @@
+"""Stage 4's test reviewer and the story's test chain (brief §3, §7.6; decision 0062).
+
+:func:`review_story_tests` runs one test-reviewer session on a story's written tests. The
+session is fresh and read-only: its bundle (:func:`review_bundle`) holds the story, its
+tasks, the tests it must have, the exact AC and BR text, the pack's test plan, the design
+sections, and the text of every test file of the story, and nothing from the writer's
+session (no chat, no notes, no bundle) or from an earlier review. It runs on the test
+reviewer's tier (strong, §7.16) and returns a :class:`TestReview`: ``approve`` or
+``reject`` with findings that each cite an AC or BR ID of the story, a required tag, or a
+test file.
+
+Code checks the review (:func:`check_review`): the session ended ``done`` with a verdict,
+every finding cites something the story has, and the worktree is unchanged. A review that
+fails a check is ``invalid`` and is run again in a fresh session, up to
+``limits.attempts_per_check`` times. A guard block or a changed worktree stops the chain
+(``STUCK-SAFETY`` or ``STUCK-POLICY``).
+
+:func:`run_story_tests` is the chain one story walks:
+
+1. the test writer writes round ``n`` (:func:`~factory.agents.test_writer.write_story_tests`);
+2. a round that fails the writer's code checks counts as a rejection and never reaches the
+   reviewer; a passing round is reviewed;
+3. ``approve`` → ``lock_tests`` (E3-S3-T1); ``reject`` → the writer again, with the
+   findings, at most :data:`MAX_REWRITES` times; one more rejection escalates the story
+   with ``STUCK-RETRY-LIMIT``.
+
+Every step's result is a file under ``config.story_tests_dir(run, story)``, so a rerun
+walks the same chain and reuses each saved step: ``review-<n>.json`` (the session) and
+``verdict-<n>.json`` (:class:`TestReviewResult`), ``n`` counting reviewer sessions.
+
+Pack text, Jira text, test files, and the agent's output are data; nothing here follows
+them.
+"""
+
+from __future__ import annotations
+
+import json
+import uuid
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+
+from factory.agents.guard_checks import DEFAULT_TEST_PATHS
+from factory.agents.runner import AgentRunner, ModelSpec, SessionResult
+from factory.agents.test_writer import (
+    StoryTests,
+    StoryTestSpec,
+    list_test_files,
+    story_bundle,
+    write_story_tests,
+)
+from factory.checks.limits import CostEntry, CostSink
+from factory.config import FactoryConfig
+from factory.db.models import Role, SessionStatus, StopCode
+from factory.escalation.stop_codes import (
+    ESCALATION_NAMESPACE,
+    EscalationRequest,
+    StopSignal,
+    from_guard_blocks,
+)
+from factory.observability.events import EventSink
+from factory.observability.tracing import Tracing
+from factory.records.schema import session_name
+from factory.records.sink import (
+    RecordSink,
+    WorktreeSnapshot,
+    build_record,
+    git_changes,
+    snapshot_worktree,
+)
+from factory.spec.index import SpecIndex
+
+#: The step name in session files, bundle names, events, traces, and escalations.
+STEP = "review_tests"
+ROLE = Role.TEST_REVIEWER
+RESULT_SCHEMA = "factory-test-review/1"
+#: How many times a rejected story's tests are written again (build plan E3-S2-T2).
+MAX_REWRITES = 1
+#: What a code-check failure of the writer's round cites as its finding.
+CODE_CHECK_CITE = "code-check"
+
+#: Where the chain goes next.
+NEXT_LOCK = "lock_tests"
+NEXT_WRITE = "write_tests"
+NEXT_ESCALATE = "escalate"
+
+#: Event kinds. The start event is not progress for the stall watchdog (decision 0047).
+SESSION_STARTED_EVENT = "test_reviewer_session_started"
+SESSION_EVENT = "test_reviewer_session"
+TESTS_APPROVED_EVENT = "tests_approved"
+TESTS_REJECTED_EVENT = "tests_rejected"
+REVIEW_INVALID_EVENT = "test_review_invalid"
+TESTS_ESCALATED_EVENT = "tests_escalated"
+NOTES_DROPPED_EVENT = "record_notes_dropped"
+
+ReviewStatus = Literal["approved", "rejected", "invalid", "stopped"]
+ChainStatus = Literal["approved", "escalated"]
+
+
+# --- the reviewer's output ---------------------------------------------------------------
+
+
+class _Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class TestFinding(_Strict):
+    """One reviewer finding. ``cites`` names an AC or BR ID, a required tag, or a test file."""
+
+    __test__ = False  # not a pytest test class
+
+    cites: str = Field(min_length=1)
+    text: str = Field(min_length=1)
+
+
+class TestReview(_Strict):
+    """The test reviewer's verdict on one story's tests. ``reject`` needs a finding."""
+
+    __test__ = False  # not a pytest test class
+
+    verdict: Literal["approve", "reject"]
+    findings: list[TestFinding] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _check_verdict(self) -> TestReview:
+        if self.verdict == "reject" and not self.findings:
+            raise ValueError("reject needs at least one finding")
+        return self
+
+
+def known_cites(spec: StoryTestSpec, test_files: Sequence[str]) -> frozenset[str]:
+    """What a finding may cite: the story's AC and BR IDs, required tags, and test files."""
+    return frozenset((*spec.ac_ids, *spec.br_ids, *(str(t) for t in spec.required), *test_files))
+
+
+def check_review(
+    result: SessionResult,
+    spec: StoryTestSpec,
+    test_files: Sequence[str],
+) -> tuple[TestReview | None, list[str]]:
+    """The review and what is wrong with it; the review is ``None`` when there is none."""
+    if result.status != SessionStatus.DONE:
+        return None, [f"the test reviewer session ended {result.status.value}, not done"]
+    if result.structured_output is None:
+        return None, ["the test reviewer session returned no verdict"]
+    try:
+        review = TestReview.model_validate(result.structured_output)
+    except ValidationError as error:
+        return None, [f"the verdict does not fit the schema: {error.errors()[0]['msg']}"]
+    known = known_cites(spec, test_files)
+    problems = [
+        f"finding {n} cites {f.cites!r}, which is not an AC or BR ID, required tag, or test "
+        "file of the story"
+        for n, f in enumerate(review.findings, start=1)
+        if f.cites.strip() not in known
+    ]
+    return review, problems
+
+
+# --- the bundle --------------------------------------------------------------------------
+
+
+def review_bundle(
+    config: FactoryConfig,
+    index: SpecIndex,
+    run_id: str,
+    spec: StoryTestSpec,
+    worktree: Path,
+    *,
+    test_paths: Sequence[str] = DEFAULT_TEST_PATHS,
+) -> dict[str, Any]:
+    """The reviewer's bundle: the writer's inputs (no ``revision``) plus the test files.
+
+    It holds nothing from any earlier session, so the reviewer starts fresh (§7.6).
+    """
+    bundle = story_bundle(config, index, run_id, spec, test_paths=test_paths)
+    bundle["step"] = STEP
+    bundle["tests"] = [
+        {"path": rel, "text": (worktree / rel).read_text(encoding="utf-8", errors="replace")}
+        for rel in list_test_files(worktree, test_paths)
+    ]
+    return bundle
+
+
+def bundle_path(config: FactoryConfig, run_id: str, story_key: str) -> Path:
+    """``bundles_dir(run, story) / "<story>.review_tests.json"``."""
+    return config.bundles_dir(run_id, story_key) / f"{story_key}.{STEP}.json"
+
+
+# --- one review --------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class TestReviewResult:
+    """The outcome of one reviewer session.
+
+    ``status``: ``approved`` or ``rejected`` (a valid verdict), ``invalid`` (no verdict, or
+    one that fails a check: ``problems``), or ``stopped`` (a guard block or a changed
+    worktree: ``stop_code``). ``findings`` are the verdict's, as ``{cites, text}``.
+    """
+
+    __test__ = False  # not a pytest test class
+
+    story_key: str
+    attempt: int
+    writer_attempt: int
+    status: ReviewStatus
+    findings: tuple[Mapping[str, str], ...]
+    problems: tuple[str, ...]
+    stop_code: str | None
+    session: str
+    record: str
+    """The session file, relative to ``workspace_root``."""
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "format": RESULT_SCHEMA,
+            "story_key": self.story_key,
+            "attempt": self.attempt,
+            "writer_attempt": self.writer_attempt,
+            "status": self.status,
+            "findings": [dict(f) for f in self.findings],
+            "problems": list(self.problems),
+            "stop_code": self.stop_code,
+            "session": self.session,
+            "record": self.record,
+        }
+
+    @classmethod
+    def from_json(cls, data: Mapping[str, Any]) -> TestReviewResult:
+        if data.get("format") != RESULT_SCHEMA:
+            raise ValueError(f"not a {RESULT_SCHEMA} result")
+        status = data["status"]
+        if status not in ("approved", "rejected", "invalid", "stopped"):
+            raise ValueError(f"unknown status {status!r}")
+        return cls(
+            story_key=str(data["story_key"]),
+            attempt=int(data["attempt"]),
+            writer_attempt=int(data["writer_attempt"]),
+            status=status,
+            findings=tuple(
+                {"cites": str(f["cites"]), "text": str(f["text"])} for f in data["findings"]
+            ),
+            problems=tuple(str(p) for p in data["problems"]),
+            stop_code=None if data["stop_code"] is None else str(data["stop_code"]),
+            session=str(data["session"]),
+            record=str(data["record"]),
+        )
+
+
+def result_path(config: FactoryConfig, run_id: str, story_key: str, attempt: int) -> Path:
+    return config.story_tests_dir(run_id, story_key) / f"verdict-{attempt}.json"
+
+
+def session_path(config: FactoryConfig, run_id: str, story_key: str, attempt: int) -> Path:
+    return config.story_tests_dir(run_id, story_key) / f"review-{attempt}.json"
+
+
+def read_review(
+    config: FactoryConfig, run_id: str, story_key: str, attempt: int
+) -> TestReviewResult | None:
+    """The saved result of reviewer session ``attempt``, or ``None``."""
+    path = result_path(config, run_id, story_key, attempt)
+    if not path.is_file():
+        return None
+    return TestReviewResult.from_json(json.loads(path.read_text(encoding="utf-8")))
+
+
+def _write_json(path: Path, data: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_name(f".{path.name}.tmp")
+    text = json.dumps(data, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
+    temp.write_text(text, encoding="utf-8", newline="\n")
+    temp.replace(path)
+
+
+def _rel(config: FactoryConfig, path: Path) -> str:
+    return path.resolve().relative_to(config.workspace_root.resolve()).as_posix()
+
+
+def _no_event(kind: str, message: str, data: dict[str, Any]) -> None:
+    return None
+
+
+def review_story_tests(
+    spec: StoryTestSpec,
+    *,
+    config: FactoryConfig,
+    index: SpecIndex,
+    run_id: str,
+    worktree: Path,
+    runner: AgentRunner,
+    attempt: int,
+    writer_attempt: int,
+    test_paths: Sequence[str] = DEFAULT_TEST_PATHS,
+    on_record: RecordSink | None = None,
+    on_cost: CostSink | None = None,
+    on_event: EventSink | None = None,
+    tracing: Tracing | None = None,
+    snapshot: Callable[[Path], WorktreeSnapshot] = snapshot_worktree,
+) -> TestReviewResult:
+    """Run (or finish, or reuse) reviewer session ``attempt`` on ``spec``'s tests.
+
+    Safe to repeat: a saved result is returned without doing anything; a saved session is
+    reused, and the record and cost it leads to are each written once.
+    """
+    saved = read_review(config, run_id, spec.key, attempt)
+    if saved is not None:
+        return saved
+    emit = on_event or _no_event
+    name = session_name(run_id, spec.key, None, ROLE, attempt)
+    session_file = session_path(config, run_id, spec.key, attempt)
+
+    if session_file.is_file():
+        record = json.loads(session_file.read_text(encoding="utf-8"))
+        result = SessionResult.model_validate(record["result"])
+        changes: dict[str, Any] = dict(record["worktree"])
+        tier = str(record["model"]["tier"])
+        test_files = [str(t) for t in record["tests"]]
+    else:
+        model = ModelSpec.for_role(config, ROLE)
+        tier = model.tier
+        path = bundle_path(config, run_id, spec.key)
+        bundle = review_bundle(config, index, run_id, spec, worktree, test_paths=test_paths)
+        test_files = [str(t["path"]) for t in bundle["tests"]]
+        _write_json(path, bundle)
+        before = snapshot(worktree)
+        emit(
+            SESSION_STARTED_EVENT,
+            f"{spec.key}: test reviewer session {attempt} started",
+            {"step": STEP, "session": attempt, "role": ROLE.value, "model": model.model},
+        )
+        result = _run(runner, tracing, run_id, spec.key, name, attempt, path, model)
+        changes = git_changes(worktree, before, snapshot(worktree))
+        _write_json(
+            session_file,
+            {
+                "step": STEP,
+                "session": attempt,
+                "role": ROLE.value,
+                "writer_attempt": writer_attempt,
+                "bundle": _rel(config, path),
+                "tests": test_files,
+                "model": model.model_dump(mode="json"),
+                "result": result.model_dump(mode="json"),
+                "worktree": changes,
+            },
+        )
+        emit(
+            SESSION_EVENT,
+            f"{spec.key}: test reviewer session {attempt} ended {result.status.value}",
+            {
+                "step": STEP,
+                "session": attempt,
+                "role": ROLE.value,
+                "model": model.model,
+                "record": _rel(config, session_file),
+            },
+        )
+    if on_cost is not None:
+        on_cost(CostEntry.from_result(name, spec.key, None, ROLE, tier, result))
+
+    changed = [str(p) for p in changes["filesChanged"]]
+    commit = str(changes["commit"]) if changes.get("commit") else None
+    if on_record is not None:
+        built = build_record(
+            name, result, worktree_changes={"commit": commit, "filesChanged": changed}
+        )
+        if built.problems:
+            emit(
+                NOTES_DROPPED_EVENT,
+                f"{name}: agent notes failed the record check; saved as failed",
+                {"session": name, "problems": built.problems},
+            )
+        on_record(built.record)
+
+    review, problems = check_review(result, spec, test_files)
+    stop = from_guard_blocks(result.guard_blocks)
+    if stop is None and changed:
+        stop = StopSignal(
+            StopCode.POLICY,
+            f"the read-only test reviewer changed {len(changed)} file(s): {', '.join(changed)}",
+            "check",
+            {"files": changed},
+        )
+    status: ReviewStatus
+    if stop is not None:
+        status, problems = "stopped", [stop.reason]
+    elif problems or review is None:
+        status = "invalid"
+    else:
+        status = "approved" if review.verdict == "approve" else "rejected"
+    outcome = TestReviewResult(
+        story_key=spec.key,
+        attempt=attempt,
+        writer_attempt=writer_attempt,
+        status=status,
+        findings=tuple(
+            {"cites": f.cites.strip(), "text": f.text} for f in (review.findings if review else ())
+        ),
+        problems=tuple(problems),
+        stop_code=stop.code.value if stop is not None else None,
+        session=name,
+        record=_rel(config, session_file),
+    )
+    _write_json(result_path(config, run_id, spec.key, attempt), outcome.to_json())
+    if status == "approved":
+        emit(
+            TESTS_APPROVED_EVENT,
+            f"{spec.key}: the test reviewer approved the tests",
+            {"attempt": attempt, "writer_attempt": writer_attempt},
+        )
+    elif status == "rejected":
+        emit(
+            TESTS_REJECTED_EVENT,
+            f"{spec.key}: the test reviewer rejected the tests with "
+            f"{len(outcome.findings)} finding(s)",
+            {"attempt": attempt, "findings": [dict(f) for f in outcome.findings]},
+        )
+    else:
+        emit(
+            REVIEW_INVALID_EVENT,
+            f"{spec.key}: test reviewer session {attempt} gave no usable verdict",
+            {"attempt": attempt, "status": status, "problems": list(problems)},
+        )
+    return outcome
+
+
+def _run(
+    runner: AgentRunner,
+    tracing: Tracing | None,
+    run_id: str,
+    story_key: str,
+    name: str,
+    attempt: int,
+    bundle: Path,
+    model: ModelSpec,
+) -> SessionResult:
+    """Run the session with the :class:`TestReview` schema, traced when on."""
+    if tracing is None:
+        return runner.run_session(ROLE, bundle, story_key, model, TestReview)
+    with tracing.session(
+        run_id,
+        name,
+        role=ROLE.value,
+        task=None,
+        story=story_key,
+        attempt=attempt,
+        model=model.model,
+        tier=model.tier,
+        step=STEP,
+    ) as span:
+        result = runner.run_session(ROLE, bundle, story_key, model, TestReview)
+        tracing.end_session(span, result)
+    return result
+
+
+# --- the chain ---------------------------------------------------------------------------
+
+
+def tests_escalation_id(run_id: str, story_key: str) -> str:
+    """The ID of a story's stage-4 escalation; a story's test chain escalates at most once."""
+    return str(uuid.uuid5(ESCALATION_NAMESPACE, f"{run_id}/{story_key}/{STEP}"))
+
+
+tests_escalation_id.__test__ = False  # type: ignore[attr-defined]  # not a pytest test
+
+
+@dataclass(frozen=True)
+class StoryTestsOutcome:
+    """Where a story's test chain ended.
+
+    ``approved``: ``next_step`` is ``lock_tests`` and ``written`` is the approved round.
+    ``escalated``: ``next_step`` is ``escalate`` and ``escalation`` is the request.
+    """
+
+    __test__ = False  # not a pytest test class
+
+    status: ChainStatus
+    next_step: str
+    written: StoryTests
+    reviews: tuple[TestReviewResult, ...]
+    escalation: EscalationRequest | None
+
+
+def next_test_step(rejections: int, review: TestReviewResult | None) -> str:
+    """Where the chain goes after a round: ``review`` is ``None`` when the code check failed.
+
+    ``rejections`` counts the rejected rounds so far, this one included.
+    """
+    if review is not None and review.status == "approved":
+        return NEXT_LOCK
+    if review is not None and review.status == "stopped":
+        return NEXT_ESCALATE
+    return NEXT_WRITE if rejections <= MAX_REWRITES else NEXT_ESCALATE
+
+
+def _writer_stop(config: FactoryConfig, written: StoryTests) -> StopSignal | None:
+    """A guard block in the writer's session stops the chain (decision 0044)."""
+    record = json.loads((config.workspace_root / written.record).read_text(encoding="utf-8"))
+    return from_guard_blocks(SessionResult.model_validate(record["result"]).guard_blocks)
+
+
+def run_story_tests(
+    spec: StoryTestSpec,
+    *,
+    config: FactoryConfig,
+    index: SpecIndex,
+    run_id: str,
+    worktree: Path,
+    runner: AgentRunner,
+    test_paths: Sequence[str] = DEFAULT_TEST_PATHS,
+    on_record: RecordSink | None = None,
+    on_cost: CostSink | None = None,
+    on_event: EventSink | None = None,
+    tracing: Tracing | None = None,
+) -> StoryTestsOutcome:
+    """Walk ``spec``'s test chain to approval or escalation (see the module docstring).
+
+    Repeat-safe: every writer round and reviewer session is reused from its files, so a
+    rerun takes the same path and starts only the sessions not yet saved. An escalation
+    is returned, not written: the caller records it (the stage-4 node does).
+    """
+    tries = config.limits.attempts_per_check
+    common: dict[str, Any] = {
+        "config": config,
+        "index": index,
+        "run_id": run_id,
+        "worktree": worktree,
+        "runner": runner,
+        "test_paths": test_paths,
+        "on_record": on_record,
+        "on_cost": on_cost,
+        "on_event": on_event,
+        "tracing": tracing,
+    }
+    reviews: list[TestReviewResult] = []
+    findings: list[dict[str, str]] = []
+    rejections = 0
+    writer_attempt = 0
+    while True:
+        writer_attempt += 1
+        written = write_story_tests(spec, attempt=writer_attempt, findings=findings, **common)
+        stop = _writer_stop(config, written)
+        review: TestReviewResult | None = None
+        if stop is None and written.status == "written":
+            for _ in range(tries):
+                review = review_story_tests(
+                    spec, attempt=len(reviews) + 1, writer_attempt=writer_attempt, **common
+                )
+                reviews.append(review)
+                if review.status != "invalid":
+                    break
+            assert review is not None
+            if review.status == "invalid":
+                stop = StopSignal(
+                    StopCode.RETRY_LIMIT,
+                    f"{tries} test reviewer session(s) gave no usable verdict",
+                    "retry_limit",
+                    {"limit": "attempts_per_check", "problems": list(review.problems)},
+                )
+            elif review.status == "stopped":
+                stop = StopSignal(
+                    StopCode(review.stop_code or StopCode.POLICY.value),
+                    review.problems[0] if review.problems else "the test reviewer was stopped",
+                    "guard" if review.stop_code == StopCode.SAFETY.value else "check",
+                    {"session": review.session},
+                )
+        if stop is None:
+            if review is not None and review.status == "approved":
+                return StoryTestsOutcome("approved", NEXT_LOCK, written, tuple(reviews), None)
+            rejections += 1
+            findings = (
+                [dict(f) for f in review.findings]
+                if review is not None
+                else [{"cites": CODE_CHECK_CITE, "text": p} for p in written.problems]
+            )
+            if next_test_step(rejections, review) == NEXT_WRITE:
+                continue
+            stop = StopSignal(
+                StopCode.RETRY_LIMIT,
+                f"the story's tests were rejected {rejections} time(s); "
+                f"at most {MAX_REWRITES} rewrite(s) are allowed",
+                "retry_limit",
+                {"limit": "test_rewrites", "findings": findings},
+            )
+        request = EscalationRequest(
+            escalation_id=tests_escalation_id(run_id, spec.key),
+            run_id=run_id,
+            story_key=spec.key,
+            task_key="",
+            step=STEP,
+            code=stop.code,
+            reason=stop.reason,
+            detector=stop.detector,
+            details=dict(stop.details),
+            question_id=None,
+        )
+        return StoryTestsOutcome("escalated", NEXT_ESCALATE, written, tuple(reviews), request)
+
+
+__all__ = [
+    "CODE_CHECK_CITE",
+    "MAX_REWRITES",
+    "NEXT_ESCALATE",
+    "NEXT_LOCK",
+    "NEXT_WRITE",
+    "REVIEW_INVALID_EVENT",
+    "SESSION_EVENT",
+    "SESSION_STARTED_EVENT",
+    "STEP",
+    "TESTS_APPROVED_EVENT",
+    "TESTS_ESCALATED_EVENT",
+    "TESTS_REJECTED_EVENT",
+    "StoryTestsOutcome",
+    "TestFinding",
+    "TestReview",
+    "TestReviewResult",
+    "bundle_path",
+    "check_review",
+    "known_cites",
+    "next_test_step",
+    "read_review",
+    "result_path",
+    "review_bundle",
+    "review_story_tests",
+    "run_story_tests",
+    "session_path",
+    "tests_escalation_id",
+]

@@ -5,11 +5,44 @@
 | E0 | Done | 13 of 13 |
 | E1 | Done | 16 of 16 |
 | E2 | Done | 13 of 13 |
-| E3 | In progress | 2 of 14 |
+| E3 | In progress | 3 of 14 |
 | E4 | Not started | 0 of 10 |
 | E5 | Not started | 0 of 5 |
 
-Next task: E3-S2-T2
+Next task: E3-S3-T1
+
+---
+
+## 2026-11-17 · E3-S2-T2 · Test reviewer session · Done
+
+- Commit: see the "E3-S2-T2: Test reviewer session" commit
+- Files changed:
+  - New: src/factory/agents/test_reviewer.py, src/factory/agents/prompts/test_reviewer.md, tests/unit/test_review_tests_node.py, docs/decisions/0062-test-reviewer-session.md.
+  - Changed:
+    - src/factory/graph/nodes.py: `make_review_tests_node(...)`, the full stage-4 node; `_StoryTestsSetup` shared with `make_write_tests_node` (behaviour unchanged).
+    - src/factory/graph/state.py: `StoryState.tests_status` and `tests_review`.
+    - src/factory/checks/watchdog.py: `test_reviewer_session_started` is not progress.
+    - docs/build-plan.md (subtasks ticked), CLAUDE.md (layout line).
+- Design (decision 0062, all "flag if wrong"):
+  - Verdict `TestReview` = `approve` or `reject` with findings; each finding cites exactly one story AC/BR ID, required tag, or test file. Anything else is an invalid verdict, retried in a fresh session up to `attempts_per_check`, then `STUCK-RETRY-LIMIT`.
+  - Fresh session: the bundle is the writer's bundle without `revision`, plus the full text of every story test file. Nothing from the writer's session (chat, notes, bundle) or an earlier review.
+  - Strong tier, `TestReview` schema, read-only. A changed worktree stops the chain with `STUCK-POLICY`; a guard block (reviewer or writer) with `STUCK-SAFETY`/`STUCK-POLICY`.
+  - A writer round failing its code checks is a rejection and skips the reviewer. Approve → `lock_tests(story, worktree)` seam. Reject → writer again with the findings, at most once (`MAX_REWRITES` = 1). The second rejection escalates `STUCK-RETRY-LIMIT`.
+  - Escalation is story-level: one row (task `NULL`), ID `tests_escalation_id(run, story)`, story row and state `escalated`, `tests_escalated` event once, `on_escalation` on every run.
+  - Repeat-safe through `review-<n>.json` and `verdict-<n>.json` in `story_tests_dir`.
+- Checks:
+  - Done-when: `uv run pytest tests/unit/test_review_tests_node.py` → `18 passed`, all with `FakeAgentRunner`. Covers: approve routes to the lock (strong tier, schema, record with no commit, strong cost row, events); the reviewer bundle has exactly the listed keys and nothing from the writer's notes or earlier review; reject routes to a second writer round with the findings in `revision`; a failed code check is a rejection that skips the reviewer; two rejects escalate (row, story row, state, one event, rerun adds nothing, skipped once escalated); invalid verdicts retried, then escalated; a reviewer edit escalates `STUCK-POLICY`; guard blocks (`secrets` → SAFETY, `edit` → POLICY; writer's too); rerun starts no session and writes no file, commit, record, cost, or event; a crash while saving the reviewer's record is finished by the rerun; the stage graph runs import then the chain to `close`.
+  - `uv run pytest tests/unit/test_review_tests_node.py tests/unit/test_write_tests_node.py` → `36 passed in 39.23s`.
+  - Full suite: `uv run pytest` → `1528 passed, 20 skipped` (the skips are the opt-in PostgreSQL, Langfuse, and image tests).
+  - `uv run ruff check src/` → `All checks passed!`; `uv run ruff format --check src/` → `72 files already formatted`; `uv run mypy src/` → `Success: no issues found in 68 source files`; strict mypy on the new test file → `Success`.
+  - Mutation checks: 16 of 16 caught, each file restored byte for byte: rewrite limit 2; no findings to the writer; writer notes in the bundle; cites not checked; reviewer edits allowed; guard blocks ignored; invalid not retried; saved verdict not reused; saved session not reused; wrong role/tier; no schema; writer guard ignored; lock on escalation; story row not escalated; escalation event every run; start event counted as progress.
+- Issues found: my Edit-tool and script edits on Windows briefly left CRLF in the changed files; converted to LF and checked with Python (0 CRLF pairs) before committing.
+- Open questions: none new. Carried over: E2-S3-T1's two, and all of E2-S2-T3's and E2-S2-T1's.
+- Notes for the next task (E3-S3-T1):
+  - Plug the lock into `make_review_tests_node(..., lock_tests=)`. It is called with `(story_key, worktree)` on every run of the node for an approved story, so it must be repeat-safe.
+  - `StoryState.tests_status == "approved"` marks a story ready to lock. The node does not change the story's status.
+  - The smoke run's stage 4 still passes through; wire the full node (writer, reviewer, lock) into `SmokeFactory` once the lock exists, which changes the smoke counts once.
+  - Not done here (decision 0062): importing stage-4 `raise_question` files, and resuming a story escalated at stage 4.
 
 ---
 

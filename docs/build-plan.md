@@ -760,11 +760,11 @@ This plan covers all six epics for building the software factory. Each task is s
 - **Depends on:** E3-S2-T1, E1-S7-T3
 - **Brief sections:** 7.6
 - **Subtasks:**
-  - [ ] Write `test_reviewer.md` prompt: read-only, check AC coverage against `12-test-plan.md` and that every slice tag listed by the story's tasks has at least one test (decision 0011), cite finding IDs, approve or reject; runs on the strong tier
-  - [ ] Implement `review_tests_node`: parse review output for approve/reject verdict
-  - [ ] Route: reject → back to test writer (max 1 round); approve → lock tests
-  - [ ] Save the session's handoff record (§7.8) through `database_record_sink` (E1-S7-T3, decision 0037), with its commit in `verified.commit` when the session commits
-  - [ ] Unit tests: approve routes to lock, reject routes to rewrite, two rejects escalate
+  - [x] Write `test_reviewer.md` prompt: read-only, check AC coverage against `12-test-plan.md` and that every slice tag listed by the story's tasks has at least one test (decision 0011), cite finding IDs, approve or reject; runs on the strong tier
+  - [x] Implement `review_tests_node`: parse review output for approve/reject verdict
+  - [x] Route: reject → back to test writer (max 1 round); approve → lock tests
+  - [x] Save the session's handoff record (§7.8) through `database_record_sink` (E1-S7-T3, decision 0037), with its commit in `verified.commit` when the session commits
+  - [x] Unit tests: approve routes to lock, reject routes to rewrite, two rejects escalate
 
 ---
 

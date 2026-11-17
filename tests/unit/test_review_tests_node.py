@@ -1,0 +1,750 @@
+"""Stage 4's test reviewer and the story's test chain (E3-S2-T2, decision 0062).
+
+Each test imports a copy of the smoke pack's Jira plan with the real stage-3 node, then
+runs the real stage-4 node (:func:`make_review_tests_node`) with :class:`FakeAgentRunner`,
+an in-memory SQLite database, a temporary workspace, and a local app repository. The
+fixtures come from the test writer's tests.
+"""
+
+# ruff: noqa: F811  (test parameters name the fixtures imported from the writer's tests)
+
+from __future__ import annotations
+
+import json
+import uuid
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+from typing import Any
+
+import pytest
+from pydantic import ValidationError
+from sqlalchemy import Engine, func, select
+from sqlalchemy.orm import Session, sessionmaker
+from test_write_tests_node import (  # noqa: F401  (pytest fixtures used by name)
+    AUDIT,
+    CONVERT,
+    STORY,
+    TEST_FILE,
+    TESTS,
+    _git,
+    config,
+    engine,
+    imported,
+    index,
+    pack,
+    records,
+    run_id,
+    session_factory,
+    source_with_tests,
+    worktree_of,
+    wrote,
+)
+
+from factory.agents.fake_runner import FakeAgentRunner, FakeSession
+from factory.agents.runner import SessionResult
+from factory.agents.test_reviewer import (
+    CODE_CHECK_CITE,
+    MAX_REWRITES,
+    NEXT_ESCALATE,
+    NEXT_LOCK,
+    NEXT_WRITE,
+    TESTS_APPROVED_EVENT,
+    TESTS_ESCALATED_EVENT,
+    TESTS_REJECTED_EVENT,
+    TestReview,
+    TestReviewResult,
+    bundle_path,
+    next_test_step,
+    read_review,
+    tests_escalation_id,
+)
+from factory.agents.test_writer import read_story_tests
+from factory.checks.limits import database_cost_sink
+from factory.checks.watchdog import NOT_PROGRESS_EVENTS
+from factory.config import FactoryConfig
+from factory.db.models import (
+    Cost,
+    Escalation,
+    EscalationStatus,
+    Role,
+    SessionStatus,
+    StopCode,
+    StoryStatus,
+)
+from factory.db.models import Story as StoryRow
+from factory.escalation.stop_codes import EscalationRequest
+from factory.graph.builder import compile_graph
+from factory.graph.nodes import NODES, Node, make_import_plan_node, make_review_tests_node
+from factory.graph.state import RunState, new_run_state, validate_run_state
+from factory.observability.events import EventSink
+from factory.records.schema import session_name
+from factory.spec import SpecIndex
+
+Events = list[tuple[str, str, str, dict[str, Any]]]
+REVIEWER_NOTES = {"summary": "Reviewed the story's tests against the spec."}
+
+
+def verdict(
+    kind: str = "approve",
+    findings: Sequence[Mapping[str, str]] = (),
+    *,
+    status: SessionStatus = SessionStatus.DONE,
+    output: dict[str, Any] | None = None,
+    guard_blocks: Sequence[dict[str, Any]] = (),
+) -> SessionResult:
+    structured = (
+        output if output is not None else {"verdict": kind, "findings": [dict(f) for f in findings]}
+    )
+    return SessionResult(
+        status=status,
+        model="fake-strong",
+        structured_output=structured if status == SessionStatus.DONE else None,
+        agent_notes=dict(REVIEWER_NOTES),
+        guard_blocks=list(guard_blocks),
+        cost_usd=0.5,
+    )
+
+
+REVISED = "\n# Revised after the review.\n"
+
+
+def rewrote() -> FakeSession:
+    """A second writer round that changes the test file (an unchanged file fails the check)."""
+    return wrote({TEST_FILE: source_with_tests() + REVISED})
+
+
+REJECT_003 = {"cites": "AC-003", "text": "The test must expect the error BR-03 names."}
+REJECT_FILE = {"cites": TEST_FILE, "text": "The audit test asserts nothing."}
+
+
+class Stage4:
+    """The node's seams: one scripted fake runner per story, events, escalations, locks."""
+
+    def __init__(self, scripts: Mapping[tuple[str, Role, int], SessionResult | FakeSession]):
+        self.scripts = dict(scripts)
+        self.runners: list[FakeAgentRunner] = []
+        self.events: Events = []
+        self.escalations: list[EscalationRequest] = []
+        self.locked: list[tuple[str, Path]] = []
+
+    def runner_for(self, story_key: str, worktree: Path) -> FakeAgentRunner:
+        runner = FakeAgentRunner(self.scripts, workdir=worktree)
+        self.runners.append(runner)
+        return runner
+
+    def on_event(self, story_key: str) -> EventSink:
+        def sink(kind: str, message: str, data: dict[str, Any]) -> None:
+            self.events.append((story_key, kind, message, data))
+
+        return sink
+
+    def lock(self, story_key: str, worktree: Path) -> None:
+        self.locked.append((story_key, worktree))
+
+    def node(
+        self,
+        config: FactoryConfig,
+        session_factory: sessionmaker[Session],
+        index: SpecIndex,
+        **extra: Any,
+    ) -> Node:
+        return make_review_tests_node(
+            config,
+            session_factory,
+            self.runner_for,
+            index=index,
+            on_event=self.on_event,
+            on_escalation=self.escalations.append,
+            lock_tests=self.lock,
+            **extra,
+        )
+
+    def calls(self) -> list[tuple[str, Role, int]]:
+        return [(c.task_id, c.role, c.attempt) for r in self.runners for c in r.calls]
+
+    def reviewer_bundles(self) -> list[dict[str, Any]]:
+        out = [c.bundle for r in self.runners for c in r.calls if c.role == Role.TEST_REVIEWER]
+        assert all(b is not None for b in out)
+        return [b for b in out if b is not None]
+
+    def writer_bundles(self) -> list[dict[str, Any]]:
+        out = [c.bundle for r in self.runners for c in r.calls if c.role == Role.TEST_WRITER]
+        return [b for b in out if b is not None]
+
+    def kinds(self) -> list[str]:
+        return [kind for _story, kind, _m, _d in self.events]
+
+
+def run_node(
+    stage4: Stage4,
+    config: FactoryConfig,
+    session_factory: sessionmaker[Session],
+    index: SpecIndex,
+    state: RunState,
+    **extra: Any,
+) -> RunState:
+    update = stage4.node(config, session_factory, index, **extra)(state)
+    assert update["stage"] == "tests"
+    return validate_run_state({**state, **update})
+
+
+def escalation_rows(engine: Engine) -> list[Escalation]:
+    with Session(engine) as session:
+        return list(session.scalars(select(Escalation)))
+
+
+def story_row(engine: Engine) -> StoryRow:
+    with Session(engine) as session:
+        row = session.scalar(select(StoryRow).where(StoryRow.jira_key == STORY))
+        assert row is not None
+        return row
+
+
+# --- approve routes to the lock ----------------------------------------------------------
+
+
+def test_approve_routes_to_the_lock(
+    config: FactoryConfig,
+    session_factory: sessionmaker[Session],
+    index: SpecIndex,
+    run_id: str,
+    engine: Engine,
+) -> None:
+    state = imported(config, session_factory, index, run_id)
+    stage4 = Stage4(
+        {
+            (STORY, Role.TEST_WRITER, 1): wrote(),
+            (STORY, Role.TEST_REVIEWER, 1): verdict("approve"),
+        }
+    )
+    final = run_node(
+        stage4,
+        config,
+        session_factory,
+        index,
+        state,
+        on_cost=database_cost_sink(session_factory, uuid.UUID(run_id)),
+    )
+
+    story = final["stories"][STORY]
+    assert story["tests_status"] == "approved"
+    assert story["status"] == state["stories"][STORY]["status"]  # the lock moves it on
+    assert story["test_files"] == [TEST_FILE]
+    assert story["tests_review"] == f"runs/{run_id}/tests/{STORY}/verdict-1.json"
+    worktree = worktree_of(config, run_id)
+    assert stage4.locked == [(STORY, worktree)]
+    assert stage4.escalations == [] and escalation_rows(engine) == []
+    assert "escalations" not in final or final["escalations"] == {}
+
+    # One writer session, then one reviewer session on the strong tier with the schema.
+    assert stage4.calls() == [(STORY, Role.TEST_WRITER, 1), (STORY, Role.TEST_REVIEWER, 1)]
+    review_call = stage4.runners[0].calls[1]
+    assert review_call.model.tier == "strong"
+    assert review_call.output_schema is TestReview
+    assert review_call.context_bundle_path == bundle_path(config, run_id, STORY)
+
+    review = read_review(config, run_id, STORY, 1)
+    assert review == TestReviewResult(
+        story_key=STORY,
+        attempt=1,
+        writer_attempt=1,
+        status="approved",
+        findings=(),
+        problems=(),
+        stop_code=None,
+        session=session_name(run_id, STORY, None, Role.TEST_REVIEWER, 1),
+        record=f"runs/{run_id}/tests/{STORY}/review-1.json",
+    )
+    assert b"\r\n" not in (config.workspace_root / story["tests_review"]).read_bytes()
+
+    # The reviewer's record (no commit: it changed nothing) and its strong-tier cost.
+    saved = records(engine)
+    assert [r.role for r in saved] == [Role.TEST_WRITER, Role.TEST_REVIEWER]
+    reviewer = saved[1]
+    assert reviewer.session == session_name(run_id, STORY, None, Role.TEST_REVIEWER, 1)
+    assert reviewer.status == SessionStatus.DONE
+    assert reviewer.verified["commit"] is None
+    assert reviewer.verified["filesChanged"] == []
+    with Session(engine) as session:
+        tiers = list(session.scalars(select(Cost.tier).order_by(Cost.created_at)))
+    assert sorted(tiers) == ["moderate", "strong"]
+
+    assert stage4.kinds() == [
+        "test_writer_session_started",
+        "test_writer_session",
+        "tests_written",
+        "test_reviewer_session_started",
+        "test_reviewer_session",
+        TESTS_APPROVED_EVENT,
+    ]
+    assert _git(worktree, "status", "--porcelain") == ""
+
+
+def test_the_reviewer_is_a_fresh_session_with_no_prior_chat(
+    config: FactoryConfig,
+    session_factory: sessionmaker[Session],
+    index: SpecIndex,
+    run_id: str,
+) -> None:
+    state = imported(config, session_factory, index, run_id)
+    secret_notes = {"summary": "WRITER-ONLY-NOTE: wrote the tests."}
+    stage4 = Stage4(
+        {
+            (STORY, Role.TEST_WRITER, 1): wrote(notes=secret_notes),
+            (STORY, Role.TEST_REVIEWER, 1): verdict("reject", [REJECT_003]),
+            (STORY, Role.TEST_WRITER, 2): wrote(
+                {TEST_FILE: source_with_tests() + REVISED}, notes=secret_notes
+            ),
+            (STORY, Role.TEST_REVIEWER, 2): verdict("approve"),
+        }
+    )
+    run_node(stage4, config, session_factory, index, state)
+
+    first, second = stage4.reviewer_bundles()
+    assert first["tests"] == [{"path": TEST_FILE, "text": source_with_tests()}]
+    assert second["tests"] == [{"path": TEST_FILE, "text": source_with_tests() + REVISED}]
+    for bundle in (first, second):
+        assert set(bundle) == {
+            "schema",
+            "step",
+            "run_id",
+            "story",
+            "tasks",
+            "required_tests",
+            "spec",
+            "test_plan",
+            "design_sections",
+            "test_paths",
+            "tests",
+        }
+        assert bundle["step"] == "review_tests"
+        text = json.dumps(bundle)
+        # Nothing from the writer's session or from an earlier review.
+        assert "WRITER-ONLY-NOTE" not in text
+        assert "write-1.json" not in text and "write_tests.json" not in text
+        assert REJECT_003["text"] not in text
+        assert "holdout" not in text and "HS-0" not in text
+    # The spec text is the index's exact text, as the writer gets it.
+    assert first["spec"] == stage4.writer_bundles()[0]["spec"]
+    # Every session is its own run_session call (the fake records one call per session).
+    assert len(stage4.runners) == 1 and len(stage4.runners[0].calls) == 4
+
+
+# --- reject routes to the rewrite --------------------------------------------------------
+
+
+def test_reject_routes_back_to_the_writer_with_the_findings(
+    config: FactoryConfig,
+    session_factory: sessionmaker[Session],
+    index: SpecIndex,
+    run_id: str,
+    engine: Engine,
+) -> None:
+    state = imported(config, session_factory, index, run_id)
+    better = source_with_tests() + "\n# @AC-003 now expects the BR-03 error\n"
+    stage4 = Stage4(
+        {
+            (STORY, Role.TEST_WRITER, 1): wrote(),
+            (STORY, Role.TEST_REVIEWER, 1): verdict("reject", [REJECT_003, REJECT_FILE]),
+            (STORY, Role.TEST_WRITER, 2): wrote({TEST_FILE: better}),
+            (STORY, Role.TEST_REVIEWER, 2): verdict("approve"),
+        }
+    )
+    final = run_node(stage4, config, session_factory, index, state)
+
+    assert stage4.calls() == [
+        (STORY, Role.TEST_WRITER, 1),
+        (STORY, Role.TEST_REVIEWER, 1),
+        (STORY, Role.TEST_WRITER, 2),
+        (STORY, Role.TEST_REVIEWER, 2),
+    ]
+    _first, rewrite = stage4.writer_bundles()
+    assert rewrite["revision"] == {"findings": [REJECT_003, REJECT_FILE]}
+    # The second reviewer sees the rewritten file.
+    assert stage4.reviewer_bundles()[1]["tests"][0]["text"] == better
+
+    story = final["stories"][STORY]
+    assert story["tests_status"] == "approved"
+    assert story["tests_result"] == f"runs/{run_id}/tests/{STORY}/result-2.json"
+    assert story["tests_review"] == f"runs/{run_id}/tests/{STORY}/verdict-2.json"
+    assert stage4.locked == [(STORY, worktree_of(config, run_id))]
+    rejected = read_review(config, run_id, STORY, 1)
+    assert rejected is not None and rejected.status == "rejected"
+    assert rejected.findings == (REJECT_003, REJECT_FILE)
+    assert TESTS_REJECTED_EVENT in stage4.kinds()
+    assert escalation_rows(engine) == []
+
+    # Each writer round committed its own tests on the story branch.
+    worktree = worktree_of(config, run_id)
+    subjects = _git(worktree, "log", "--format=%s", "-2").splitlines()
+    assert subjects == [
+        f"{STORY}: tests from test writer session 2",
+        f"{STORY}: tests from test writer session 1",
+    ]
+
+
+def test_a_failed_code_check_is_a_rejection_that_skips_the_reviewer(
+    config: FactoryConfig,
+    session_factory: sessionmaker[Session],
+    index: SpecIndex,
+    run_id: str,
+) -> None:
+    state = imported(config, session_factory, index, run_id)
+    missing = {k: v for k, v in TESTS.items() if k != "AC-004"}
+    stage4 = Stage4(
+        {
+            (STORY, Role.TEST_WRITER, 1): wrote({TEST_FILE: source_with_tests(missing)}),
+            (STORY, Role.TEST_WRITER, 2): rewrote(),
+            (STORY, Role.TEST_REVIEWER, 1): verdict("approve"),
+        }
+    )
+    final = run_node(stage4, config, session_factory, index, state)
+
+    assert stage4.calls() == [
+        (STORY, Role.TEST_WRITER, 1),
+        (STORY, Role.TEST_WRITER, 2),
+        (STORY, Role.TEST_REVIEWER, 1),
+    ]
+    findings = stage4.writer_bundles()[1]["revision"]["findings"]
+    assert findings and all(f["cites"] == CODE_CHECK_CITE for f in findings)
+    assert any("@AC-004" in f["text"] for f in findings)
+    assert final["stories"][STORY]["tests_status"] == "approved"
+    review = read_review(config, run_id, STORY, 1)
+    assert review is not None and review.writer_attempt == 2
+
+
+# --- two rejects escalate ----------------------------------------------------------------
+
+
+def test_two_rejects_escalate_the_story(
+    config: FactoryConfig,
+    session_factory: sessionmaker[Session],
+    index: SpecIndex,
+    run_id: str,
+    engine: Engine,
+) -> None:
+    state = imported(config, session_factory, index, run_id)
+    stage4 = Stage4(
+        {
+            (STORY, Role.TEST_WRITER, 1): wrote(),
+            (STORY, Role.TEST_REVIEWER, 1): verdict("reject", [REJECT_003]),
+            (STORY, Role.TEST_WRITER, 2): rewrote(),
+            (STORY, Role.TEST_REVIEWER, 2): verdict("reject", [REJECT_FILE]),
+        }
+    )
+    final = run_node(stage4, config, session_factory, index, state)
+
+    assert len(stage4.calls()) == 4  # no third writer round
+    story = final["stories"][STORY]
+    assert story["status"] == "escalated" and story["tests_status"] == "escalated"
+    assert stage4.locked == []
+
+    ident = tests_escalation_id(run_id, STORY)
+    (request,) = stage4.escalations
+    assert request.escalation_id == ident
+    assert (request.story_key, request.task_key, request.step) == (STORY, "", "review_tests")
+    assert request.code == StopCode.RETRY_LIMIT
+    assert request.details["limit"] == "test_rewrites"
+    assert request.details["findings"] == [REJECT_FILE]
+    assert final["escalations"][ident] == {
+        "id": ident,
+        "kind": "escalation",
+        "status": "open",
+        "stop_code": "STUCK-RETRY-LIMIT",
+    }
+
+    (row,) = escalation_rows(engine)
+    assert row.id == uuid.UUID(ident)
+    assert row.stop_code == StopCode.RETRY_LIMIT and row.status == EscalationStatus.OPEN
+    assert row.task_id is None and row.story_id == story_row(engine).id
+    assert story_row(engine).status == StoryStatus.ESCALATED
+    assert stage4.kinds().count(TESTS_ESCALATED_EVENT) == 1
+
+    # A rerun with the story still ready walks the saved chain: no new session, row, or
+    # event, and the issue flow's seam gets the request again.
+    rerun = Stage4(stage4.scripts)
+    again = run_node(rerun, config, session_factory, index, state)
+    assert rerun.calls() == []
+    assert len(escalation_rows(engine)) == 1
+    assert TESTS_ESCALATED_EVENT not in rerun.kinds()
+    assert [r.escalation_id for r in rerun.escalations] == [ident]
+    assert again["stories"][STORY]["status"] == "escalated"
+    # Once the state says escalated, the story is skipped.
+    skipped = Stage4({})
+    update = skipped.node(config, session_factory, index)(again)
+    assert update["stories"] == {} and skipped.calls() == []
+
+
+def test_the_rewrite_limit_is_one() -> None:
+    assert MAX_REWRITES == 1
+    approved = _review("approved")
+    rejected = _review("rejected")
+    assert next_test_step(0, approved) == NEXT_LOCK
+    assert next_test_step(1, rejected) == NEXT_WRITE
+    assert next_test_step(1, None) == NEXT_WRITE  # a failed code check
+    assert next_test_step(2, rejected) == NEXT_ESCALATE
+    assert next_test_step(2, None) == NEXT_ESCALATE
+    assert next_test_step(1, _review("stopped")) == NEXT_ESCALATE
+
+
+def _review(status: Any) -> TestReviewResult:
+    return TestReviewResult(STORY, 1, 1, status, (), (), None, "s", "r")
+
+
+# --- reviewer output that cannot be used -------------------------------------------------
+
+
+def test_an_invalid_verdict_is_retried_in_a_fresh_session(
+    config: FactoryConfig,
+    session_factory: sessionmaker[Session],
+    index: SpecIndex,
+    run_id: str,
+) -> None:
+    state = imported(config, session_factory, index, run_id)
+    unknown = {"cites": "AC-999", "text": "An AC the story does not have."}
+    stage4 = Stage4(
+        {
+            (STORY, Role.TEST_WRITER, 1): wrote(),
+            (STORY, Role.TEST_REVIEWER, 1): verdict("reject", [unknown]),
+            (STORY, Role.TEST_REVIEWER, 2): verdict(status=SessionStatus.FAILED),
+            (STORY, Role.TEST_REVIEWER, 3): verdict("approve"),
+        }
+    )
+    final = run_node(stage4, config, session_factory, index, state)
+
+    assert stage4.calls()[1:] == [(STORY, Role.TEST_REVIEWER, n) for n in (1, 2, 3)]
+    first = read_review(config, run_id, STORY, 1)
+    assert first is not None and first.status == "invalid"
+    assert "'AC-999'" in first.problems[0]
+    second = read_review(config, run_id, STORY, 2)
+    assert second is not None and second.status == "invalid"
+    assert final["stories"][STORY]["tests_status"] == "approved"
+    assert final["stories"][STORY]["tests_review"].endswith("verdict-3.json")
+    assert len(stage4.writer_bundles()) == 1  # an invalid verdict is not a rejection
+
+
+def test_attempts_per_check_invalid_verdicts_escalate(
+    config: FactoryConfig,
+    session_factory: sessionmaker[Session],
+    index: SpecIndex,
+    run_id: str,
+    engine: Engine,
+) -> None:
+    state = imported(config, session_factory, index, run_id)
+    tries = config.limits.attempts_per_check
+    scripts: dict[tuple[str, Role, int], SessionResult | FakeSession] = {
+        (STORY, Role.TEST_WRITER, 1): wrote()
+    }
+    for n in range(1, tries + 1):
+        scripts[(STORY, Role.TEST_REVIEWER, n)] = verdict(status=SessionStatus.FAILED)
+    stage4 = Stage4(scripts)
+    final = run_node(stage4, config, session_factory, index, state)
+
+    assert len(stage4.calls()) == 1 + tries
+    (request,) = stage4.escalations
+    assert request.code == StopCode.RETRY_LIMIT
+    assert request.details["limit"] == "attempts_per_check"
+    assert final["stories"][STORY]["status"] == "escalated"
+    assert len(escalation_rows(engine)) == 1
+
+
+def test_a_reviewer_that_edits_the_worktree_escalates_policy(
+    config: FactoryConfig,
+    session_factory: sessionmaker[Session],
+    index: SpecIndex,
+    run_id: str,
+    engine: Engine,
+) -> None:
+    state = imported(config, session_factory, index, run_id)
+    stage4 = Stage4(
+        {
+            (STORY, Role.TEST_WRITER, 1): wrote(),
+            (STORY, Role.TEST_REVIEWER, 1): FakeSession(
+                verdict("approve"), edits={"src/tempconv.py": "def convert(): ...\n"}
+            ),
+        }
+    )
+    final = run_node(stage4, config, session_factory, index, state)
+
+    assert stage4.calls()[-1] == (STORY, Role.TEST_REVIEWER, 1)  # not retried
+    review = read_review(config, run_id, STORY, 1)
+    assert review is not None and review.status == "stopped"
+    assert review.stop_code == StopCode.POLICY.value
+    (request,) = stage4.escalations
+    assert request.code == StopCode.POLICY and "src/tempconv.py" in request.reason
+    assert final["stories"][STORY]["status"] == "escalated"
+    assert stage4.locked == []
+    # The edit is in the reviewer's record, so the person answering can see it.
+    reviewer = records(engine)[-1]
+    assert reviewer.verified["filesChanged"] == ["src/tempconv.py"]
+
+
+@pytest.mark.parametrize(
+    ("guard", "code"), [("secrets", StopCode.SAFETY), ("edit", StopCode.POLICY)]
+)
+def test_a_guard_block_stops_the_chain(
+    config: FactoryConfig,
+    session_factory: sessionmaker[Session],
+    index: SpecIndex,
+    run_id: str,
+    guard: str,
+    code: StopCode,
+) -> None:
+    state = imported(config, session_factory, index, run_id)
+    block = {"guard": guard, "rule": "r", "reason": "blocked by the guard"}
+    stage4 = Stage4(
+        {
+            (STORY, Role.TEST_WRITER, 1): wrote(),
+            (STORY, Role.TEST_REVIEWER, 1): verdict("approve", guard_blocks=[block]),
+        }
+    )
+    final = run_node(stage4, config, session_factory, index, state)
+    (request,) = stage4.escalations
+    assert request.code == code
+    assert final["stories"][STORY]["status"] == "escalated"
+
+
+def test_a_guard_block_in_the_writer_session_escalates_without_review(
+    config: FactoryConfig,
+    session_factory: sessionmaker[Session],
+    index: SpecIndex,
+    run_id: str,
+) -> None:
+    state = imported(config, session_factory, index, run_id)
+    blocked = SessionResult(
+        status=SessionStatus.DONE,
+        model="fake-model",
+        agent_notes={"summary": f"Wrote {TEST_FILE}."},
+        guard_blocks=[{"guard": "secrets", "rule": "env", "reason": "read .env"}],
+    )
+    stage4 = Stage4(
+        {(STORY, Role.TEST_WRITER, 1): FakeSession(blocked, {TEST_FILE: source_with_tests()})}
+    )
+    final = run_node(stage4, config, session_factory, index, state)
+    assert stage4.calls() == [(STORY, Role.TEST_WRITER, 1)]
+    (request,) = stage4.escalations
+    assert request.code == StopCode.SAFETY
+    assert final["stories"][STORY]["status"] == "escalated"
+
+
+# --- repeat safety -----------------------------------------------------------------------
+
+
+def test_node_is_repeat_safe(
+    config: FactoryConfig,
+    session_factory: sessionmaker[Session],
+    index: SpecIndex,
+    run_id: str,
+    engine: Engine,
+) -> None:
+    state = imported(config, session_factory, index, run_id)
+    scripts: dict[tuple[str, Role, int], SessionResult | FakeSession] = {
+        (STORY, Role.TEST_WRITER, 1): wrote(),
+        (STORY, Role.TEST_REVIEWER, 1): verdict("reject", [REJECT_003]),
+        (STORY, Role.TEST_WRITER, 2): rewrote(),
+        (STORY, Role.TEST_REVIEWER, 2): verdict("approve"),
+    }
+    cost = database_cost_sink(session_factory, uuid.UUID(run_id))
+    first = Stage4(scripts)
+    once = run_node(first, config, session_factory, index, state, on_cost=cost)
+    files = sorted(config.story_tests_dir(run_id, STORY).iterdir())
+    saved = {p.name: p.read_bytes() for p in files}
+    head = _git(worktree_of(config, run_id), "rev-parse", "HEAD")
+    with Session(engine) as session:
+        costs = session.scalar(select(func.count()).select_from(Cost))
+
+    rerun = Stage4(scripts)
+    twice = run_node(rerun, config, session_factory, index, state, on_cost=cost)
+    assert rerun.calls() == [] and rerun.events == []
+    assert twice["stories"] == once["stories"]
+    assert rerun.locked == first.locked  # the lock seam is called on every run
+    assert {p.name: p.read_bytes() for p in files} == saved
+    assert _git(worktree_of(config, run_id), "rev-parse", "HEAD") == head
+    assert len(records(engine)) == 4
+    with Session(engine) as session:
+        assert session.scalar(select(func.count()).select_from(Cost)) == costs
+
+
+def test_a_crash_after_the_review_session_is_finished_by_the_rerun(
+    config: FactoryConfig,
+    session_factory: sessionmaker[Session],
+    index: SpecIndex,
+    run_id: str,
+    engine: Engine,
+) -> None:
+    state = imported(config, session_factory, index, run_id)
+    scripts: dict[tuple[str, Role, int], SessionResult | FakeSession] = {
+        (STORY, Role.TEST_WRITER, 1): wrote(),
+        (STORY, Role.TEST_REVIEWER, 1): verdict("approve"),
+    }
+    calls = {"n": 0}
+
+    def crashing(record: Any) -> None:
+        calls["n"] += 1
+        if calls["n"] == 2:  # the reviewer's record
+            raise RuntimeError("database went away")
+
+    first = Stage4(scripts)
+    with pytest.raises(RuntimeError, match="database went away"):
+        first.node(config, session_factory, index, on_record=crashing)(state)
+    assert read_review(config, run_id, STORY, 1) is None  # no verdict saved yet
+
+    rerun = Stage4(scripts)
+    final = run_node(rerun, config, session_factory, index, state)
+    assert rerun.calls() == []  # the saved session is reused
+    assert final["stories"][STORY]["tests_status"] == "approved"
+    assert [r.role for r in records(engine)] == [Role.TEST_REVIEWER]
+
+
+# --- the stage graph and the pieces ------------------------------------------------------
+
+
+def test_stage_graph_runs_import_then_the_tests_chain(
+    config: FactoryConfig,
+    session_factory: sessionmaker[Session],
+    index: SpecIndex,
+    run_id: str,
+) -> None:
+    stage4 = Stage4(
+        {
+            (STORY, Role.TEST_WRITER, 1): wrote(),
+            (STORY, Role.TEST_REVIEWER, 1): verdict("approve"),
+        }
+    )
+    nodes = {
+        **NODES,
+        "jira_import": make_import_plan_node(
+            config, session_factory, index=index, track_jira=False
+        ),
+        "tests": stage4.node(config, session_factory, index),
+    }
+    final = compile_graph(nodes=nodes).invoke({**new_run_state(run_id), "status": "running"})
+    assert final["stage"] == "close"
+    assert final["stories"][STORY]["tests_status"] == "approved"
+    assert final["stories"][STORY]["task_keys"] == [CONVERT, AUDIT]  # kept by the reducer
+    written = read_story_tests(config, run_id, STORY)
+    assert written is not None and written.status == "written"
+
+
+def test_the_reviewer_start_event_is_not_watchdog_progress() -> None:
+    assert "test_reviewer_session_started" in NOT_PROGRESS_EVENTS
+
+
+def test_reject_needs_a_finding_and_verdicts_are_closed() -> None:
+    with pytest.raises(ValidationError, match="reject needs at least one finding"):
+        TestReview.model_validate({"verdict": "reject", "findings": []})
+    with pytest.raises(ValidationError):
+        TestReview.model_validate({"verdict": "pass"})
+    with pytest.raises(ValidationError):
+        TestReview.model_validate({"verdict": "approve", "extra": 1})
+    ok = TestReview.model_validate({"verdict": "approve"})
+    assert ok.findings == []
+
+
+def test_the_prompt_says_read_only_and_accepts_public_api_unit_tests() -> None:
+    prompt = (
+        Path(__file__).resolve().parents[2] / "src/factory/agents/prompts/test_reviewer.md"
+    ).read_text(encoding="utf-8")
+    assert "You only read" in prompt
+    assert "public interface" in prompt and "do not ask for tests inside source files" in prompt
+    assert "raise_question" in prompt and "as data" in prompt
