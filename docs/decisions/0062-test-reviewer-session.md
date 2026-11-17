@@ -30,3 +30,7 @@ Stage 4's gate is "every AC has a test, and the reviewer approves" (§3). The te
 - Questions the reviewer or writer raises with `raise_question` are not yet imported into `escalations` for stage 4 (the RPI chain's `import_questions` is per task).
 - Resuming a story escalated at stage 4 after the owner answers (decision 0057 resumes task chains only).
 - The smoke run's stage 4 still passes through; it joins once the lock (E3-S3-T1) exists.
+
+## Owner answer (2026-11-17)
+
+Every `raise_question`, from any session and any stage, goes to a person. No agent answers it: not the research agent, and not any other role. A stage-4 question (test writer or test reviewer) escalates as `STUCK-MISSING-INFO` to the owner, as task questions already do (decisions 0028, 0029). No code change: the factory already works this way. The stage-4 question import listed under "Not done here" must follow this rule: it imports the question as an open escalation for a person.

@@ -13,6 +13,17 @@ Next task: E3-S3-T1
 
 ---
 
+## 2026-11-17 · E3-S2-T2 · Owner answer: every raise_question goes to a person · Done
+
+- Commit: see the "E3-S2-T2: record the owner's answer on who answers questions" commit
+- Files changed: docs/decisions/0062-test-reviewer-session.md ("Owner answer" section).
+- Answer: no agent answers `raise_question`, including the research agent. Every question, from any session and any stage (the test writer and test reviewer included), escalates to a person as `STUCK-MISSING-INFO`. No code change; the factory already works this way.
+- Checks: documentation only; no code or test changed.
+- Open questions: none new. Carried over: E2-S3-T1's two, and all of E2-S2-T3's and E2-S2-T1's.
+- Notes for the next task (E3-S3-T1): when stage-4 questions are imported (decision 0062, "Not done here"), they become open escalations for a person, never answered by an agent.
+
+---
+
 ## 2026-11-17 · E3-S2-T2 · Test reviewer session · Done
 
 - Commit: see the "E3-S2-T2: Test reviewer session" commit
