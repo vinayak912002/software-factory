@@ -9,9 +9,19 @@
 | E4 | Not started | 0 of 10 |
 | E5 | Not started | 0 of 5 |
 
-Next task: E3-S7-T1
+Next task: E3-S7-T3
 
 ---
+
+## 2026-11-17 · E3-S7 order · One story before parallel stories · Plan change
+
+- Commit: see the "Plan change: one story before parallel stories" commit
+- Files changed: docs/build-plan.md, docs/decisions/0071-one-story-before-parallel.md
+- What changed: the owner wants the factory to build a single story end to end first; parallel stories come after. E3-S7's order is now E3-S7-T3 (builder container sessions) → E3-S7-T2 (PRs, merge, cleanup) → E3-S7-T1 (parallel stories, last in E3). E3-S7-T3 no longer depends on E3-S7-T1. Until E3-S7-T1, stories run one at a time whatever `stories_in_progress` says. E3's done criteria are unchanged (the smoke pack has one story).
+- Checks: docs only; no code changed.
+- Issues found: none.
+- Open questions: none new.
+- Notes for the next task (E3-S7-T3): its "Runs after E3-S7-T1" line and its dependency on it are removed; nothing it builds needs parallel stories. E3-S7-T2 merges one story at a time.
 
 ## 2026-11-17 · E3-S6-T1 · Traceability checker script · Done
 

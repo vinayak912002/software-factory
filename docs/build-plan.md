@@ -883,6 +883,7 @@ This plan covers all six epics for building the software factory. Each task is s
 ### E3-S7. Parallel stories and PR merging
 
 #### E3-S7-T1. Parallel story execution
+- **Order (plan change, decision 0071):** runs last in E3, after E3-S7-T2. Until then the factory builds one story at a time, end to end.
 - **Goal:** The graph runs up to `stories_in_progress` stories in parallel using LangGraph's map-reduce or parallel branch pattern.
 - **Files:** `src/factory/graph/builder.py`, `src/factory/graph/nodes.py`, `tests/unit/test_parallel_stories.py`
 - **Done when:** `uv run pytest tests/unit/test_parallel_stories.py` passes; three stories run concurrently with FakeAgentRunner; a story slot freed by escalation is immediately filled by the next ready story.
@@ -895,10 +896,10 @@ This plan covers all six epics for building the software factory. Each task is s
   - [ ] Unit tests with FakeAgentRunner: 3 concurrent, slot freed on escalation, dep ordering
 
 #### E3-S7-T3. Run agent sessions inside the builder container
-- **Goal:** `BuilderContainerExecutor` (a `NotImplementedError` stub since decision 0026) starts one agent session in the builder image with the §7.13 mounts and returns its `ExecutionOutcome`, so real-model sessions can run (decision 0052). Runs after E3-S7-T1 and before E3-S7-T2.
+- **Goal:** `BuilderContainerExecutor` (a `NotImplementedError` stub since decision 0026) starts one agent session in the builder image with the §7.13 mounts and returns its `ExecutionOutcome`, so real-model sessions can run (decision 0052). Runs before E3-S7-T2 (E3-S7-T1 moved after E3-S7-T2, decision 0071).
 - **Files:** `src/factory/agents/container_executor.py`, `src/factory/agents/openhands_runner.py`, `containers/builder/Dockerfile`, `tests/unit/test_container_executor.py`, `tests/integration/test_container_session.py`, `docs/decisions/NNNN-container-session-protocol.md` (next free number)
 - **Done when:** `uv run pytest tests/unit/test_container_executor.py` passes; the `docker run` arguments mount exactly the story's worktree at `/workspace`, the pack snapshot at `/pack` read-only, the task's bundle at `/bundle` read-only, and the questions folder (decision 0029), run as the non-root `builder` user, never mount the Docker socket, and pass only the short-lived proxy session key (no other secret); with `FACTORY_TEST_BUILDER_IMAGE=factory-builder`, `uv run pytest tests/integration/test_container_session.py` runs one scripted session (an SDK `TestLLM`, no real model call and no spend) in the real image and gets back its structured output, `tool_calls`, and `guard_blocks`; a session that hangs is stopped at its timeout and its container removed.
-- **Depends on:** E1-S2-T2, E1-S5-T2, E1-S6-T1, E1-S8-T1, E3-S7-T1
+- **Depends on:** E1-S2-T2, E1-S5-T2, E1-S6-T1, E1-S8-T1
 - **Brief sections:** 7.7, 7.13, 7.17, 9
 - **Subtasks:**
   - [ ] Confirm in the installed SDK and the Docker docs how the session's result leaves the container (stdout JSON or a file in a mounted output folder); record it in the decision record
