@@ -99,7 +99,8 @@ def known_rule_cites(config: FactoryConfig) -> frozenset[str]:
     )
 
 
-def _cites_known(cite: str, index: SpecIndex, rules: frozenset[str]) -> bool:
+def cites_known(cite: str, index: SpecIndex, rules: frozenset[str]) -> bool:
+    """Whether ``cite`` is a spec ID in ``index`` or one of ``rules`` (``<file>#<heading>``)."""
     ident = cite.strip()
     key = _rule_key(ident)
     if key is not None:
@@ -148,7 +149,7 @@ def check_critique(
     found = tuple(
         f"finding {n} cites {f.cites!r}, which is not a spec ID or an engineering rule"
         for n, f in enumerate(verdict.findings, start=1)
-        if not _cites_known(f.cites, index, rules)
+        if not cites_known(f.cites, index, rules)
     )
     if found:
         return CritiqueCheck(None, found)
@@ -162,6 +163,7 @@ __all__ = [
     "CritiqueError",
     "check_critique",
     "check_critique_tools",
+    "cites_known",
     "critique_policy",
     "critique_tools",
     "known_rule_cites",

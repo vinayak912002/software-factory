@@ -364,3 +364,30 @@ def changed_between(worktree: Path, base: str, head: str) -> list[str]:
     """The paths whose content differs between commits ``base`` and ``head``."""
     out = _git("diff", "--name-only", "--no-renames", "-z", base, head, cwd=worktree).stdout
     return sorted(path for path in out.split("\0") if path)
+
+
+def head_branch(worktree: Path) -> str:
+    """The branch checked out in the worktree (``HEAD`` when it is detached)."""
+    return _git("rev-parse", "--abbrev-ref", "HEAD", cwd=worktree).stdout.strip()
+
+
+def merge_base(worktree: Path, ref: str) -> str:
+    """The commit where ``HEAD`` branched from ``ref``: their best common ancestor."""
+    return _git("merge-base", ref, "HEAD", cwd=worktree).stdout.strip()
+
+
+def commits_between(worktree: Path, base: str, head: str) -> list[tuple[str, str]]:
+    """``(sha, subject)`` of each commit in ``base..head``, oldest first."""
+    out = _git("log", "--reverse", "--format=%H%x00%s%x00", f"{base}..{head}", cwd=worktree)
+    parts = out.stdout.split("\0")
+    return [
+        (parts[i].strip(), parts[i + 1]) for i in range(0, len(parts) - 1, 2) if parts[i].strip()
+    ]
+
+
+def diff_between(worktree: Path, base: str, head: str, rel_paths: Sequence[str]) -> str:
+    """The unified diff of ``rel_paths`` from commit ``base`` to ``head`` (empty for none)."""
+    if not rel_paths:
+        return ""
+    args = ("diff", "--no-color", "--no-ext-diff", "--no-renames", base, head, "--")
+    return _git(*args, *rel_paths, cwd=worktree).stdout

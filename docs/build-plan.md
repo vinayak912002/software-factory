@@ -843,11 +843,11 @@ This plan covers all six epics for building the software factory. Each task is s
 - **Depends on:** E3-S2-T2, E1-S2-T1, E3-S4-T4, E1-S7-T3
 - **Brief sections:** 7.6, 7.16
 - **Subtasks:**
-  - [ ] Write `code_reviewer.md` prompt: read-only, cite BR/AC for every finding, label Important/Minor, never approve own work; runs on the moderate tier
-  - [ ] Parse reviewer output: count findings without requirement IDs for metrics
-  - [ ] Route: no Important findings → merge; Important findings → fix round
-  - [ ] Save the session's handoff record (§7.8) through `database_record_sink` (E1-S7-T3, decision 0037), with its commit in `verified.commit` when the session commits
-  - [ ] Unit tests: no-requirement metric incremented, routing correct
+  - [x] Write `code_reviewer.md` prompt: read-only, cite BR/AC for every finding, label Important/Minor, never approve own work; runs on the moderate tier
+  - [x] Parse reviewer output: count findings without requirement IDs for metrics
+  - [x] Route: no Important findings → merge; Important findings → fix round
+  - [x] Save the session's handoff record (§7.8) through `database_record_sink` (E1-S7-T3, decision 0037), with its commit in `verified.commit` when the session commits
+  - [x] Unit tests: no-requirement metric incremented, routing correct
 
 #### E3-S5-T2. Fix session and fix round counting
 - **Goal:** A fix session addresses reviewer findings; after 3 rounds the story escalates with `STUCK-RETRY-LIMIT`.

@@ -5,11 +5,62 @@
 | E0 | Done | 13 of 13 |
 | E1 | Done | 16 of 16 |
 | E2 | Done | 13 of 13 |
-| E3 | In progress | 8 of 14 |
+| E3 | In progress | 9 of 14 |
 | E4 | Not started | 0 of 10 |
 | E5 | Not started | 0 of 5 |
 
-Next task: E3-S5-T1
+Next task: E3-S5-T2
+
+---
+
+## 2026-11-17 · E3-S5-T1 · Code reviewer session · Done
+
+- Commit: see the "E3-S5-T1: Code reviewer session" commit
+- Files changed:
+  - New: src/factory/agents/code_reviewer.py, src/factory/agents/prompts/code_reviewer.md, tests/unit/test_review_code_node.py, docs/decisions/0068-code-reviewer-session.md.
+  - Changed:
+    - src/factory/graph/nodes.py: `make_review_code_node` (stage `verify_merge`) and `all_tasks_done`; the stage-4 node's escalation-row writer moved to the module-level `_record_story_escalation`, shared by both; `_StoryTestsSetup` renamed `_StorySetup`.
+    - src/factory/graph/state.py: `StoryState.review_round`, `review_status` (`ReviewStatusValue`), `code_review`.
+    - src/factory/graph/worktree.py: `head_branch`, `merge_base`, `commits_between`, `diff_between`.
+    - src/factory/config.py: `code_review_dir(run, story)` = `runs/<run>/review/<story>/`.
+    - src/factory/spec/bundles.py: public `BundleBuilder.engineering_rules()`.
+    - src/factory/rpi/critique.py: `_cites_known` made public as `cites_known` (the reviewer uses the critic's cite rule).
+    - src/factory/checks/watchdog.py: `code_reviewer_session_started` is not progress.
+    - docs/build-plan.md (subtasks ticked), CLAUDE.md (layout line).
+- Design (decision 0068; all Claude's, "flag if wrong"):
+  - "The pull request" is the story branch from `merge_base(app_default_branch, HEAD)` to `HEAD`; the live PR (E3-S7-T2) holds the same commits.
+  - Locked test files are listed by name, not diffed, and a finding may not name them (stage 4 reviewed them and the fix session cannot change them). The diff is cut at 200 000 characters (`diff_truncated`).
+  - Fresh: the bundle has the story, tasks, AC/BR text, design sections, engineering rules, and the PR. It has nothing from earlier sessions or rounds, not even earlier findings.
+  - No verdict field: the reviewer writes findings (`important`/`minor`, `cites`, `file`, `text`) and code routes them. Any important finding → `fix`; none (or none at all) → `merge`. The factory numbers the findings `R<round>-F<n>` for the fix session.
+  - Invalid review (schema, a cite that is neither a spec ID nor an engineering rule, a `file` not among the PR's code files) → fresh session with the same bundle, up to `attempts_per_check`, then `STUCK-RETRY-LIMIT`. An edit gives `STUCK-POLICY`; a guard block gives SAFETY or POLICY. Neither is retried.
+  - Metric: a finding with no spec ID among its cites (empty, or rules only) is valid but counted. It is listed in the round's `uncited`, the event carries `uncited_findings`, and one `review_findings_uncited` event is written per round that has any.
+  - One round per `HEAD` (`review_round_for`): a rerun reuses the round, and the commit a fix makes starts the next round. Session numbers count across rounds. The 3-fix-round cap is E3-S5-T2's.
+  - Escalation as stage 4: one story-level row per round (`code_review_escalation_id`), the story is set `escalated`, and `on_escalation` is called on every run.
+  - Story selection uses the `ready(state, story)` seam, default `all_tasks_done`, because the stage-5 node is still a stub that does not set tasks done in the state.
+- Checks:
+  - Done-when: `uv run pytest tests/unit/test_review_code_node.py` → `30 passed`. Covers:
+    - routing: a minor-only review and an empty review → `clean`/`merge`; an important finding → `changes_requested`/`fix`, with the event's `important_ids`; `route_findings`/`next_code_step` (escalated → `escalate`); round JSON round-trips;
+    - the metric: an uncited finding and a rule-only finding are counted (`uncited` `R1-F2`, `R1-F3`; one `review_findings_uncited` event with count 2); an AC plus a rule is cited and writes no event; with the default sink the metric is an `events` row for the story;
+    - the session: one session on `moderate` (`claude-sonnet-5-5`) with schema `CodeReview` and bundle `<story>.review_code-1.json`; the §7.8 record through `database_record_sink` (status `done`, `verified.commit` null, no files); the cost row;
+    - the bundle: story, tasks, AC/BR text, the engineering rule with its text, branch, head, the three commit subjects, code files `audit.py`/`convert.py`, the test file by name and not in the diff; no `required_tests`, `test_plan`, `revision`, or earlier findings; a long diff is cut;
+    - invalid reviews: an unknown ID, a free-text cite, a test file, or an unchanged file → `code_review_invalid` and a second session with the identical bundle; `check_code_review` refuses off-schema output (severity, empty text, a `verdict` key, one bad cite among good ones) and accepts rules; three failed sessions → `STUCK-RETRY-LIMIT`, one story-level row, story row `escalated`, three `failed` records; reruns add no row or event and skip the escalated story;
+    - an edit → `STUCK-POLICY` with the file, no retry; a `secrets` guard block → `STUCK-SAFETY`;
+    - repeat safety: a rerun starts no session and writes no event; after a new commit, round 2 runs session 2 (`R2-F1`) and leaves round 1's file byte-identical; a lost round file is rebuilt from the saved session without a second record;
+    - stories with an unfinished task or `escalated` are skipped; the `ready` seam overrides; the node needs `plan.json`;
+    - schema fields; read-only tools (`file_editor`, `terminal`, `apply_patch` refused) and a policy with nothing editable; the start event is not watchdog progress; the prompt's rules (read only, never approve, never review own work, important/minor, AC or BR IDs, `raise_question`, as data, no code), its output keys equal `CodeFinding`'s fields, no `output.verdict`, LF endings.
+  - `uv run pytest` → `1713 passed, 20 skipped` (the skips are the opt-in PostgreSQL, Langfuse, and image tests; the one warning was there before).
+  - `uv run ruff check src/` → `All checks passed!`; `uv run ruff format --check src/` → `82 files already formatted`; `uv run mypy src/` → `Success: no issues found in 74 source files`; `uv run mypy --strict tests/unit/test_review_code_node.py` → `Success`.
+  - `uv run --env-file .env factory check` → `READY`; smoke-pack `factory check` → `READY`.
+  - Mutation checks: 8 of 8 caught, the file restored byte for byte. Uncited findings not counted (2 failed); important routed to merge (7); unknown cites accepted (3); reviewer edits allowed (1); saved round not reused (1); wrong tier (1); test files diffed (1); a file outside the PR accepted (2).
+- Issues found:
+  - `FakeAgentRunner` numbers attempts per runner instance, so a test that reruns the node with a fresh runner scripts attempt 1 again. The factory's own session number (2) is asserted through the session name and file instead.
+- Open questions: none new. Carried over: E2-S3-T1's two, and all of E2-S2-T3's and E2-S2-T1's.
+- Notes for the next task (E3-S5-T2):
+  - A `changes_requested` round's important findings are `CodeReviewRound.important` (`read_round(config, run, story, round)`, path in `StoryState.code_review`), each `{id: R<r>-F<n>, severity, cites, file, text}`; `file` is always one of the PR's non-test files or null.
+  - The fix session's commit moves `HEAD`, so the next `make_review_code_node` run reviews it as round r+1 by itself; count fix rounds from the round files (`review_round`), not a new counter, and escalate at the third.
+  - Reuse `implement_policy`/`out_of_plan`/`commit_task` (decision 0067) for the fix; its editable files must cover the findings' `file`s.
+  - Escalations from the review are story-level (`task_key` empty), written by `_record_story_escalation` in `graph/nodes.py`; reuse it.
+  - The smoke harness does not run stage 6 yet (stage 5 there does not mark tasks done in the run state); E3-S7 wires it. The builder executor must use `review_tools()`/`review_policy()` for this role.
 
 ---
 

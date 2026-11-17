@@ -497,6 +497,17 @@ class BundleBuilder:
         copied[NOTE_SECTIONS_KEY] = resolved_sections
         return copied
 
+    def engineering_rules(self) -> list[JsonObject]:
+        """Each ``bundles.engineering_rules`` section as ``{file, heading, text}``.
+
+        Raises :class:`BundleError` when a section is missing from the pack.
+        """
+        problems: list[str] = []
+        rules = self._engineering_rules(problems)
+        if problems:
+            raise BundleError(problems)
+        return rules
+
     def _engineering_rules(self, problems: list[str]) -> list[JsonObject]:
         rules = []
         for file, heading in self._config.bundles.rule_sections():

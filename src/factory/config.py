@@ -375,6 +375,10 @@ class FactoryConfig(_Section):
         """A story's stage-4 files: test-writer sessions and results (decision 0061)."""
         return self.runs_dir(run_id) / "tests" / _segment(story_id)
 
+    def code_review_dir(self, run_id: str, story_id: str) -> Path:
+        """A story's code-review files: reviewer sessions and rounds (decision 0068)."""
+        return self.runs_dir(run_id) / "review" / _segment(story_id)
+
     def jira_dir(self, run_id: str) -> Path:
         return self.runs_dir(run_id) / "jira"
 

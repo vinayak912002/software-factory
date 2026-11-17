@@ -245,8 +245,8 @@ def make_import_plan_node(
 _NO_TESTS: frozenset[str] = frozenset({"escalated", "done"})
 
 
-class _StoryTestsSetup:
-    """What both stage-4 nodes share: the spec index, the record sink, and event sinks."""
+class _StorySetup:
+    """What the story nodes share: the spec index, the record sink, and event sinks."""
 
     def __init__(
         self,
@@ -324,6 +324,44 @@ class _StoryTestsSetup:
         return path.resolve().relative_to(self.config.workspace_root.resolve()).as_posix()
 
 
+def _record_story_escalation(
+    session_factory: sessionmaker[Session],
+    request: EscalationRequest,
+    story_id: uuid.UUID | None,
+) -> tuple[bool, EscalationStatusValue]:
+    """Write a story-level escalation row once and mark the story row escalated.
+
+    Returns whether the row is new, and the row's status.
+    """
+    from factory.db.models import Escalation, EscalationKind, EscalationStatus, StoryStatus
+    from factory.db.models import Story as StoryRow
+
+    row_id = uuid.UUID(request.escalation_id)
+    with session_factory() as session, session.begin():
+        found = session.get(Escalation, row_id)
+        if found is not None:
+            return False, found.status.value
+        if story_id is not None:
+            story = session.get(StoryRow, story_id)
+            if story is not None:
+                story.status = StoryStatus.ESCALATED
+        session.add(
+            Escalation(
+                id=row_id,
+                run_id=uuid.UUID(request.run_id),
+                story_id=story_id,
+                task_id=None,
+                kind=EscalationKind.ESCALATION,
+                stop_code=request.code,
+                status=EscalationStatus.OPEN,
+                ids=[],
+                question=request.reason,
+                options=[],
+            )
+        )
+    return True, EscalationStatus.OPEN.value
+
+
 def make_write_tests_node(
     config: FactoryConfig,
     session_factory: sessionmaker[Session],
@@ -351,7 +389,7 @@ def make_write_tests_node(
     """
     from factory.agents.test_writer import result_path, write_story_tests
 
-    setup = _StoryTestsSetup(config, session_factory, index, on_record, on_event)
+    setup = _StorySetup(config, session_factory, index, on_record, on_event)
 
     def node(state: RunState) -> StageUpdate:
         run_id = state["run_id"]
@@ -424,42 +462,8 @@ def make_review_tests_node(
     )
     from factory.agents.test_writer import result_path as written_path
     from factory.checks.test_lock import lock_story_tests
-    from factory.db.models import Escalation, EscalationKind, EscalationStatus, StoryStatus
-    from factory.db.models import Story as StoryRow
 
-    setup = _StoryTestsSetup(config, session_factory, index, on_record, on_event)
-
-    def record_escalation(
-        request: EscalationRequest, story_id: uuid.UUID | None
-    ) -> tuple[bool, EscalationStatusValue]:
-        """Write the escalation row once and mark the story escalated.
-
-        Returns whether the row is new, and the row's status.
-        """
-        row_id = uuid.UUID(request.escalation_id)
-        with session_factory() as session, session.begin():
-            found = session.get(Escalation, row_id)
-            if found is not None:
-                return False, found.status.value
-            if story_id is not None:
-                story = session.get(StoryRow, story_id)
-                if story is not None:
-                    story.status = StoryStatus.ESCALATED
-            session.add(
-                Escalation(
-                    id=row_id,
-                    run_id=uuid.UUID(request.run_id),
-                    story_id=story_id,
-                    task_id=None,
-                    kind=EscalationKind.ESCALATION,
-                    stop_code=request.code,
-                    status=EscalationStatus.OPEN,
-                    ids=[],
-                    question=request.reason,
-                    options=[],
-                )
-            )
-        return True, EscalationStatus.OPEN.value
+    setup = _StorySetup(config, session_factory, index, on_record, on_event)
 
     def node(state: RunState) -> StageUpdate:
         run_id = state["run_id"]
@@ -495,7 +499,9 @@ def make_review_tests_node(
             request = outcome.escalation
             if request is not None:
                 story_state["status"] = "escalated"
-                new, row_status = record_escalation(request, setup.story_id(run_id, spec.key))
+                new, row_status = _record_story_escalation(
+                    session_factory, request, setup.story_id(run_id, spec.key)
+                )
                 if new:
                     events(
                         TESTS_ESCALATED_EVENT,
@@ -528,4 +534,133 @@ def make_review_tests_node(
 
     node.__name__ = "tests"
     node.__qualname__ = "tests"
+    return node
+
+
+# --- stage 6: code review (E3-S5-T1) -----------------------------------------------------
+
+
+def all_tasks_done(state: RunState, story_key: str) -> bool:
+    """Whether the story has tasks and every one of them is ``done`` in the run state."""
+    keys = state["stories"][story_key]["task_keys"]
+    return bool(keys) and all(
+        key in state["tasks"] and state["tasks"][key]["status"] == "done" for key in keys
+    )
+
+
+def make_review_code_node(
+    config: FactoryConfig,
+    session_factory: sessionmaker[Session],
+    runner_for: Callable[[str, Path], AgentRunner],
+    *,
+    index: SpecIndex | Callable[[], SpecIndex] | None = None,
+    on_record: RecordSink | None = None,
+    on_cost: CostSink | None = None,
+    on_event: Callable[[str], EventSink] | None = None,
+    on_escalation: Callable[[EscalationRequest], None] | None = None,
+    ready: Callable[[RunState, str], bool] = all_tasks_done,
+    tracing: Tracing | None = None,
+) -> Node:
+    """Stage 6's code review: a fresh reviewer session reads each story's pull request.
+
+    Decision 0068. The stories come from the run plan (``read_run_plan``), in plan order;
+    a story is reviewed when its state is not ``escalated`` or ``done`` and
+    ``ready(state, story_key)`` holds (default :func:`all_tasks_done`). For each one the
+    node runs :func:`~factory.agents.code_reviewer.review_story_code` on the round for the
+    worktree's ``HEAD`` (:func:`~factory.agents.code_reviewer.review_round_for`), with
+    ``runner_for(story_key, worktree)``.
+
+    The story's state gets ``review_round``, ``code_review`` (the round file, relative to
+    ``workspace_root``), and ``review_status``, which routes the story
+    (:func:`~factory.agents.code_reviewer.next_code_step`): ``clean`` → merge (E3-S7-T2),
+    ``changes_requested`` → a fix round (E3-S5-T2), ``escalated`` → one open story-level
+    ``escalations`` row (ID ``code_review_escalation_id(run, story, round)``), the story
+    row and state ``escalated``, a ``code_review_escalated`` event when the row is new,
+    then ``on_escalation(request)`` on every run (the issue flow's seam, repeat-safe).
+
+    ``on_record`` defaults to ``database_record_sink(session_factory)`` (§7.8);
+    ``on_event(story_key)`` gives the story's event sink (default: ``events`` rows).
+    """
+    from factory.agents.code_reviewer import (
+        CODE_REVIEW_ESCALATED_EVENT,
+        escalation_for,
+        review_round_for,
+        review_story_code,
+        round_path,
+    )
+    from factory.agents.test_writer import StoryTestSpec
+    from factory.graph.worktree import create_worktree, ensure_app_clone, head_commit
+    from factory.jira.importer import read_run_plan
+
+    setup = _StorySetup(config, session_factory, index, on_record, on_event)
+
+    def node(state: RunState) -> StageUpdate:
+        run_id = state["run_id"]
+        logger.info("run %s: entering stage verify_merge", run_id)
+        run_plan = read_run_plan(config, run_id)
+        if run_plan is None:
+            raise RuntimeError(f"run {run_id} has no plan.json; stage 3 writes it")
+        stories: dict[str, StoryState] = {}
+        escalations: dict[str, EscalationRef] = {}
+        for story in run_plan.plan.stories:
+            current = state["stories"].get(story.key)
+            if current is None or current["status"] in _NO_TESTS or not ready(state, story.key):
+                continue
+            ensure_app_clone(config)
+            worktree = create_worktree(run_id, story.key, config, summary=story.summary)
+            spec = StoryTestSpec.from_plan(run_plan.plan, story.key, setup.spec_index())
+            round_no = review_round_for(config, run_id, story.key, head_commit(worktree))
+            events = setup.story_events(run_id, story.key)
+            review = review_story_code(
+                spec,
+                config=config,
+                index=setup.spec_index(),
+                run_id=run_id,
+                worktree=worktree,
+                runner=runner_for(story.key, worktree),
+                round_no=round_no,
+                on_record=setup.record_sink,
+                on_cost=on_cost,
+                on_event=events,
+                tracing=tracing,
+            )
+            story_state: StoryState = {
+                **current,
+                "review_round": review.round,
+                "review_status": review.status,
+                "code_review": setup.rel(round_path(config, run_id, story.key, review.round)),
+            }
+            request = escalation_for(review, run_id)
+            if request is not None:
+                story_state["status"] = "escalated"
+                new, row_status = _record_story_escalation(
+                    session_factory, request, setup.story_id(run_id, story.key)
+                )
+                if new:
+                    events(
+                        CODE_REVIEW_ESCALATED_EVENT,
+                        f"{story.key}: code review escalated {request.code.value}: "
+                        f"{request.reason}",
+                        {
+                            "escalation_id": request.escalation_id,
+                            "stop_code": request.code.value,
+                            "round": review.round,
+                        },
+                    )
+                escalations[request.escalation_id] = {
+                    "id": request.escalation_id,
+                    "kind": "escalation",
+                    "status": row_status,
+                    "stop_code": request.code.value,
+                }
+                if on_escalation is not None:
+                    on_escalation(request)
+            stories[story.key] = story_state
+        update: StageUpdate = {"stage": "verify_merge", "stories": stories}
+        if escalations:
+            update["escalations"] = escalations
+        return update
+
+    node.__name__ = "verify_merge"
+    node.__qualname__ = "verify_merge"
     return node
