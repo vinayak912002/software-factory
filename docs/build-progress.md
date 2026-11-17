@@ -5,11 +5,48 @@
 | E0 | Done | 13 of 13 |
 | E1 | Done | 16 of 16 |
 | E2 | Done | 13 of 13 |
-| E3 | In progress | 5 of 14 |
+| E3 | In progress | 6 of 14 |
 | E4 | Not started | 0 of 10 |
 | E5 | Not started | 0 of 5 |
 
-Next task: E3-S4-T2
+Next task: E3-S4-T3
+
+---
+
+## 2026-11-17 · E3-S4-T2 · Planner session · Done
+
+- Commit: see the "E3-S4-T2: Planner session" commit
+- Files changed:
+  - New: src/factory/rpi/plan.py, src/factory/agents/prompts/planner.md, tests/unit/test_plan_session.py, docs/decisions/0065-planner-session.md.
+  - Changed:
+    - src/factory/rpi/nodes.py: `check_plan_structure` moved to `rpi.plan` (still exported); the plan node passes `write_violation(Role.PLANNER, ...)` to `checked(..., written=)`; `plan_structure_check` runs `check_plan` (schema, then structure); docstring rule.
+    - docs/build-plan.md (subtasks ticked; the `run_plan` subtask reworded, decision 0065 item 2), CLAUDE.md (layout line).
+- Design (decision 0065; all Claude's, "flag if wrong"):
+  - No separate `run_plan`, as with `run_research`: the chain's plan node already runs, saves, reuses, traces, costs, and retries the session, and its bundle already carries the feedback (`revision`: previous plan plus critic, structure, owner, or test-run findings) and the latest test log.
+  - Read only, the researcher's three layers: read-only file tools plus the spec tools, `plan_policy` with nothing editable, and any changed file → `STUCK-POLICY`, no retry.
+  - New plan rule: a plan file under the test paths is refused even when the task lists it (tests are locked first, decision 0063). Off-schema output is refused too (a second line; both runners already drop it). Either is a `revise` with `cites: plan-structure` and never reaches the critic.
+  - The prompt tells the planner to find the engineering rules with the spec tools, since §7.5 gives them only to the critic's bundle. Changing the bundle would be a brief change, so it is left as it is.
+- Checks:
+  - Done-when: `uv run pytest tests/unit/test_plan_session.py` → `29 passed`. Covers:
+    - the prompt's rules; its `output.*` keys equal the `ImplementationPlan` fields, and the step keys equal `PlanStep`'s;
+    - a valid plan accepted on `moderate` (`claude-sonnet-5-5`) with schema `ImplementationPlan`, reaching the critique and implement bundles unchanged; the tier follows `factory.yaml`;
+    - the plan bundle: research IDs and sections as exact text, the baseline test log, questions, nothing from later steps;
+    - feedback: the critic's `revise` findings and the previous plan in the next plan bundle; the owner's `revise` text likewise; a re-plan after a repeated failure gets the `attempt-2` log and a `test-run` finding;
+    - plan checks: a step with no cited IDs, off-schema output, and missing output refused; a test-file plan refused (and allowed under other test paths); every problem listed; through the chain, a test-file plan and an off-schema plan are each revised without the critic;
+    - read only: tools and policy; a write the runner reports, and one only git sees, each stop with `STUCK-POLICY` and no critic; ignored files do not count; a `secrets` block beats a write;
+    - a planner question pauses the task with its code; an answered question reaches the plan bundle;
+    - the handoff record `<run>/<story>/<task>/planner/1` keeps the summary and decisions.
+  - `uv run pytest` → `1618 passed, 20 skipped` (the skips are the opt-in PostgreSQL, Langfuse, and image tests; the one warning was there before this task).
+  - `uv run ruff check src/` → `All checks passed!`; `uv run ruff format --check src/` → `76 files already formatted`; `uv run mypy src/` → `Success: no issues found in 71 source files`; strict mypy on the new test file → `Success`.
+  - `uv run --env-file .env factory check` → `READY`; smoke-pack `factory check` → `READY`.
+  - Mutation checks: 4 of 4 caught (planner write check off; test-file rule off; test paths emptied in the node; revision findings dropped from the bundle), each file restored byte for byte.
+- Issues found: none in the factory. A question in one test was invalid (`STUCK-CONFLICT` needs two IDs); the test was fixed.
+- Open questions: none new. Carried over: E2-S3-T1's two, and all of E2-S2-T3's and E2-S2-T1's.
+- Notes for the next task (E3-S4-T3):
+  - The critic is read-only too (§7.6): pass `written=write_violation(Role.CRITIC, self.changed_files(record, result))` to `checked` in the critique node, as the research and plan nodes do.
+  - The critique bundle already holds the plan and the engineering rules (`BundleBuilder.critique`); the verdict goes to `plan_reviews` through `on_verdict`.
+  - Wire `plan_tools()`/`plan_policy()` (and the researcher's and critic's) into the real builder executor when it is built; it is still a stub.
+  - Still open from E3-S3-T1: add `lock_check` to each task's `stop_checks` in the real factory wiring.
 
 ---
 

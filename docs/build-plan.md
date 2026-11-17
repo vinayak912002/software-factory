@@ -805,9 +805,9 @@ This plan covers all six epics for building the software factory. Each task is s
 - **Depends on:** E3-S4-T1
 - **Brief sections:** 7.5, 7.6, 7.15, 7.16
 - **Subtasks:**
-  - [ ] Write `planner.md`: plan only this Jira task; ordered steps, files (subset of the task's), interfaces, test IDs per step, cited IDs per step; follow the pack's engineering rules; never plan test edits
-  - [ ] Implement `run_plan(task, bundle, feedback, runner, config)` returning a validated `ImplementationPlan`
-  - [ ] Unit tests: valid plan, feedback included on revise, test log included on re-plan; the session's handoff record is saved (E1-S7-T3)
+  - [x] Write `planner.md`: plan only this Jira task; ordered steps, files (subset of the task's), interfaces, test IDs per step, cited IDs per step; follow the pack's engineering rules; never plan test edits
+  - [x] Validate the session's plan: `check_plan` in `src/factory/rpi/plan.py`, called by the chain's `plan_structure_check` node; the chain's plan node is the session runner, and its bundle carries the feedback (no separate `run_plan`; decision 0065)
+  - [x] Unit tests: valid plan, feedback included on revise, test log included on re-plan; the session's handoff record is saved (E1-S7-T3)
 
 #### E3-S4-T3. Critic session and critique gate
 - **Goal:** A fresh, read-only critic session on the strong tier returns a `CritiqueVerdict` of `pass`, `revise`, or `block`, and code applies the gate rules from §7.15.

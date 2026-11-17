@@ -17,6 +17,8 @@ Rules the nodes apply (decision 0034):
 - **Read-only research (decision 0064).** A researcher session that changed any file
   (git's diff when the worktree is snapshotted, and the runner's ``files_changed``)
   stops the task with ``STUCK-POLICY``; the note checks are ``factory.rpi.research``'s.
+- **Read-only planning (decision 0065).** The planner is read-only the same way; the
+  plan checks (schema, then structure) are ``factory.rpi.plan``'s.
 - **Questions.** A session that leaves an unanswered question in the task's questions
   folder pauses the task with the question's stop code.
 - **Stop codes (decision 0044).** Every stop goes through the ``escalate`` node: a node
@@ -119,6 +121,7 @@ from factory.records.sink import (
     git_changes,
     snapshot_worktree,
 )
+from factory.rpi.plan import check_plan, check_plan_structure
 from factory.rpi.research import check_research, check_research_note, write_violation
 from factory.rpi.schemas import CritiqueVerdict, ImplementationPlan, ResearchNote
 from factory.rpi.test_runner import (
@@ -410,35 +413,6 @@ class RpiNode(Protocol):
 
 
 # --- code checks ---------------------------------------------------------------------
-
-
-def check_plan_structure(plan: ImplementationPlan, task: Task, index: SpecIndex) -> list[str]:
-    """§7.15 step 3: files, test IDs, and cited IDs stay inside the task."""
-    problems: list[str] = []
-    task_files = set(task.files)
-    task_tests = {str(t) for t in task.test_ids}
-    task_ids = set(task.ac_ids) | set(task.br_ids)
-    for path in plan.files:
-        if path not in task_files:
-            problems.append(f"plan file {path} is not one of the task's files")
-    for test_id in plan.test_ids:
-        if test_id not in task_tests:
-            problems.append(f"plan test ID {test_id} is not one of the task's test IDs")
-    for number, step in enumerate(plan.steps, 1):
-        for path in step.files:
-            if path not in plan.files:
-                problems.append(f"step {number}: file {path} is not in the plan's files")
-        for test_id in step.test_ids:
-            if test_id not in plan.test_ids:
-                problems.append(f"step {number}: test ID {test_id} is not in the plan's test IDs")
-        for ident in step.cited_ids:
-            if ident in task_ids:
-                continue
-            try:
-                index.get_by_id(ident)
-            except SpecLookupError:
-                problems.append(f"step {number}: cited ID {ident} is not in the spec index")
-    return problems
 
 
 def is_high_risk(task: Task, plan: ImplementationPlan, config: FactoryConfig) -> bool:
@@ -913,7 +887,8 @@ class _Chain:
 
         n, result, record = self.session(state, "plan", Role.PLANNER, ImplementationPlan, bundle)
         self.record(state, "plan", n)
-        stop = self.checked(state, "plan", n, result, needs_output=True)
+        written = write_violation(Role.PLANNER, self.changed_files(record, result))
+        stop = self.checked(state, "plan", n, result, needs_output=True, written=written)
         if stop is not None:
             return stop
         return {
@@ -926,13 +901,12 @@ class _Chain:
 
     def plan_structure_check(self, state: RpiState) -> RpiUpdate:
         """A structural failure counts as ``revise`` and never reaches the critic."""
-        plan = ImplementationPlan.model_validate(self.output(state["plan"]))
-        problems = check_plan_structure(plan, self.ctx.task, self.ctx.index)
-        if problems:
-            findings = [{"cites": "plan-structure", "text": p} for p in problems]
+        check = check_plan(self.output(state["plan"]), task=self.ctx.task, index=self.ctx.index)
+        if check.plan is None:
+            findings = [{"cites": "plan-structure", "text": p} for p in check.problems]
             return self.revise(state, "structure", findings)
         return {
-            "high_risk": is_high_risk(self.ctx.task, plan, self.ctx.config),
+            "high_risk": is_high_risk(self.ctx.task, check.plan, self.ctx.config),
             "next_step": "critique",
         }
 
