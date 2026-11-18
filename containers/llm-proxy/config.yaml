@@ -7,21 +7,22 @@
 # The master (admin) key, salt key and database URL come from the environment
 # (LITELLM_MASTER_KEY, LITELLM_SALT_KEY, DATABASE_URL), never from this file.
 
-# For now every tier name is served by Nemotron through crowllm.com, an OpenAI-compatible
-# gateway (owner, decision 0074; replaces decision 0019). The crowllm key is in ANTHROPIC_API_KEY.
+# For now every tier name is served by K2 Horizon through crowllm.com, an OpenAI-compatible
+# gateway (owner, decisions 0074 and 0077; Nemotron there dropped tool results).
+# The crowllm key is in ANTHROPIC_API_KEY.
 model_list:
   - model_name: claude-opus-5-5
     litellm_params:
-      model: openai/nemotron-3.5-super-vl:free
+      model: openai/k2-horizon-375b-a23b:free
       api_base: https://crowllm.com/v1
       api_key: os.environ/ANTHROPIC_API_KEY
   - model_name: claude-sonnet-5-5
     litellm_params:
-      model: openai/nemotron-3.5-super-vl:free
+      model: openai/k2-horizon-375b-a23b:free
       api_base: https://crowllm.com/v1
       api_key: os.environ/ANTHROPIC_API_KEY
   - model_name: claude-haiku-5-5
     litellm_params:
-      model: openai/nemotron-3.5-super-vl:free
+      model: openai/k2-horizon-375b-a23b:free
       api_base: https://crowllm.com/v1
       api_key: os.environ/ANTHROPIC_API_KEY

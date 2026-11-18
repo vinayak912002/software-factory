@@ -13,6 +13,24 @@ Next task: E3-S7-T2
 
 ---
 
+## 2026-11-18 · Config change · LLM proxy backend is K2 Horizon on crowllm · Done
+
+- Commit: see the "Config change: LLM proxy backend is K2 Horizon" commit
+- Why: on crowllm, `nemotron-3.5-super-vl:free` never received tool results, so every agent session looped (decision 0077). Shown by a tool round trip through the proxy:
+  - as a `tool` message, the second-turn prompt grew by only 8 tokens, not the bundle's ~1,500;
+  - as a `user` message, it grew to 2,038 tokens and the answer was correct.
+  - Of the free candidates, only `k2-horizon-375b-a23b:free` completed the round trip. The others were rate-limited or erroring.
+- Files changed: containers/llm-proxy/config.yaml, tests/unit/test_llm_proxy_config.py, docs/decisions/0077-k2-horizon-backend.md.
+- Checks:
+  - `uv run pytest tests/unit/test_llm_proxy_config.py` → `2 passed`.
+  - `docker compose restart llm-proxy` → healthy. Through the proxy, tool results now arrive (prompt 321 → 1,756 → 4,816 tokens over three turns).
+- Real smoke build on K2 Horizon (run `fde599a9-...`): still not built.
+  - Both test-writer sessions ended `done`, but no file was written and no notes were left: the model stopped without creating the test file or calling `finish`.
+  - The story check rejected both rounds, and SMOKE-2 escalated `STUCK-RETRY-LIMIT`.
+  - Cost per role and tier: test_writer/moderate, 2 sessions, 0.203 USD (method `sdk`; 58,433 input and 8,634 output tokens).
+- Issues found: `openhands_runner.map_status` counts a session that ends without calling `finish` as `done` when the role has no output schema (the test writer, the implementer, fix). It should be `failed`: every session ends through `finish` (brief §7.8). The story check caught it here. A fix is proposed, not made.
+- Open question (still blocking E3-S7-T2's last subtask): see the E3-S7-T2 entry below; the backend now passes tool results, but the model does not complete the test writer's work.
+
 ## 2026-11-18 · E3-S7-T2 · PR creation, merging, and worktree cleanup · Blocked
 
 - Commit: see the "E3-S7-T2: story pull requests, merge gate, cleanup, FT-04/05/06" commit
