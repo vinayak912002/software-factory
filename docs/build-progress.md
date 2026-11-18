@@ -13,6 +13,47 @@ Next task: E3-S7-T2
 
 ---
 
+## 2026-11-18 · E3-S7-T2 · Hand-off: waiting for a model that ends sessions through finish · Blocked
+
+- Commit: see the "E3-S7-T2 hand-off: model finish check and state" commit
+- Files changed: scripts/model_finish_check.py (new), CLAUDE.md (command), docs/build-progress.md.
+- State of E3-S7-T2:
+  - All subtasks are done except **"Smoke pack full build with real agents"**: PR, merge gate, cleanup, record rendering, FT-04/05/06, and the scripted full build (stages 0–6) all pass.
+  - The working tree is clean; the proxy serves every tier with `deepseek-v4-flash-0731:free` on crowllm (decision 0082).
+- Fixes made today while trying the real build (each with its own entry below):
+  - 0077: backend K2 Horizon, because Nemotron dropped tool results.
+  - Bug fix: a session without `finish` is `failed`.
+  - 0078: bytecode is never a change; the tag finding names the `@`.
+  - 0079: one `finish` reminder in the same session.
+  - 0080: the `cd-outside-subshell` and `test-run` blocks do not escalate.
+  - 0081: the app's test tools are first on the session `PATH`.
+  - 0082: backend DeepSeek.
+- Real runs so far:
+  - The best reached stage 5: tests written and approved (stage 4 passed in runs `6a9176e7` and `f125c38e`).
+  - Then SMOKE-3's researcher never called `finish` (K2 Horizon), and the task escalated `STUCK-RETRY-LIMIT`.
+  - Stages 5 and 6 have not yet run with real agents.
+  - About 7 USD in all by the SDK's count, on crowllm's free tier.
+- DeepSeek has not been tested: every call today (about an hour of tries) was refused as rate-limited.
+- Checks:
+  - `uv run --env-file .env python scripts/model_finish_check.py` → `UNAVAILABLE: turn 1: ... RateLimitError ...` (exit 2).
+  - `ruff check` and strict mypy on the script pass.
+  - The script's `PASS`/`FAIL` paths have not yet run against a live model, only the `UNAVAILABLE` path.
+- **Next session, in order:**
+  1. Start Docker Desktop and pgAdmin; `docker compose up -d langfuse llm-proxy`; `docker compose ps` all healthy.
+  2. `uv run --env-file .env python scripts/model_finish_check.py`.
+     - Exit 0 (`PASS`): go to step 3.
+     - Exit 1 (`FAIL`): the model is unsuited; ask the owner which backend to use (decision 0082 lists the ones tried).
+     - Exit 2 (`UNAVAILABLE`): still rate-limited or blocked; wait, or ask the owner.
+  3. Rebuild the image if `src/`, `hooks/`, or `uv.lock` changed since `62f1191` (they have not).
+  4. Run the capped build: `FACTORY_TEST_REAL_AGENTS=1 uv run --env-file .env pytest tests/integration/test_smoke_full_build.py -k real_agents -s`. It stops at 30 sessions and writes `runs/<run>/reports/cost.json` under the pytest temp workspace.
+  5. On success, tick the subtask in docs/build-plan.md and record cost per role and tier. E3-S7-T2 is then Done, E3 is 13 of 13, and the next task is E4-S1-T1.
+  6. On failure, read `runs/<run>/tests/SMOKE-2/*.json` and `runs/<run>/rpi/SMOKE-2/<task>/*.json` (status, `tool_calls`, guard blocks, problems) and `logs/sessions/*.log`.
+- Open questions for the owner:
+  - The backend: DeepSeek is chosen but untested. A paid model with reliable tool calling (e.g. Anthropic for the Claude tier names) is the likely way past the researcher.
+  - Live push credentials (decision 0075 item 3): confirm the `GIT_CONFIG_*` token header before the first live run.
+  - Rerunning a story in the same workspace (decision 0075 open point).
+- Nice to have: the `finish_reminders` count is only in `events`. Writing it into each session's record file would show in the run's files whether reminders fired.
+
 ## 2026-11-18 · Config change · LLM proxy backend is DeepSeek V4 Flash · Done
 
 - Commit: see the "Config change: LLM proxy backend is DeepSeek V4 Flash" commit
