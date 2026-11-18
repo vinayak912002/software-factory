@@ -31,7 +31,8 @@ HOOKS = "/opt/factory/hooks"
 #: (decision 0076). Root-owned and read-only, like ``/opt/factory``.
 APP_TOOLS_BIN = "/opt/app-tools/bin"
 #: ``PATH`` in test-run containers: the app tools first, never the factory's venv, so a
-#: test command's ``python`` is the tools venv's. Session containers keep the image's PATH.
+#: test command's ``python`` is the tools venv's. Session containers keep the image's PATH,
+#: which also puts the app tools first, then the factory's venv (decision 0081).
 TEST_RUN_PATH = f"{APP_TOOLS_BIN}:/usr/local/bin:/usr/bin:/bin"
 
 #: The internal Docker network sessions run on: it reaches the LLM proxy and nothing else

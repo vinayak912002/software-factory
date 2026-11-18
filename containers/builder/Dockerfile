@@ -63,15 +63,17 @@ RUN uv sync --frozen --no-dev --no-editable
 COPY hooks/ hooks/
 RUN chmod -R a+rX,go-w /opt/factory
 
-# The app's test tools (decision 0076), in their own venv, apart from the factory's: test
-# runs (factory.rpi.test_runner) put /opt/app-tools/bin first on PATH, sessions do not.
+# The app's test tools (decision 0076), in their own venv, apart from the factory's. They
+# come first on PATH in sessions too (decision 0081), so the agent's `python`, `pytest`,
+# `ruff`, and `mypy` are these; the factory's runtime, hooks, and spec server call
+# /opt/factory/.venv/bin/python by its absolute path. Test runs set their own PATH.
 # Pinned to the versions the factory's own dev dependencies lock.
 RUN set -eux; \
     uv venv /opt/app-tools; \
     uv pip install --python /opt/app-tools/bin/python pytest==9.2.0 ruff==0.17.5 mypy==2.4.1; \
     chmod -R a+rX,go-w /opt/app-tools
 
-ENV PATH=/opt/factory/.venv/bin:$PATH \
+ENV PATH=/opt/app-tools/bin:/opt/factory/.venv/bin:$PATH \
     PYTHONDONTWRITEBYTECODE=1 \
     OPENHANDS_SUPPRESS_BANNER=1
 

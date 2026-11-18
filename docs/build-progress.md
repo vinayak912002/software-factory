@@ -13,6 +13,19 @@ Next task: E3-S7-T2
 
 ---
 
+## 2026-11-18 · Config change · Sessions see the app's test tools first · Done
+
+- Commit: see the "Config change: sessions see the app's test tools first" commit
+- Why: real run `7ddc018e` (K2 Horizon, 1 session, 0.66 USD by the SDK's count) escalated SMOKE-2 `STUCK-POLICY`, although the test writer's own check passed (4 test files).
+  - Its session found no pytest and tried `pip install pytest` (`package-install`); it also tried `rm -rf /workspace/__pycache__` (`outside-plan`). Both blocks are real stops.
+  - The owner chose to put the app tools first on the session `PATH` (decision 0081). The edit-guard change for `__pycache__` deletion was not taken.
+- Files changed: containers/builder/Dockerfile (`PATH`), src/factory/agents/builder_image.py (comment), tests/integration/test_builder_container.py (the runtime check calls the factory's Python by path; new test of the session tools), docs/decisions/0081-app-tools-in-sessions.md.
+- Checks:
+  - Image rebuilt; `FACTORY_TEST_BUILDER_IMAGE=factory-builder uv run pytest tests/integration/test_builder_container.py tests/integration/test_container_session.py` → `14 passed`. In a session `python`/`pytest`/`ruff`/`mypy` are `/opt/app-tools/bin/...`, `python -m pytest` is 9.2.0, and that `python` cannot import `openhands`.
+  - `uv run pytest tests/unit/test_builder_image.py tests/unit/test_test_runner.py tests/unit/test_container_executor.py` → `79 passed`.
+  - `uv run ruff check src/` passes; `uv run mypy src/` → `Success`.
+- Open question: E3-S7-T2's real-build subtask still open; the next real run follows this commit.
+
 ## 2026-11-18 · Feature · Hygiene guard blocks do not stop a task · Done
 
 - Commit: see the "Hygiene guard blocks do not stop a task" commit

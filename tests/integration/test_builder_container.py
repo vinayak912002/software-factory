@@ -88,10 +88,25 @@ def test_installed_runtime_matches_the_lock() -> None:
         "m.version('mcp'))"
     )
     result = subprocess.run(
-        _docker_run("python", "-c", script), capture_output=True, text=True, check=True
+        _docker_run(builder_image.PYTHON, "-c", script), capture_output=True, text=True, check=True
     )
 
     assert result.stdout.split() == [builder_image.PYTHON, "1.62.0", "1.62.0", "2.3.0"]
+
+
+def test_sessions_see_the_app_test_tools_first() -> None:
+    # Decision 0081: the agent's python, pytest, ruff, and mypy are the app tools.
+    result = _sh(
+        "for t in python pytest ruff mypy; do command -v $t; done; python -m pytest --version; "
+        "python -c 'import openhands' 2>&1 | tail -1"
+    )
+    lines = result.stdout.split()
+    assert lines[:4] == [
+        f"{builder_image.APP_TOOLS_BIN}/{tool}" for tool in ("python", "pytest", "ruff", "mypy")
+    ]
+    assert "pytest 9.2.0" in result.stdout
+    # The app tools hold no factory code: the agent's python cannot import the runtime.
+    assert "No module named 'openhands'" in result.stdout + result.stderr
 
 
 def test_runtime_and_guards_are_read_only_to_the_agent() -> None:
