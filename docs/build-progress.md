@@ -13,6 +13,22 @@ Next task: E3-S7-T2
 
 ---
 
+## 2026-11-18 · Real-agent run · Stage 4 passes; the researcher never calls finish · Blocked
+
+- Commit: see the "Log: real run f125c38e" commit
+- crowllm answered again (one proxy request returned `pong`).
+- Run `f125c38e-...` (K2 Horizon, decisions 0079–0081 in place), 6 sessions, 2.16 USD by the SDK's count:
+  - Test writer: done in round 1. Test reviewer: failed once, then approved. Stage 4 passed.
+  - SMOKE-3 researcher, 3 sessions: 0, 24, and 29 tool calls, and none called `finish`. No research note, so SMOKE-3 escalated `STUCK-RETRY-LIMIT`; SMOKE-4 did not start.
+  - Whether the one-time reminder fired cannot be read from the run's files: its event is in the test's in-memory database.
+  - Cost per role: test_writer 1 session 0.68 USD, test_reviewer 2 sessions 0.37 USD, researcher 3 sessions 1.11 USD.
+  - Cost per tier: moderate 4 sessions 1.79 USD, strong 2 sessions 0.37 USD.
+- Files changed: docs/build-progress.md.
+- Open question (blocks E3-S7-T2's last subtask): K2 Horizon does not reliably end the researcher's session through `finish`, even with a reminder. Options:
+  - a model with reliable tool calling (e.g. Anthropic for the Claude tier names);
+  - another free crowllm model;
+  - record `finish_reminders` in the session record first, to see whether the reminder fires.
+
 ## 2026-11-18 · Real-agent run · Blocked by crowllm's bot check · Blocked
 
 - Commit: see the "Log: real run blocked by crowllm's bot check" commit
