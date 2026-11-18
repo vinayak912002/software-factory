@@ -334,6 +334,14 @@ def split_finish(
     return output, notes
 
 
+def finish_called(events: Sequence[Any]) -> bool:
+    """Whether the agent called ``finish``. A model can also end a conversation with a
+    plain reply; that session never handed over, so it is not ``done`` (§7.8)."""
+    from openhands.sdk.event import ActionEvent
+
+    return any(isinstance(e, ActionEvent) and e.tool_name == FINISH_TOOL_NAME for e in events)
+
+
 def _finish_response(
     conversation: LocalConversation, events: Sequence[Any]
 ) -> dict[str, Any] | None:
@@ -491,7 +499,10 @@ def outcome_from_conversation(
     status = map_status(
         execution_status,
         error_code,
-        missing_output=output_schema is not None and structured is None,
+        # Every session ends through ``finish`` (§7.8): a conversation the model ended
+        # with a plain reply is failed, even for a role with no output schema.
+        missing_output=not finish_called(events)
+        or (output_schema is not None and structured is None),
     )
     # A pause on the same step as a hit turn limit ends ``error``; the context stop wins,
     # because a fresh session is what the large prompt needs (decision 0048).

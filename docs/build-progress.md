@@ -13,6 +13,22 @@ Next task: E3-S7-T2
 
 ---
 
+## 2026-11-18 · Bug fix · A session must end through finish · Done
+
+- Commit: see the "Bug fix: a session that never calls finish is failed" commit
+- Why: on K2 Horizon, test-writer sessions ended with a plain text reply and no `finish` call. `map_status` counted them `done`, because the role has no output schema. Every session must hand over through `finish` (brief §7.8).
+- Files changed: src/factory/agents/openhands_runner.py (`finish_called(events)`; a missing `finish` makes the output missing), tests/unit/test_context_limit.py (2 tests on a real `LocalConversation` with a `TestLLM`).
+- Checks:
+  - `uv run pytest tests/unit/test_context_limit.py tests/unit/test_openhands_runner.py tests/unit/test_container_executor.py` → `105 passed`.
+  - Mutation check: the old condition restored → the plain-reply test fails; file restored.
+  - `uv run ruff check src/` → `All checks passed!`; `uv run mypy src/` → `Success: no issues found in 79 source files`; image rebuilt.
+- One captured real session (K2 Horizon; the conversation dumped through the executor's `command=` seam, no factory change; run `7fb7c23a-...`, test_writer/moderate, 1 session, 0.52 USD by the SDK's count, 216,223 input and 9,100 output tokens):
+  - The model read the bundle, explored the workspace, and wrote `conftest.py`, `pytest.ini`, and `tests/test_ac_001.py` … `test_ac_004.py`. Its first parallel writes failed on a missing `tests/` folder; it recovered.
+  - It called `finish` with valid notes.
+  - The story check failed only on the tag format: the tests say `# AC-001: ...`, not `@AC-001`, although the prompt asks for `@AC-001`.
+  - The run stopped at the 1-session cap before round 2, which gets these problems as findings.
+- Open question: rerun the capped full build on K2 Horizon now that sessions work? Spend estimate: up to about 0.5 USD per session by the SDK's count, cap 30.
+
 ## 2026-11-18 · Config change · LLM proxy backend is K2 Horizon on crowllm · Done
 
 - Commit: see the "Config change: LLM proxy backend is K2 Horizon" commit

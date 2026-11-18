@@ -648,3 +648,29 @@ def test_the_node_that_saw_the_context_stop_is_safe_to_repeat(
     assert first["next_step"] == "research" and first["context_restarts"] == 1
     assert "step_tries" not in first  # a context restart leaves the tries as they are
     assert len(run.fake.calls) == calls
+
+
+# --- a session must end through finish (E3-S7-T2; decision 0077) ---------------------------
+
+
+def _reply(text: str) -> Message:
+    return Message(role="assistant", content=[TextContent(text=text)])
+
+
+def test_a_session_ended_by_a_plain_reply_is_failed(tmp_path: Path) -> None:
+    # As K2 Horizon did: the model answered in text and never called finish.
+    agent = _agent([_think(0), _reply("Here are the tests: def test_ac_001__x(): ...")], [1, 2])
+    outcome = run_agent(_request(), agent, tmp_path)
+    assert outcome.status == SessionStatus.FAILED
+    assert not finish_called_in(outcome)
+
+
+def test_a_session_that_calls_finish_is_done(tmp_path: Path) -> None:
+    agent = _agent([_think(0), _finish(1)], [1, 2])
+    outcome = run_agent(_request(), agent, tmp_path)
+    assert outcome.status == SessionStatus.DONE
+    assert finish_called_in(outcome)
+
+
+def finish_called_in(outcome: Any) -> bool:
+    return any(call["tool"] == "finish" for call in outcome.tool_calls)
