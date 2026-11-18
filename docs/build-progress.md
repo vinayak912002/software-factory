@@ -13,6 +13,21 @@ Next task: E3-S7-T2
 
 ---
 
+## 2026-11-18 · Config change · LLM proxy backend is DeepSeek V4 Flash · Done
+
+- Commit: see the "Config change: LLM proxy backend is DeepSeek V4 Flash" commit
+- Why: K2 Horizon's researcher never calls `finish` (run `f125c38e`). A finish test (a `read_file` tool and a `finish` tool with required structured output; other paths "do not exist"):
+  - `glm-4.7-flash`: empty plain reply, no `finish`;
+  - `glm-5.3-flash`: rate-limited after one good call;
+  - K2: 6 turns, no `finish`.
+  - The owner chose DeepSeek (decision 0082).
+- Files changed: containers/llm-proxy/config.yaml, tests/unit/test_llm_proxy_config.py, docs/decisions/0082-deepseek-backend.md.
+- Checks:
+  - `uv run pytest tests/unit/test_llm_proxy_config.py` → `2 passed`.
+  - `docker compose restart llm-proxy` → healthy.
+  - Both DeepSeek variants were rate-limited at the time; the finish test through the proxy waits for the model, and a real build follows only after it passes.
+- Open question: E3-S7-T2's real-build subtask still open.
+
 ## 2026-11-18 · Real-agent run · Stage 4 passes; the researcher never calls finish · Blocked
 
 - Commit: see the "Log: real run f125c38e" commit

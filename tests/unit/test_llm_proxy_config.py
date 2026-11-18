@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 # Backends outside Anthropic the owner approved, each with its only allowed base URL.
 EXTERNAL_BACKENDS = {
-    "openai/k2-horizon-375b-a23b:free": "https://crowllm.com/v1",  # decisions 0074, 0077
+    "openai/deepseek-v4-flash-0731:free": "https://crowllm.com/v1",  # decisions 0074, 0082
 }
 
 
