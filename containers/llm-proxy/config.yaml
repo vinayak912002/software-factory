@@ -7,17 +7,21 @@
 # The master (admin) key, salt key and database URL come from the environment
 # (LITELLM_MASTER_KEY, LITELLM_SALT_KEY, DATABASE_URL), never from this file.
 
-# For now every tier name is served by Haiku (owner, decision 0019).
+# For now every tier name is served by Nemotron through crowllm.com, an OpenAI-compatible
+# gateway (owner, decision 0074; replaces decision 0019). The crowllm key is in ANTHROPIC_API_KEY.
 model_list:
   - model_name: claude-opus-5-5
     litellm_params:
-      model: anthropic/claude-haiku-5-5
+      model: openai/nemotron-3.5-super-vl:free
+      api_base: https://crowllm.com/v1
       api_key: os.environ/ANTHROPIC_API_KEY
   - model_name: claude-sonnet-5-5
     litellm_params:
-      model: anthropic/claude-haiku-5-5
+      model: openai/nemotron-3.5-super-vl:free
+      api_base: https://crowllm.com/v1
       api_key: os.environ/ANTHROPIC_API_KEY
   - model_name: claude-haiku-5-5
     litellm_params:
-      model: anthropic/claude-haiku-5-5
+      model: openai/nemotron-3.5-super-vl:free
+      api_base: https://crowllm.com/v1
       api_key: os.environ/ANTHROPIC_API_KEY

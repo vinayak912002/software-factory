@@ -7,6 +7,11 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 
+# Backends outside Anthropic the owner approved, each with its only allowed base URL.
+EXTERNAL_BACKENDS = {
+    "openai/nemotron-3.5-super-vl:free": "https://crowllm.com/v1",  # decision 0074
+}
+
 
 def _load(path: Path) -> Any:
     return yaml.safe_load(path.read_text(encoding="utf-8"))
@@ -30,7 +35,11 @@ def test_proxy_has_no_wildcard_and_reads_key_from_env() -> None:
     for entry in proxy["model_list"]:
         assert "*" not in entry["model_name"]
         params = entry["litellm_params"]
-        # Any tier model may serve any tier name (decision 0019 routes all to Haiku for now),
-        # but never a model outside the tiers.
-        assert params["model"] in tier_backends
+        # Any tier model may serve any tier name, but never a model outside the tiers or the
+        # owner-approved external backends (decision 0074 routes all to crowllm for now).
+        if params["model"] in EXTERNAL_BACKENDS:
+            assert params.get("api_base") == EXTERNAL_BACKENDS[params["model"]]
+        else:
+            assert params["model"] in tier_backends
+            assert "api_base" not in params
         assert params["api_key"] == "os.environ/ANTHROPIC_API_KEY"

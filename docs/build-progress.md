@@ -13,6 +13,18 @@ Next task: E3-S7-T2
 
 ---
 
+## 2026-11-18 · Config change · LLM proxy backend is crowllm.com · Done
+
+- Commit: see the "Config change: LLM proxy backend is crowllm.com" commit
+- Why: the owner switched the model backend to crowllm.com (OpenAI-compatible, `https://crowllm.com/v1`) and put its key in `ANTHROPIC_API_KEY`.
+- Files changed: containers/llm-proxy/config.yaml, tests/unit/test_llm_proxy_config.py, docs/decisions/0074-crowllm-backend.md (replaces 0019).
+- Checks:
+  - `uv run pytest tests/unit/test_llm_proxy_config.py` → `2 passed`.
+  - `docker compose restart llm-proxy` → healthy; one request for `claude-haiku-5-5` through `localhost:4000` reached crowllm (`error: null`, 22 prompt / 20 completion tokens; Nemotron reasons first, so a 20-token cap returned `content: null`).
+- Issues found: none.
+- Open questions: none new. Decision 0074 lists the effects (no model price, so budgets may not stop; context window may be unknown; `finish` tool calls by a weaker model).
+- Notes for the next task (E3-S7-T2): real sessions now run on Nemotron via crowllm. Check `costs` rows and `context_window_unknown`/`cost_mismatch` events after the first real session.
+
 ## 2026-11-17 · E3-S7-T3 follow-up · Plan files for code sessions in the container · Done
 
 - Commit: see the "E3-S7-T3 follow-up: plan files for code sessions" commit
