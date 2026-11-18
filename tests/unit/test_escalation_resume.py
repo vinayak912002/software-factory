@@ -586,13 +586,13 @@ class SmokeTests:
 
     def run(self, command: ContainerCommand) -> ContainerOutput:
         self.commands.append(command)
-        if not command.script.startswith("python -m pytest -k "):
+        if not command.script.startswith("PYTHONPATH=src python -m pytest -k "):
             return ContainerOutput(0, "ok\n")
         workspace = next(m.source for m in command.mounts if m.target == "/workspace")
         init = workspace / "src" / "tempconv" / "__init__.py"
         if init.is_file() and "fixed" in init.read_text(encoding="utf-8"):
             return ContainerOutput(0, "1 passed\n")
-        name = command.script.removeprefix("python -m pytest -k ")
+        name = command.script.removeprefix("PYTHONPATH=src python -m pytest -k ")
         return ContainerOutput(1, f"FAILED tests/test_tempconv.py::test_{name} - ImportError\n")
 
 

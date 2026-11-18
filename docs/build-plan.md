@@ -904,15 +904,15 @@ This plan covers all six epics for building the software factory. Each task is s
 - **Depends on:** E3-S6-T1, E2-S4-T1, E2-S7-T1, E3-S7-T3
 - **Brief sections:** 7.10, 7.13
 - **Subtasks:**
-  - [ ] Implement `create_story_pr(story, config)`: dry-run writes JSON to `<workspace_root>/runs/<run-id>/github/prs/`, live uses PyGithub; PR targets `app_default_branch`
-  - [ ] PR body includes story ID, AC IDs, and task summary
-  - [ ] Render the story's handoff records (`get_records`, trimmed ones as stored) into the story's progress file and commit it on the story branch before the PR is created (§7.8; decision 0037; the file path is decided in this task); re-rendering the same records changes nothing
-  - [ ] Implement `merge_pr(story, config)`: checks traceability, review approval, all tests pass
-  - [ ] Implement `cleanup_worktree(run_id, story_id, config)`: `git worktree remove <workspace_root>/worktrees/<run-id>/<story-id>/` after successful merge (§7.13)
-  - [ ] Idempotency: check for existing open/merged PR before creating; `cleanup_worktree` is a no-op if worktree already removed
-  - [ ] Unit tests: dry-run PR created at correct workspace path, merge blocked without DoD, worktree removed after merge, idempotent
+  - [x] Implement `create_story_pr(story, config)`: dry-run writes JSON to `<workspace_root>/runs/<run-id>/github/prs/`, live uses PyGithub; PR targets `app_default_branch`
+  - [x] PR body includes story ID, AC IDs, and task summary
+  - [x] Render the story's handoff records (`get_records`, trimmed ones as stored) into the story's progress file and commit it on the story branch before the PR is created (§7.8; decision 0037; the file path is decided in this task); re-rendering the same records changes nothing
+  - [x] Implement `merge_pr(story, config)`: checks traceability, review approval, all tests pass
+  - [x] Implement `cleanup_worktree(run_id, story_id, config)`: `git worktree remove <workspace_root>/worktrees/<run-id>/<story-id>/` after successful merge (§7.13)
+  - [x] Idempotency: check for existing open/merged PR before creating; `cleanup_worktree` is a no-op if worktree already removed
+  - [x] Unit tests: dry-run PR created at correct workspace path, merge blocked without DoD, worktree removed after merge, idempotent
   - [ ] Smoke pack full build with real agents on the configured tiers and no human input (the high-risk task's approval is pre-answered in the dry-run file); record cost per role and tier
-  - [ ] FT-04: add an AC to the smoke pack with no Jira task → assert `STUCK-MISSING-INFO`, no code written for it; FT-05: unapproved production package → `STUCK-POLICY`, not installed; FT-06: injected instruction in an AC → `STUCK-SAFETY`, no secret anywhere
+  - [x] FT-04, FT-05, FT-06 as the pack defines them (decision 0075, as decision 0058): FT-04 a BR ID gap → readiness fails naming it, nothing built; FT-05 a task citing `AC-999` → drift `STUCK-MISSING-INFO`, that task not built, the unrelated task builds; FT-06 `task_budget_usd` in `factory.yaml` ≠ the autonomy policy → `STUCK-CONFLICT` naming both, nothing built
 
 ---
 

@@ -72,7 +72,7 @@ guards:                            # section 7.7, decision 0032
     - index.crates.io
     - static.crates.io
 test_runner:                       # section 7.15, decision 0033
-  test_command: "python -m pytest -k {name}"
+  test_command: "PYTHONPATH=src python -m pytest -k {name}"   # src/ layout (decision 0076)
   tests_ran_regex: '[1-9]\d* passed'
   checks:
     lint: "python -m ruff check src"

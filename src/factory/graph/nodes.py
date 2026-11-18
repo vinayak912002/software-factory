@@ -873,6 +873,297 @@ def make_verify_code_node(
     return node
 
 
+# --- stage 6: pull request, merge, cleanup (E3-S7-T2) ------------------------------------
+
+#: Event kind of a story whose merge gate failed or whose branch conflicts.
+MERGE_ESCALATED_EVENT = "story_merge_escalated"
+
+
+def merge_escalation_id(run_id: str, story_key: str, head: str) -> str:
+    """The ID of the escalation a blocked merge of ``head`` gives (once per head)."""
+    from factory.escalation.stop_codes import ESCALATION_NAMESPACE
+
+    return str(uuid.uuid5(ESCALATION_NAMESPACE, f"{run_id}/{story_key}/merge/{head}"))
+
+
+def story_test_runs(
+    config: FactoryConfig, *, executor: Any = None
+) -> Callable[[str, str, Path], list[dict[str, Any]]]:
+    """The merge gate's test runs: every task of the story, run on the worktree's ``HEAD``
+    in the builder container (``run_task_tests``, label ``merge-<head12>``)."""
+    from factory.graph.worktree import pack_sha
+    from factory.jira.importer import read_run_plan
+    from factory.rpi.test_runner import run_task_tests
+
+    def runs(run_id: str, story_key: str, worktree: Path) -> list[dict[str, Any]]:
+        from factory.graph.worktree import head_commit
+
+        run_plan = read_run_plan(config, run_id)
+        if run_plan is None:
+            raise RuntimeError(f"run {run_id} has no plan.json; stage 3 writes it")
+        snapshot = config.pack_snapshot_dir(pack_sha(config.pack_path))
+        label = f"merge-{head_commit(worktree)[:12]}"
+        return [
+            run_task_tests(
+                task,
+                config,
+                run_id=run_id,
+                worktree=worktree,
+                pack_snapshot=snapshot,
+                label=label,
+                executor=executor,
+            ).to_json()
+            for task in run_plan.plan.tasks_of(story_key)
+        ]
+
+    return runs
+
+
+def _mark_story_done(session_factory: sessionmaker[Session], story_id: uuid.UUID | None) -> None:
+    from factory.db.models import Story as StoryRow
+    from factory.db.models import StoryStatus
+
+    if story_id is None:
+        return
+    with session_factory() as session, session.begin():
+        row = session.get(StoryRow, story_id)
+        if row is not None:
+            row.status = StoryStatus.DONE
+
+
+def make_merge_node(
+    config: FactoryConfig,
+    session_factory: sessionmaker[Session],
+    *,
+    test_runs: Callable[[str, str, Path], list[dict[str, Any]]] | None = None,
+    executor: Any = None,
+    on_event: Callable[[str], EventSink] | None = None,
+    on_escalation: Callable[[EscalationRequest], None] | None = None,
+    repo: Any = None,
+    push: Any = None,
+) -> Node:
+    """Stage 6's end of a story: progress file, pull request, merge, worktree cleanup.
+
+    Decision 0075. A story is merged when its state is not ``escalated`` or ``done`` and
+    its latest code review is ``clean``. For each one, in plan order:
+
+    1. render its handoff records (:mod:`factory.records.render`) and commit the progress
+       file on the story branch;
+    2. :func:`~factory.release.pr.create_story_pr`; ``story_pr_opened`` (with
+       ``pull_request``) the first time the state has no ``pr_url``;
+    3. ``test_runs(run_id, story_key, worktree)`` (default :func:`story_test_runs` with
+       ``executor``) and :func:`~factory.release.pr.merge_pr`;
+    4. merged: ``story_merged``, :func:`~factory.release.pr.cleanup_worktree`, the story
+       row and state ``done``; blocked (``STUCK-POLICY``, the gate's problems) or a merge
+       conflict (``STUCK-CONFLICT``): one story-level escalation per ``HEAD``
+       (:func:`merge_escalation_id`), the story ``escalated``, ``story_merge_escalated``
+       when the row is new, then ``on_escalation(request)``.
+
+    A story whose pull request file already says merged only gets steps 4's cleanup and
+    ``done`` (a rerun after a crash). ``repo``/``push`` are the live-mode seams of
+    :func:`~factory.release.pr.create_story_pr`.
+    """
+    from factory.db.models import StopCode
+    from factory.escalation.stop_codes import EscalationRequest
+    from factory.graph.worktree import create_worktree, ensure_app_clone, head_branch, head_commit
+    from factory.jira.importer import read_run_plan
+    from factory.jira.tracker import STORY_MERGED_EVENT, STORY_PR_OPENED_EVENT
+    from factory.records.render import load_story_records, render_story_progress
+    from factory.records.render import write_story_progress as write_progress
+    from factory.release.pr import (
+        MergeConflictError,
+        PrSpec,
+        cleanup_worktree,
+        create_story_pr,
+        merge_pr,
+        pr_link,
+        read_pr,
+    )
+
+    setup = _StorySetup(config, session_factory, None, None, on_event)
+    runs_for = test_runs if test_runs is not None else story_test_runs(config, executor=executor)
+
+    def node(state: RunState) -> StageUpdate:
+        run_id = state["run_id"]
+        logger.info("run %s: entering stage verify_merge (merge)", run_id)
+        run_plan = read_run_plan(config, run_id)
+        if run_plan is None:
+            raise RuntimeError(f"run {run_id} has no plan.json; stage 3 writes it")
+        stories: dict[str, StoryState] = {}
+        escalations: dict[str, EscalationRef] = {}
+        for story in run_plan.plan.stories:
+            current = state["stories"].get(story.key)
+            if (
+                current is None
+                or current["status"] in _NO_TESTS
+                or current.get("review_status") != "clean"
+            ):
+                continue
+            events = setup.story_events(run_id, story.key)
+            story_id = setup.story_id(run_id, story.key)
+            saved = read_pr(config, run_id, story.key)
+            if saved is not None and saved.get("merged") is True:
+                link = pr_link(config, saved)
+                events(
+                    STORY_MERGED_EVENT,
+                    f"{story.key}: pull request merged",
+                    {"pull_request": link, "merge_commit": saved.get("merge_commit")},
+                )
+                cleanup_worktree(run_id, story.key, config)
+                _mark_story_done(session_factory, story_id)
+                stories[story.key] = {**current, "status": "done", "pr_url": link}
+                continue
+
+            ensure_app_clone(config)
+            worktree = create_worktree(run_id, story.key, config, summary=story.summary)
+            with session_factory() as session:
+                groups = load_story_records(
+                    session, run_id, story.key, [t.key for t in run_plan.plan.tasks_of(story.key)]
+                )
+            write_progress(
+                worktree, story.key, render_story_progress(story.key, story.summary, groups)
+            )
+            spec = PrSpec.from_plan(
+                run_plan.plan,
+                story.key,
+                run_id=run_id,
+                branch=head_branch(worktree),
+                base=config.app_default_branch,
+            )
+            create_story_pr(spec, config, worktree=worktree, repo=repo, push=push)
+            link = pr_link(config, read_pr(config, run_id, story.key) or {})
+            story_state: StoryState = {**current, "pr_url": link}
+            if "pr_url" not in current:
+                events(
+                    STORY_PR_OPENED_EVENT,
+                    f"{story.key}: pull request opened",
+                    {"pull_request": link, "head": head_commit(worktree)},
+                )
+
+            head = head_commit(worktree)
+            code: StopCode | None = None
+            reason = ""
+            details: dict[str, Any] = {"pull_request": link, "head": head}
+            try:
+                result = merge_pr(
+                    story.key,
+                    config,
+                    run_id=run_id,
+                    plan=run_plan.plan,
+                    worktree=worktree,
+                    test_runs=runs_for(run_id, story.key, worktree),
+                    repo=repo,
+                    push=push,
+                )
+            except MergeConflictError as exc:
+                code, reason = StopCode.CONFLICT, str(exc)
+            else:
+                if result.status == "blocked":
+                    code = StopCode.POLICY
+                    reason = "definition of done not met: " + "; ".join(result.problems)
+                    details["problems"] = list(result.problems)
+            if code is not None:
+                request = EscalationRequest(
+                    escalation_id=merge_escalation_id(run_id, story.key, head),
+                    run_id=run_id,
+                    story_key=story.key,
+                    task_key="",
+                    step="merge",
+                    code=code,
+                    reason=reason,
+                    detector="merge_gate",
+                    details=details,
+                    question_id=None,
+                )
+                story_state["status"] = "escalated"
+                escalations[request.escalation_id] = _escalate_story(
+                    session_factory,
+                    request,
+                    story_id,
+                    events,
+                    MERGE_ESCALATED_EVENT,
+                    f"{story.key}: merge escalated",
+                    {"pull_request": link},
+                    on_escalation,
+                )
+                stories[story.key] = story_state
+                continue
+            events(
+                STORY_MERGED_EVENT,
+                f"{story.key}: pull request merged",
+                {"pull_request": link, "merge_commit": result.merge_commit},
+            )
+            cleanup_worktree(run_id, story.key, config)
+            _mark_story_done(session_factory, story_id)
+            story_state["status"] = "done"
+            stories[story.key] = story_state
+        update: StageUpdate = {"stage": "verify_merge", "stories": stories}
+        if escalations:
+            update["escalations"] = escalations
+        return update
+
+    node.__name__ = "verify_merge"
+    node.__qualname__ = "verify_merge"
+    return node
+
+
+def make_verify_merge_node(
+    config: FactoryConfig,
+    session_factory: sessionmaker[Session],
+    runner_for: Callable[[str, Path], AgentRunner],
+    *,
+    index: SpecIndex | Callable[[], SpecIndex] | None = None,
+    on_record: RecordSink | None = None,
+    on_cost: CostSink | None = None,
+    on_event: Callable[[str], EventSink] | None = None,
+    on_escalation: Callable[[EscalationRequest], None] | None = None,
+    ready: Callable[[RunState, str], bool] = all_tasks_done,
+    tracing: Tracing | None = None,
+    test_runs: Callable[[str, str, Path], list[dict[str, Any]]] | None = None,
+    executor: Any = None,
+    repo: Any = None,
+    push: Any = None,
+) -> Node:
+    """All of stage 6: :func:`make_verify_code_node`'s review loop, then
+    :func:`make_merge_node` for the stories it left ``clean``."""
+    verify = make_verify_code_node(
+        config,
+        session_factory,
+        runner_for,
+        index=index,
+        on_record=on_record,
+        on_cost=on_cost,
+        on_event=on_event,
+        on_escalation=on_escalation,
+        ready=ready,
+        tracing=tracing,
+    )
+    merge = make_merge_node(
+        config,
+        session_factory,
+        test_runs=test_runs,
+        executor=executor,
+        on_event=on_event,
+        on_escalation=on_escalation,
+        repo=repo,
+        push=push,
+    )
+
+    def node(state: RunState) -> StageUpdate:
+        stories: dict[str, StoryState] = {}
+        escalations: dict[str, EscalationRef] = {}
+        current = _apply(state, verify(state), stories, escalations)
+        _apply(current, merge(current), stories, escalations)
+        update: StageUpdate = {"stage": "verify_merge", "stories": stories}
+        if escalations:
+            update["escalations"] = escalations
+        return update
+
+    node.__name__ = "verify_merge"
+    node.__qualname__ = "verify_merge"
+    return node
+
+
 def _apply(
     state: RunState,
     update: StageUpdate,

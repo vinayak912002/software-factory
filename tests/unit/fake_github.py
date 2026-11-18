@@ -1,6 +1,7 @@
 """Local stand-ins for the GitHub REST API and a notification webhook (E2-S4-T2, E2-S4-T3).
 
-``fake_github()`` serves the issue, comment, and label endpoints PyGithub calls for one repository
+``fake_github()`` serves the issue, comment, label, and pull request endpoints (E3-S7-T2)
+PyGithub calls for one repository
 on ``127.0.0.1`` with a random port, so the tests drive the real PyGithub client against
 it. ``fake_webhook()`` records each POST. Both record every request.
 """
@@ -42,6 +43,10 @@ class FakeGithubState:
     clock: str = "2026-11-16T12:00:00Z"
     #: Answer the next request matching (method, path suffix) with this status, once each.
     fail: list[tuple[str, str, int]] = field(default_factory=list)
+    #: Pull requests share the issue numbers, as on GitHub.
+    pulls: list[dict[str, Any]] = field(default_factory=list)
+    #: Called with the pull request on a merge; returns the merge commit's SHA.
+    on_merge: Callable[[dict[str, Any]], str] | None = None
 
     def calls(self, method: str, suffix: str) -> list[Request]:
         return [r for r in self.requests if r.method == method and r.path.endswith(suffix)]
@@ -86,6 +91,31 @@ class FakeGithubState:
         thread.append(comment)
         return comment
 
+    def add_pull(
+        self, title: str, *, head: str, base: str, body: str = "", state: str = "open"
+    ) -> dict[str, Any]:
+        """A pull request from ``head`` into ``base`` (also listed as an issue)."""
+        issue = self.add_issue(title, state=state, pull_request=True)
+        number = issue["number"]
+        pull: dict[str, Any] = {
+            "id": 3000 + number,
+            "number": number,
+            "title": title,
+            "body": body,
+            "state": state,
+            "merged": False,
+            "merge_commit_sha": None,
+            "url": f"{self.base_url}/repos/{REPO}/pulls/{number}",
+            "html_url": f"https://github.com/{REPO}/pull/{number}",
+            "head": {"ref": head, "label": f"{REPO.split('/')[0]}:{head}"},
+            "base": {"ref": base},
+        }
+        self.pulls.append(pull)
+        return pull
+
+    def pull(self, number: int) -> dict[str, Any] | None:
+        return next((p for p in self.pulls if p["number"] == number), None)
+
     def close(self, number: int, closed_at: str) -> None:
         issue = self.issues[number - 1]
         issue["state"] = "closed"
@@ -102,6 +132,9 @@ def _server(handle: Callable[[BaseHTTPRequestHandler, str], None]) -> ThreadingH
 
         def do_POST(self) -> None:
             handle(self, "POST")
+
+        def do_PUT(self) -> None:
+            handle(self, "PUT")
 
     return ThreadingHTTPServer(("127.0.0.1", 0), Handler)
 
@@ -184,6 +217,39 @@ def fake_github() -> Iterator[FakeGithubState]:
             issue["body"] = body.get("body", "")
             issue["assignees"] = [{"login": a} for a in body.get("assignees", [])]
             _reply(handler, 201, issue)
+        elif (method, path) == ("GET", f"{base}/pulls"):
+            wanted_state = request.query.get("state", ["open"])[0]
+            head = request.query.get("head", [""])[0]
+            wanted_base = request.query.get("base", [""])[0]
+            found = [
+                p
+                for p in state.pulls
+                if (wanted_state == "all" or p["state"] == wanted_state)
+                and (not head or p["head"]["label"] == head)
+                and (not wanted_base or p["base"]["ref"] == wanted_base)
+            ]
+            _reply(handler, 200, found)
+        elif (method, path) == ("POST", f"{base}/pulls"):
+            body = request.body
+            created = state.add_pull(
+                body["title"], head=body["head"], base=body["base"], body=body.get("body", "")
+            )
+            _reply(handler, 201, created)
+        elif (number := _pull_number(path, base)) is not None and state.pull(number):
+            pull = state.pull(number)
+            assert pull is not None
+            if method == "GET" and not path.endswith("/merge"):
+                _reply(handler, 200, pull)
+            elif method == "PUT" and path.endswith("/merge"):
+                if pull["merged"]:
+                    _reply(handler, 405, {"message": "Pull Request is not mergeable"})
+                    return
+                sha = state.on_merge(pull) if state.on_merge else "f" * 40
+                pull.update(merged=True, state="closed", merge_commit_sha=sha)
+                state.issues[number - 1]["state"] = "closed"
+                _reply(handler, 200, {"sha": sha, "merged": True, "message": "merged"})
+            else:
+                _reply(handler, 404, {"message": "Not Found"})
         elif (number := _issue_number(path, base)) is not None and number <= len(state.issues):
             if method == "GET" and not path.endswith("/comments"):
                 _reply(handler, 200, state.issues[number - 1])
@@ -204,6 +270,12 @@ def fake_github() -> Iterator[FakeGithubState]:
 def _issue_number(path: str, base: str) -> int | None:
     """``n`` from ``{base}/issues/n`` or ``{base}/issues/n/comments``."""
     rest = path.removeprefix(f"{base}/issues/").removesuffix("/comments")
+    return int(rest) if rest != path and rest.isdigit() else None
+
+
+def _pull_number(path: str, base: str) -> int | None:
+    """``n`` from ``{base}/pulls/n`` or ``{base}/pulls/n/merge``."""
+    rest = path.removeprefix(f"{base}/pulls/").removesuffix("/merge")
     return int(rest) if rest != path and rest.isdigit() else None
 
 

@@ -238,6 +238,7 @@ def test_docker_run_args(tmp_path: Path) -> None:
         "--network none",
         "--user builder",
         "--workdir /workspace",
+        "--env PATH=/opt/app-tools/bin:/usr/local/bin:/usr/bin:/bin",
     ]:
         assert part in joined
     mounts = [args[i + 1] for i, a in enumerate(args) if a == "--mount"]

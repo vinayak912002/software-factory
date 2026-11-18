@@ -79,6 +79,7 @@ from factory.graph.state import (
     validate_run_state,
 )
 from factory.graph.worktree import create_worktree, ensure_app_clone, snapshot_pack
+from factory.jira.importer import read_run_plan
 from factory.jira.plan_loader import Task, load_plan_from_recording
 from factory.jira.tracker import JiraProgress
 from factory.observability.events import EventContext, EventObserver, database_event_sink
@@ -266,9 +267,10 @@ class SmokeExecutor:
                 self.runs -= 1
                 raise RuntimeError("orchestrator killed mid test run")
         self.commands.append(command)
-        if not command.script.startswith("python -m pytest -k "):
+        test_prefix = "PYTHONPATH=src python -m pytest -k "
+        if not command.script.startswith(test_prefix):
             return ContainerOutput(0, "ok\n")
-        name = command.script.removeprefix("python -m pytest -k ")
+        name = command.script.removeprefix(test_prefix)
         worktree = next(m.source for m in command.mounts if m.target == "/workspace")
         if (worktree / AC_CODE[name]).is_file():
             return ContainerOutput(0, "1 passed in 0.01s\n")
@@ -397,6 +399,8 @@ class SmokeFactory:
     # stage 5
     def build(self, state: RunState) -> dict[str, Any]:
         plan = {t.key: t for t in load_plan_from_recording(self.config.jira).tasks}
+        run_plan = read_run_plan(self.config, state["run_id"])
+        drifted = set(run_plan.drifted_tasks()) if run_plan is not None else set()
         stories: dict[str, StoryState] = {}
         tasks: dict[str, TaskState] = {}
         ensure_app_clone(self.config)
@@ -409,8 +413,8 @@ class SmokeFactory:
             with self.story_span(state["run_id"], story_key):
                 for key in _dependency_order(current):
                     task_state = current[key]
-                    if task_state["status"] == "done":
-                        continue
+                    if task_state["status"] == "done" or key in drifted:
+                        continue  # a drifted task waits for a corrected plan (FT-05)
                     if any(current[d]["status"] != "done" for d in task_state["depends_on"]):
                         continue
                     final = self.run_task(state, plan[key], runner, worktree, snapshot)
@@ -444,7 +448,9 @@ class SmokeFactory:
     def context_extras(
         self, task: Task, context: EventContext, runner: FakeAgentRunner
     ) -> dict[str, Any]:
-        """More :class:`RpiContext` fields for ``task``'s chain (the fault tests add some)."""
+        """More :class:`RpiContext` fields for ``task``'s chain (the fault tests add some).
+
+        A ``plan_approval`` entry replaces the scripted owner who passes every plan."""
         return {}
 
     def task_graph(
@@ -481,6 +487,7 @@ class SmokeFactory:
             self.approvals.append((key, plan_round))
             return OwnerApproval("pass")
 
+        extras = self.context_extras(task, context, runner)
         ctx = RpiContext(
             config=self.config,
             index=self.index,
@@ -489,7 +496,7 @@ class SmokeFactory:
             worktree=worktree,
             pack_snapshot=snapshot,
             executor=self.executor,
-            plan_approval=approve,
+            plan_approval=extras.pop("plan_approval", approve),
             on_event=database_event_sink(self.session_factory, context, observer=observer),
             on_verdict=database_verdict_sink(self.session_factory, ids),
             on_record=database_record_sink(self.session_factory),
@@ -503,7 +510,7 @@ class SmokeFactory:
             on_task_end=limits.task_ended,
             commit_tasks=True,
             on_commit=database_commit_sink(self.session_factory),
-            **self.context_extras(task, context, runner),
+            **extras,
         )
         return compile_rpi_graph(make_rpi_nodes(ctx), checkpointer=self.checkpointer)
 

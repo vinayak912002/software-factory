@@ -680,8 +680,8 @@ class FailingTests:
 
     def run(self, command: ContainerCommand) -> ContainerOutput:
         self.commands.append(command)
-        if command.script.startswith("python -m pytest -k "):
-            name = command.script.removeprefix("python -m pytest -k ")
+        if command.script.startswith("PYTHONPATH=src python -m pytest -k "):
+            name = command.script.removeprefix("PYTHONPATH=src python -m pytest -k ")
             return ContainerOutput(1, f"FAILED tests/test_tempconv.py::test_{name} - ImportError\n")
         return ContainerOutput(0, "ok\n")
 

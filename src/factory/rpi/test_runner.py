@@ -146,6 +146,8 @@ def docker_run_args(command: ContainerCommand, name: str) -> list[str]:
         builder_image.USER,
         "--workdir",
         command.workdir,
+        "--env",
+        f"PATH={builder_image.TEST_RUN_PATH}",
     ]
     for mount in command.mounts:
         args += ["--mount", _mount_arg(mount)]
