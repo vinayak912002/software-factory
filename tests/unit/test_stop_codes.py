@@ -58,6 +58,7 @@ from factory.escalation.questions import (
 from factory.escalation.stop_codes import (
     ERROR_STOP_CODES,
     GUARD_STOP_CODES,
+    HYGIENE_GUARD_RULES,
     STOP_CODES,
     EscalationRequest,
     EscalationSink,
@@ -291,6 +292,41 @@ def test_safety_block_wins_and_no_block_is_no_stop() -> None:
     assert signal is not None and signal.code == StopCode.SAFETY
     assert "guard_secrets" in signal.reason and len(signal.details["blocks"]) == 2
     assert from_guard_blocks([]) is None
+
+
+@pytest.mark.parametrize("rule", sorted(HYGIENE_GUARD_RULES))
+def test_a_hygiene_block_alone_is_no_stop(rule: str) -> None:
+    assert from_guard_blocks(_guarded("edit", rule).guard_blocks) is None
+
+
+def test_hygiene_blocks_are_left_out_of_a_real_stop() -> None:
+    blocks = [
+        *_guarded("edit", "cd-outside-subshell").guard_blocks,
+        *_guarded("package", "package-install").guard_blocks,
+    ]
+    signal = from_guard_blocks(blocks)
+    assert signal is not None and signal.code == StopCode.POLICY
+    assert [b["rule"] for b in signal.details["blocks"]] == ["package-install"]
+    assert signal.reason.startswith("1 tool call(s) blocked")
+
+
+def test_hygiene_rules_are_what_the_guards_emit() -> None:
+    from factory.agents.guard_checks import GuardPolicy, check
+
+    policy = GuardPolicy(
+        workspace="/workspace",
+        editable=("src/a.py",),
+        tests_locked=True,
+        block_test_runs=True,
+        allowed_hosts=("llm-proxy",),
+    )
+    term = {"command": "", "is_input": False, "timeout": None, "reset": False}
+    emitted = set()
+    for guard, command in (("edit", "cd /workspace && ls"), ("tests_run", "python -m pytest")):
+        block = check(guard, policy, "terminal", {**term, "command": command})
+        assert block is not None
+        emitted.add(block.rule)
+    assert emitted == HYGIENE_GUARD_RULES
 
 
 class _ClaimsRetryLimitError(Exception):

@@ -20,7 +20,9 @@ Agent calls ``raise_question``            :func:`from_questions`, the question's
                                           or ``SAFETY`` for an agent's safety report)
 A question file is invalid (tampering)    :func:`from_questions`, ``STUCK-SAFETY``
 A builder guard blocked a tool call       :func:`from_guard_blocks`: ``secrets`` →
-                                          ``STUCK-SAFETY``, the others → ``STUCK-POLICY``
+                                          ``STUCK-SAFETY``, the others → ``STUCK-POLICY``;
+                                          hygiene rules (``cd-outside-subshell``,
+                                          ``test-run``) do not stop (decision 0080)
 Proxy, secret, registry, or database      :func:`from_error` on an error whose
 unavailable after bounded retries         ``stop_code`` is ``STUCK-PERMISSION``
 Timer or budget (story, run, task)        :func:`from_error` on an error whose
@@ -157,8 +159,17 @@ def from_drift(findings: Iterable[DriftFinding], task: Task) -> StopSignal | Non
     )
 
 
+#: Guard rules whose block is terminal hygiene, not a need or a risk: the block already
+#: prevented the action and nothing needs a person, so it does not stop the task. The
+#: block is still a ``guard_blocked`` event and the model saw the guard's message
+#: (owner, decision 0080). Every other rule stops the task as before.
+HYGIENE_GUARD_RULES: frozenset[str] = frozenset({"cd-outside-subshell", "test-run"})
+
+
 def from_guard_blocks(blocks: Sequence[Mapping[str, Any]]) -> StopSignal | None:
-    """Any guard block stops the task; ``STUCK-SAFETY`` wins over ``STUCK-POLICY``."""
+    """A guard block stops the task, unless its rule is in :data:`HYGIENE_GUARD_RULES`;
+    ``STUCK-SAFETY`` wins over ``STUCK-POLICY``."""
+    blocks = [b for b in blocks if str(b.get("rule")) not in HYGIENE_GUARD_RULES]
     if not blocks:
         return None
     codes = [GUARD_STOP_CODES.get(str(b.get("guard")), StopCode.SAFETY) for b in blocks]
@@ -345,6 +356,7 @@ __all__ = [
     "ERROR_STOP_CODES",
     "ESCALATION_NAMESPACE",
     "GUARD_STOP_CODES",
+    "HYGIENE_GUARD_RULES",
     "STOP_CODES",
     "AttemptRecorder",
     "EscalationRequest",

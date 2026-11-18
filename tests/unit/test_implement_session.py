@@ -460,7 +460,7 @@ def test_the_guard_lets_other_commands_run(
         assert allowed.returncode == 0, (command, allowed.stdout)
 
 
-@pytest.mark.parametrize(("guard", "rule"), [("edit", "outside-plan"), ("tests_run", "test-run")])
+@pytest.mark.parametrize(("guard", "rule"), [("edit", "outside-plan")])
 def test_a_guard_block_stops_the_task_and_commits_nothing(
     config: FactoryConfig,
     index: SpecIndex,
@@ -483,6 +483,23 @@ def test_a_guard_block_stops_the_task_and_commits_nothing(
     assert impl.ctx.executor is not None and impl.ctx.executor.runs == 1  # type: ignore[attr-defined]
     [record] = impl.implement_records()
     assert record.verified.commit is None
+
+
+def test_a_hygiene_block_does_not_stop_the_task(
+    config: FactoryConfig,
+    index: SpecIndex,
+    dirs: tuple[Path, Path],
+    db: sessionmaker[Session],
+) -> None:
+    # The agent tried to run the tests; the guard blocked it, and that is all (0080).
+    blocks = [{"guard": "tests_run", "rule": "test-run", "reason": "tests_run blocked"}]
+    blocked = FakeSession(
+        done().model_copy(update={"guard_blocks": blocks}), {"src/cache.rs": "// x\n"}
+    )
+    impl = Impl(config, index, dirs, script(blocked), db)
+    final = impl.start()
+    assert final.get("stop_code") != StopCode.POLICY.value
+    assert impl.commit_sha() is not None  # the session's work was committed
 
 
 # --- only the plan's files -----------------------------------------------------------------

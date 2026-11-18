@@ -13,6 +13,17 @@ Next task: E3-S7-T2
 
 ---
 
+## 2026-11-18 · Feature · Hygiene guard blocks do not stop a task · Done
+
+- Commit: see the "Hygiene guard blocks do not stop a task" commit
+- Why: real run `1414452b` (K2 Horizon, 1 session, 0.59 USD by the SDK's count) escalated SMOKE-2 `STUCK-POLICY` after one test-writer session. The session ended `done` with `finish`; its only guard block was a harmless `cd /workspace && python -c ...` (`cd-outside-subshell`). The owner chose to split guard rules; non-escalating = `cd-outside-subshell`, `test-run` (decision 0080).
+- Files changed: src/factory/escalation/stop_codes.py (`HYGIENE_GUARD_RULES`, `from_guard_blocks`), tests/unit/test_stop_codes.py (hygiene alone = no stop; mixed = stop listing only the real block; the names match what the guards emit), tests/unit/test_implement_session.py (`test-run` no longer stops the implementer; `outside-plan` still does), docs/decisions/0080-hygiene-guard-blocks.md.
+- Checks:
+  - `uv run pytest` on the stop-code, implementer, hooks, test-review, fix, and code-review tests → `327 passed`.
+  - Mutation check: an empty rule set → 3 hygiene tests fail; file restored.
+  - `uv run ruff check src/` → `All checks passed!`; `uv run mypy src/` → `Success: no issues found in 79 source files`.
+- Open question: E3-S7-T2's real-build subtask still open; the next real run follows this commit.
+
 ## 2026-11-18 · Feature · Remind a session once to call finish · Done
 
 - Commit: see the "Remind a session once to call finish" commit
