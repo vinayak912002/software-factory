@@ -24,7 +24,7 @@ Next task: E3-S7-T2
 - Open question (blocks E3-S7-T2's last subtask; for the owner):
   - Check the crowllm account or dashboard, wait, or ask crowllm to allow the proxy's API traffic.
   - Or switch the backend (decision 0077) to a provider whose API is not behind a browser challenge.
-  - Rerun the capped build with `FACTORY_TEST_REAL_AGENTS=1 uv run --env-file .env pytest tests/integration/test_smoke_full_build.py -k real_agents -s` once the curl in `docs/decisions/0074-crowllm-backend.md`'s check returns a model reply again.
+  - Rerun the capped build with `FACTORY_TEST_REAL_AGENTS=1 uv run --env-file .env pytest tests/integration/test_smoke_full_build.py -k real_agents -s` once one chat request through the proxy (`POST localhost:4000/v1/chat/completions` with `LLM_PROXY_ADMIN_KEY`) returns a model reply again.
 
 ## 2026-11-18 · Config change · Sessions see the app's test tools first · Done
 
