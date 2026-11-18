@@ -16,6 +16,7 @@ from typing import Any
 import pytest
 import yaml
 
+from factory.agents import builder_image
 from factory.checks.fingerprints import error_fingerprint
 from factory.config import ConfigError, FactoryConfig, load_config
 from factory.jira.plan_loader import Task, TestId
@@ -249,7 +250,11 @@ def test_docker_run_args(tmp_path: Path) -> None:
     assert args[-4:] == ["factory-builder", "sh", "-c", "cargo test -- ac_1__"]
     assert "-v" not in args and "--privileged" not in args
     assert not any("docker.sock" in a for a in args)
-    assert not any(a in {"-e", "--env", "--env-file"} for a in args)
+    # No secret reaches a test container: the one variable is the fixed, non-secret
+    # PATH to the app's test tools (decision 0076).
+    assert "-e" not in args and "--env-file" not in args
+    envs = [args[i + 1] for i, a in enumerate(args) if a == "--env"]
+    assert envs == [f"PATH={builder_image.TEST_RUN_PATH}"]
 
 
 def test_paths_with_a_comma_cannot_be_mounted(tmp_path: Path) -> None:

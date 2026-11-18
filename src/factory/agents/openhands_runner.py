@@ -98,6 +98,19 @@ CONTEXT_LIMIT_EVENT = "context_limit"
 #: Event written when a session made model calls but the SDK knew no context window,
 #: so the context limit could not be checked (decision 0048).
 CONTEXT_WINDOW_UNKNOWN_EVENT = "context_window_unknown"
+#: Event written when a session ended without ``finish`` and was reminded once (0079).
+FINISH_REMINDER_EVENT = "finish_reminder"
+
+#: How often a session that stops without calling ``finish`` is told to call it, in the
+#: same conversation, before it counts as failed (decision 0079).
+FINISH_REMINDERS = 1
+#: The reminder. It names no result: the role's prompt and schema already say what.
+FINISH_REMINDER = (
+    "You stopped without calling the `finish` tool, so nothing was handed over and this "
+    "session counts as failed. Your work so far is kept. Finish any step you still need, "
+    "then end by calling `finish` with your result in its required fields (`output` when "
+    "your role has one, and `agentNotes`). Do not answer in plain text."
+)
 
 
 def _log_event(kind: str, message: str, data: dict[str, Any]) -> None:
@@ -187,6 +200,8 @@ class ExecutionOutcome(BaseModel):
     #: reached the limit, when ``context_limited``); ``None`` with no model call.
     context_tokens: int | None = Field(default=None, ge=0)
     context_window: int | None = Field(default=None, ge=0)
+    #: Times the session was reminded to call ``finish`` (decision 0079).
+    finish_reminders: int = Field(default=0, ge=0)
 
 
 class SessionExecutor(Protocol):
@@ -569,13 +584,27 @@ def run_agent(request: ExecutionRequest, agent: Agent, workspace: Path) -> Execu
     # Never when no formatter is passed), so call them untyped.
     runnable: Any = conversation
     run_error: BaseException | None = None
+    reminders = 0
     try:
         runnable.send_message(request.instruction)
         runnable.run()
+        # A model may end with a plain reply instead of ``finish``: remind it, in the same
+        # conversation, so its work is not lost (decision 0079). Not after an error, a
+        # limit, or a context stop: those end the session as they are.
+        while (
+            reminders < FINISH_REMINDERS
+            and not guard.fired
+            and str(conversation.state.execution_status.value) == "finished"
+            and not finish_called(list(conversation.state.events))
+        ):
+            reminders += 1
+            runnable.send_message(FINISH_REMINDER)
+            runnable.run()
     except ConversationRunError as error:
         run_error = error
     try:
-        return outcome_from_conversation(conversation, request.output_schema, run_error, guard)
+        outcome = outcome_from_conversation(conversation, request.output_schema, run_error, guard)
+        return outcome.model_copy(update={"finish_reminders": reminders})
     finally:
         conversation.close()
 
@@ -796,6 +825,19 @@ class OpenHandsAgentRunner:
                 {**block, "session": session, "role": role.value, "task": task_id},
             )
         self._context_events(session, role, task_id, outcome)
+        if outcome.finish_reminders:
+            self._on_event(
+                FINISH_REMINDER_EVENT,
+                f"session {session} stopped without finish and was reminded "
+                f"{outcome.finish_reminders} time(s); it ended {outcome.status.value}",
+                {
+                    "session": session,
+                    "role": role.value,
+                    "task": task_id,
+                    "reminders": outcome.finish_reminders,
+                    "status": outcome.status.value,
+                },
+            )
         cost, method = session_cost(outcome, model.price_per_mtok)
         if proxy_cost is not None and not costs_match(
             cost, proxy_cost, self._abs_tol, self._rel_tol

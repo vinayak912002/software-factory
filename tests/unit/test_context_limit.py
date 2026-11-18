@@ -52,6 +52,8 @@ from factory.agents.fake_runner import FakeSession
 from factory.agents.openhands_runner import (
     CONTEXT_LIMIT_EVENT,
     CONTEXT_WINDOW_UNKNOWN_EVENT,
+    FINISH_REMINDER_EVENT,
+    FINISH_REMINDERS,
     ContextGuard,
     ExecutionOutcome,
     ExecutionRequest,
@@ -161,9 +163,11 @@ class SizedLLM(TestLLM):
     """A ``TestLLM`` that records each call's usage as the SDK's telemetry would."""
 
     _sizes: list[tuple[int, int]] = PrivateAttr(default_factory=list)
+    _last_messages: list[Message] = PrivateAttr(default_factory=list)
 
     def completion(self, *args: Any, **kwargs: Any) -> Any:
         n = self._call_count
+        self._last_messages = list(kwargs.get("messages", args[0] if args else []))
         response = super().completion(*args, **kwargs)
         prompt, window = self._sizes[n]
         self.metrics.add_token_usage(
@@ -657,20 +661,74 @@ def _reply(text: str) -> Message:
     return Message(role="assistant", content=[TextContent(text=text)])
 
 
-def test_a_session_ended_by_a_plain_reply_is_failed(tmp_path: Path) -> None:
-    # As K2 Horizon did: the model answered in text and never called finish.
-    agent = _agent([_think(0), _reply("Here are the tests: def test_ac_001__x(): ...")], [1, 2])
+def test_a_session_that_ignores_the_reminder_is_failed(tmp_path: Path) -> None:
+    # As K2 Horizon did: the model answered in text and never called finish, twice.
+    agent = _agent(
+        [_think(0), _reply("Here are the tests: def test_ac_001__x(): ..."), _reply("Done.")],
+        [1, 2, 3],
+    )
     outcome = run_agent(_request(), agent, tmp_path)
     assert outcome.status == SessionStatus.FAILED
     assert not finish_called_in(outcome)
+    assert outcome.finish_reminders == FINISH_REMINDERS == 1
+    assert _calls(agent) == 3  # one reminder, then no more
 
 
-def test_a_session_that_calls_finish_is_done(tmp_path: Path) -> None:
+def test_a_reminded_session_that_then_calls_finish_is_done(tmp_path: Path) -> None:
+    agent = _agent([_think(0), _reply("The note: ..."), _finish(2)], [1, 2, 3])
+    outcome = run_agent(_request(), agent, tmp_path)
+    assert outcome.status == SessionStatus.DONE
+    assert finish_called_in(outcome)
+    assert outcome.finish_reminders == 1
+    llm = agent.llm
+    assert isinstance(llm, SizedLLM)
+    # The reminder went to the model as a user message in the same conversation.
+    sent = json.dumps([m.model_dump(mode="json") for m in llm._last_messages], default=str)
+    assert "You stopped without calling the `finish` tool" in sent
+    assert "The note: ..." in sent  # its earlier work is still in context
+
+
+def test_a_session_that_calls_finish_is_not_reminded(tmp_path: Path) -> None:
     agent = _agent([_think(0), _finish(1)], [1, 2])
     outcome = run_agent(_request(), agent, tmp_path)
     assert outcome.status == SessionStatus.DONE
     assert finish_called_in(outcome)
+    assert outcome.finish_reminders == 0
+
+
+def test_a_context_stop_is_not_reminded(tmp_path: Path) -> None:
+    agent = _agent([_think(0), _think(1), _finish(2)], [100_000, LIMIT, LIMIT])
+    outcome = run_agent(_request(), agent, tmp_path)
+    assert outcome.context_limited and outcome.finish_reminders == 0
+    assert _calls(agent) == 2
 
 
 def finish_called_in(outcome: Any) -> bool:
     return any(call["tool"] == "finish" for call in outcome.tool_calls)
+
+
+@pytest.mark.parametrize("status", [SessionStatus.DONE, SessionStatus.FAILED])
+def test_runner_writes_a_finish_reminder_event(
+    proxy: tuple[str, FakeProxyState], prompts: Path, status: SessionStatus
+) -> None:
+    url, _state = proxy
+    outcome = ExecutionOutcome(status=status, finish_reminders=1)
+    result, events, _executor = _run(url, prompts, outcome)
+    assert result.status == status
+    ((_kind, message, data),) = [e for e in events if e[0] == FINISH_REMINDER_EVENT]
+    assert f"ended {status.value}" in message
+    assert data == {
+        "session": "factory/run1/T1/researcher/1",
+        "role": "researcher",
+        "task": "T1",
+        "reminders": 1,
+        "status": status.value,
+    }
+
+
+def test_runner_writes_no_reminder_event_without_a_reminder(
+    proxy: tuple[str, FakeProxyState], prompts: Path
+) -> None:
+    url, _state = proxy
+    _result, events, _executor = _run(url, prompts, ExecutionOutcome(status=SessionStatus.DONE))
+    assert FINISH_REMINDER_EVENT not in [e[0] for e in events]

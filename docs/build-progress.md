@@ -13,6 +13,26 @@ Next task: E3-S7-T2
 
 ---
 
+## 2026-11-18 · Feature · Remind a session once to call finish · Done
+
+- Commit: see the "Remind a session once to call finish" commit
+- Why: on K2 Horizon, 4 of 6 sessions in run `6a9176e7` ended with a plain reply instead of `finish`. The owner chose a one-time reminder in the same conversation (decision 0079).
+- Files changed:
+  - src/factory/agents/openhands_runner.py: `FINISH_REMINDER`, `FINISH_REMINDERS = 1`, the loop in `run_agent`, `ExecutionOutcome.finish_reminders`, and the `finish_reminder` event.
+  - tests/unit/test_context_limit.py: on a real `LocalConversation`, reminded then finishes = done; ignores the reminder = failed; `finish` called = no reminder; context stop = no reminder; plus the runner's event.
+  - tests/unit/test_test_runner.py (see below), docs/decisions/0079-finish-reminder.md.
+- Checks:
+  - `uv run pytest tests/unit/test_context_limit.py tests/unit/test_openhands_runner.py tests/unit/test_container_executor.py` → `110 passed`.
+  - Mutation check: `FINISH_REMINDERS = 0` → 2 reminder tests fail; file restored.
+  - `uv run ruff check src/` → `All checks passed!`; `uv run mypy src/` → `Success: no issues found in 79 source files`; strict mypy on the test file → `Success`; image rebuilt.
+  - `uv run pytest` → `1 failed, 1829 passed, 25 skipped`. The failure was `test_test_runner.py::test_docker_run_args`, broken by the E3-S7-T2 commit: decision 0076's `--env PATH=...` hit the test's "no environment flags" assertion. The E3-S7-T2 entry's `1822 passed` was from before that change, and the suite was not rerun after it.
+  - Fixed: the test now allows exactly one `--env`, the fixed non-secret `PATH=builder_image.TEST_RUN_PATH`, and still refuses `-e` and `--env-file`. `uv run pytest tests/unit/test_test_runner.py` → `36 passed`.
+- Real smoke build (run `e7ac8669-...`, 2 sessions, 0.30 USD by the SDK's count): both test-writer sessions failed during a crowllm outage.
+  - The proxy log shows `503 system cpu overloaded (current: 97.3%, threshold: 90%)` from crowllm; SMOKE-2 escalated in stage 4.
+  - Whether the reminder fired cannot be read from the run's files: the event went to the test's in-memory database.
+  - Nothing learned about the reminder; rerun when crowllm is not overloaded.
+- Open question: E3-S7-T2's real-build subtask stays open (Blocked) until a run succeeds.
+
 ## 2026-11-18 · Bug fix · Generated files and the missing-tag finding · Done
 
 - Commit: see the "Bug fix: bytecode is never a change; the tag finding names the @" commit
