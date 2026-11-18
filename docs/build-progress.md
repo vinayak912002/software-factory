@@ -13,6 +13,27 @@ Next task: E3-S7-T2
 
 ---
 
+## 2026-11-18 · Bug fix · Generated files and the missing-tag finding · Done
+
+- Commit: see the "Bug fix: bytecode is never a change; the tag finding names the @" commit
+- Why: in real run `9cc91563` (K2 Horizon), the test writer's round 2 had two problems:
+  - its tests said `# AC-001` instead of `@AC-001`;
+  - `__pycache__/*.pyc` files were flagged as outside the test paths, and the ones under `tests/` were committed.
+- Files changed: src/factory/records/sink.py (`GENERATED_PATHSPECS` in `snapshot_worktree`), src/factory/agents/test_writer.py (finding text), tests/unit/test_record_sink.py, tests/unit/test_write_tests_node.py, docs/decisions/0078-generated-files-and-tag-finding.md.
+- Checks:
+  - `uv run pytest tests/unit/test_record_sink.py tests/unit/test_write_tests_node.py tests/unit/test_implement_session.py tests/unit/test_fix_rounds.py` and the test-review tests → `96 passed`.
+  - Mutation check: the pathspecs removed → the bytecode test fails; file restored.
+  - `uv run ruff check src/` → `All checks passed!`; `uv run mypy src/` → `Success: no issues found in 79 source files`; image rebuilt.
+- Real smoke build after the fixes (run `6a9176e7-...`, K2 Horizon, 6 sessions, 1.43 USD by the SDK's count): **stage 4 passed.**
+  - Test writer: round 1 failed (plain reply, no `finish`); round 2 was done and its tests were approved by the test reviewer (strong).
+  - SMOKE-3's researcher failed 3 times: 22–25 tool calls each, the spec tools used well, but every session ended with a plain reply and no `finish`, so no research note. SMOKE-3 escalated `STUCK-RETRY-LIMIT`; SMOKE-4 did not start.
+  - Cost per role: test_writer 2 sessions 0.30 USD, test_reviewer 1 session 0.12 USD, researcher 3 sessions 1.01 USD.
+  - Cost per tier: moderate 5 sessions 1.31 USD, strong 1 session 0.12 USD.
+- Open question (blocks E3-S7-T2's last subtask): K2 Horizon often ends a session with a plain reply instead of `finish`. Options:
+  - a one-time reminder inside the same session;
+  - another model;
+  - accept the limit.
+
 ## 2026-11-18 · Bug fix · A session must end through finish · Done
 
 - Commit: see the "Bug fix: a session that never calls finish is failed" commit

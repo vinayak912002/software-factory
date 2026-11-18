@@ -274,7 +274,10 @@ def check_story_tests(
     for test_id in spec.required:
         tag = _tag_pattern(test_id)
         if not any(tag.search(text) for text in texts):
-            problems.append(f"{test_id}: no test file carries this tag")
+            problems.append(
+                f"{test_id}: no test file contains the exact text {test_id}; the leading @ is"
+                " part of the tag (a comment such as '# AC-001' without it does not count)"
+            )
         name = filter_name(test_id)
         if not any(name in text for text in texts):
             problems.append(f"{test_id}: no test name contains {name!r} (decision 0033)")

@@ -63,6 +63,16 @@ ENV = {
     "DATABASE_URL": "postgresql+psycopg://factory:factory@localhost:5432/factory",
 }
 STORY, CONVERT, AUDIT = "SMOKE-2", "SMOKE-3", "SMOKE-4"
+
+
+def no_tag(test_id: str) -> str:
+    """The check's problem for a tag no test file carries."""
+    return (
+        f"{test_id}: no test file contains the exact text {test_id}; the leading @ is part of"
+        " the tag (a comment such as '# AC-001' without it does not count)"
+    )
+
+
 TEST_FILE = "tests/test_tempconv.py"
 TESTS = {
     "AC-001": "boiling_point_converts",
@@ -433,7 +443,7 @@ def test_missing_tags_and_names_are_reported(
     assert result is not None and result.status == "failed"
     assert list(result.problems) == [
         "@AC-003: no test name contains 'ac_003__' (decision 0033)",
-        "@AC-004: no test file carries this tag",
+        no_tag("@AC-004"),
         "@AC-004: no test name contains 'ac_004__' (decision 0033)",
     ]
     assert result.files == (TEST_FILE,) and result.commit is not None  # kept for the rewrite
@@ -638,7 +648,7 @@ def test_slice_tags_need_the_full_tag_and_the_slice_name(repo: Path) -> None:
     bad = good.replace("@AC-017:unit\n", "@AC-017:unit_io\n").replace("api__call", "api_call")
     (repo / rel).write_text(bad, encoding="utf-8")
     assert check_story_tests(repo, _spec(SLICED), DONE, [rel]) == [
-        "@AC-017:unit: no test file carries this tag",
+        no_tag("@AC-017:unit"),
         "@AC-017:api: no test name contains 'ac_017__api__' (decision 0033)",
     ]
 
@@ -653,7 +663,7 @@ def test_tags_count_in_every_test_file_but_not_outside_the_test_paths(repo: Path
     assert check_story_tests(repo, _spec(tasks), DONE, ["tests/two.rs"]) == []
     sliced = (_task("P-2", ("AC-017", "AC-018"), (TestId("AC-017", "unit"),)),)
     assert check_story_tests(repo, _spec(sliced), DONE, ["tests/two.rs"]) == [
-        "@AC-017:unit: no test file carries this tag",
+        no_tag("@AC-017:unit"),
         "@AC-017:unit: no test name contains 'ac_017__unit__' (decision 0033)",
     ]
     assert check_story_tests(repo, _spec(tasks), DONE, []) == ["the session changed no test file"]

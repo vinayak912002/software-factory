@@ -86,16 +86,26 @@ def _git(worktree: Path, *args: str, env: Mapping[str, str] | None = None) -> st
     return done.stdout
 
 
+#: Files a tool generates as a side effect (Python bytecode). They are never a session's
+#: change: left out of ``filesChanged`` and so of every orchestrator commit (decision 0078).
+GENERATED_PATHSPECS: tuple[str, ...] = (
+    ":(exclude,glob)**/__pycache__/**",
+    ":(exclude,glob)**/*.pyc",
+)
+
+
 def snapshot_worktree(worktree: Path) -> WorktreeSnapshot:
     """The worktree's tracked and untracked (not ignored) files as a tree, plus ``HEAD``.
 
     Uses a temporary index, so the worktree's own index and files are not touched.
+    Generated files (:data:`GENERATED_PATHSPECS`) keep their ``HEAD`` state, so creating
+    or changing them is not a change.
     """
     head = _git(worktree, "rev-parse", "HEAD").strip()
     with tempfile.TemporaryDirectory(prefix="factory-index-") as folder:
         env = {"GIT_INDEX_FILE": str(Path(folder) / "index")}
         _git(worktree, "read-tree", head, env=env)
-        _git(worktree, "add", "--all", ".", env=env)
+        _git(worktree, "add", "--all", "--", ".", *GENERATED_PATHSPECS, env=env)
         tree = _git(worktree, "write-tree", env=env).strip()
     return WorktreeSnapshot(tree=tree, head=head)
 

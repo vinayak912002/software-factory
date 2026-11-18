@@ -266,6 +266,19 @@ def test_git_changes_lists_edited_added_and_deleted_files(tmp_path: Path) -> Non
     assert "?? new/" in git(repo, "status", "--porcelain")
 
 
+def test_git_changes_leaves_out_python_bytecode(tmp_path: Path) -> None:
+    # A session that runs Python leaves __pycache__/ behind (decision 0078).
+    repo = tmp_path / "repo"
+    init_repo(repo, {"tests/test_a.py": "x = 1\n"})
+    before = snapshot_worktree(repo)
+    for rel in ("__pycache__/conftest.cpython-313.pyc", "tests/__pycache__/test_a.pyc", "b.pyc"):
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (repo / rel).write_bytes(b"\x00bytecode")
+    (repo / "tests" / "test_b.py").write_text("y = 2\n", encoding="utf-8", newline="\n")
+    after = snapshot_worktree(repo)
+    assert git_changes(repo, before, after)["filesChanged"] == ["tests/test_b.py"]
+
+
 def test_git_changes_reports_a_commit_made_in_the_session(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     init_repo(repo, {"a.txt": "a\n"})
