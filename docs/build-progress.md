@@ -13,6 +13,19 @@ Next task: E3-S7-T2
 
 ---
 
+## 2026-11-18 · Real-agent run · Blocked by crowllm's bot check · Blocked
+
+- Commit: see the "Log: real run blocked by crowllm's bot check" commit
+- Run `fc0f29cb-...` (image with decision 0081): both test-writer sessions failed with 0 tokens and 0.00 USD.
+  - The proxy log shows crowllm answering every `/chat/completions` request with HTTP 403 and a Cloudflare "Just a moment..." challenge page; LiteLLM retried twice per call.
+  - The factory, the container, and the new `PATH` were not the cause.
+  - An earlier direct Python call to crowllm was refused the same way. Getting past the bot check was not tried and must not be.
+- Files changed: docs/build-progress.md.
+- Open question (blocks E3-S7-T2's last subtask; for the owner):
+  - Check the crowllm account or dashboard, wait, or ask crowllm to allow the proxy's API traffic.
+  - Or switch the backend (decision 0077) to a provider whose API is not behind a browser challenge.
+  - Rerun the capped build with `FACTORY_TEST_REAL_AGENTS=1 uv run --env-file .env pytest tests/integration/test_smoke_full_build.py -k real_agents -s` once the curl in `docs/decisions/0074-crowllm-backend.md`'s check returns a model reply again.
+
 ## 2026-11-18 · Config change · Sessions see the app's test tools first · Done
 
 - Commit: see the "Config change: sessions see the app's test tools first" commit
