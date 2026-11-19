@@ -13,6 +13,22 @@ Next task: E3-S7-T2
 
 ---
 
+## 2026-11-19 · Real-agent run · DeepSeek works, crowllm's free tier caps it at 6 requests a minute · Blocked
+
+- Commit: see the "Log: real run e55a7ddb" commit
+- `scripts/model_finish_check.py` → `FAIL` (exit 1), but only on note shape:
+  - DeepSeek read the bundle and called `finish` with the right `ac_ids` and `test_file`.
+  - It sent `agentNotes` as a string, not `{summary}`. The factory's `split_finish` keeps the output and drops such notes, so a real session would still be `done`. The script is stricter than the factory here.
+- Run `e55a7ddb-...` (DeepSeek V4 Flash, decision 0082), 29 minutes, 2 sessions, 0.26 USD by the SDK's count:
+  - Test writer 1: `stopped`/`timeout` with 0 tokens. Every call got 429 `Rate limit reached: 6 requests per 1 minute(s)` or "high demand".
+  - Test writer 2: 11 sensible tool calls; it wrote `conftest.py` and `tests/test_convert.py` with tags and names for AC-001 to AC-003. Then 429s cut it off before AC-004 and `finish` (`failed`).
+  - Story SMOKE-2 escalated after two writer rounds; SMOKE-3 escalated with it, SMOKE-4 stayed pending. Stages 5 and 6 did not run.
+  - Cost per role: test_writer 2 sessions 0.26 USD. Per tier: moderate 2 sessions 0.26 USD.
+- Files changed: docs/build-progress.md.
+- Open question (blocks E3-S7-T2's last subtask): the limit is the provider's, not the model's. Options for the owner:
+  - a paid crowllm plan, or another paid provider (cost decision);
+  - pace calls to 6 a minute in the proxy and retry 429s longer. A full build is hundreds of calls, so it would take hours and could hit `story_minutes`/`run_hours`.
+
 ## 2026-11-18 · E3-S7-T2 · Hand-off: waiting for a model that ends sessions through finish · Blocked
 
 - Commit: see the "E3-S7-T2 hand-off: model finish check and state" commit
