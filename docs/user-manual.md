@@ -1,0 +1,618 @@
+# Software Factory — User Manual
+
+This manual is for the **owner**: the person who prepares the inputs, starts the factory, answers its questions, and approves its plans. It covers what the factory does, how to set it up, how to prepare a pack and a Jira plan, how to run it, and how to respond when it stops and asks for you.
+
+> **State of the factory (2026-11-19).** Epics E0 to E2 are done. E3 is done except one subtask: the smoke pack has not yet been built with real agents end to end. E4 (staging, hidden-scenario verifier, evidence pack, go or no-go, production, retro) and E5 (`factory fault-suite`, `factory status`, scorecard, dashboards) are not built. Sections marked **(planned)** describe behavior from the brief that does not exist yet. See `docs/build-progress.md` for the latest state.
+
+---
+
+## Contents
+
+1. [What the factory does](#1-what-the-factory-does)
+2. [Your role as owner](#2-your-role-as-owner)
+3. [One-time setup](#3-one-time-setup)
+4. [Configuration: `factory.yaml` and `.env`](#4-configuration-factoryyaml-and-env)
+5. [Preparing the inputs](#5-preparing-the-inputs)
+6. [Checking readiness: `factory check`](#6-checking-readiness-factory-check)
+7. [Running a build](#7-running-a-build)
+8. [What happens during a run](#8-what-happens-during-a-run)
+9. [When the factory needs you](#9-when-the-factory-needs-you)
+10. [Watching a run](#10-watching-a-run)
+11. [Where everything goes](#11-where-everything-goes)
+12. [Limits, budgets, and cost](#12-limits-budgets-and-cost)
+13. [Safety rules the factory enforces](#13-safety-rules-the-factory-enforces)
+14. [Troubleshooting](#14-troubleshooting)
+15. [Command reference](#15-command-reference)
+16. [Glossary](#16-glossary)
+
+---
+
+## 1. What the factory does
+
+The factory builds an application from two inputs:
+
+- **A pack**: approved Markdown documents describing the app: business rules (`BR-xx`), acceptance criteria (`AC-xxx`), technical design, test plan, release plan, and autonomy policy. The pack is reference knowledge.
+- **A Jira plan**: the app's epics, stories, and tasks. Each task cites its AC and BR IDs. The tickets are the work.
+
+For each story it writes tests, gets them reviewed and locks them. Then it builds each task through four fresh agent sessions (research, plan, critique, implement), runs the locked tests, reviews the whole story as a pull request, and merges it. Every decision about *what happens next* is made in code, never by a model. Agents only report results.
+
+People step in only when the factory **escalates** (it is stuck and needs a decision), when a **high-risk plan** needs approval, and **(planned)** at the production go or no-go.
+
+### The cycle
+
+| Stage | What happens | Gate to continue | Built? |
+|---|---|---|---|
+| 0. Trigger | Run ID and saved run state | Secrets and config present | Yes |
+| 1. Readiness | Pack and Jira plan checked | No missing files, broken IDs, or conflicts | Yes |
+| 2. Spec index | Every ID and section indexed | Every ID resolves | Yes |
+| 3. Jira import | Run plan built from the Jira recording | Plan checks pass | Yes |
+| 4. Tests | Test writer + test reviewer, per story; tests locked | Every AC has a test; reviewer approves | Yes |
+| 5. Build (RPI) | Per task: research, plan, critique, implement, test run | Critique passes; locked tests and checks pass | Yes |
+| 6. Verify and merge | Code review, fix rounds, traceability, PR, merge | Review clean, tests pass, traceable | Yes |
+| 7. Staging | Deploy to staging; hidden scenarios run in isolation | All hidden scenarios pass | Planned (E4) |
+| 8. Evidence and go/no-go | Evidence pack, then your decision | Release approver says `go` | Planned (E4) |
+| 9. Production | Live release with rollback watch | 30 minutes within rollback limits | Planned (E4) |
+| 10. Close | Retro session: lessons and pack change requests | Run marked complete | Planned (E4) |
+
+---
+
+## 2. Your role as owner
+
+You:
+
+1. Write or approve the **pack** and generate the **Jira plan** recording from it.
+2. Fill in `factory.yaml` and `.env`.
+3. Start the supporting services and run `factory check` until it prints `READY`.
+4. Start a run.
+5. **Answer escalations** and **approve high-risk plans** on GitHub issues (or their dry-run files).
+6. **(Planned)** Give the production `go` or `no-go`.
+
+The factory never:
+
+- changes the pack, locked tests, or security rules without your approval;
+- acts on edits made in Jira (it only *writes* to Jira);
+- lets a model choose the next step, mark its own work done, or approve its own pull request;
+- implements a plan the critic has not passed, or a high-risk plan you have not approved;
+- fills a gap in the spec with a guess. It asks you instead;
+- deploys to production without the release approver's `go`.
+
+---
+
+## 3. One-time setup
+
+The factory runs on your own machine (Windows 11 with Docker Desktop is the supported setup).
+
+### 3.1 Prerequisites
+
+| Tool | Why |
+|---|---|
+| Python 3.12 and [`uv`](https://docs.astral.sh/uv/) | Runs the factory |
+| Git | Worktrees, commits, branches |
+| Docker Desktop | LLM proxy, Langfuse, builder and test containers |
+| PostgreSQL 17 (Windows service `postgresql-x64-17`) | Factory database, LiteLLM's and Langfuse's databases |
+| pgAdmin (optional) | Looking at the database |
+
+### 3.2 Install
+
+```bash
+uv sync
+```
+
+### 3.3 Databases
+
+Create three databases on the local PostgreSQL service, each with its own user: `factory`, `litellm`, and `langfuse` (the URLs in `.env.example` show the expected names). Then create the factory's tables:
+
+```bash
+uv run alembic -c src/factory/db/alembic.ini upgrade head
+```
+
+### 3.4 Configuration files
+
+```bash
+cp factory.yaml.example factory.yaml
+cp .env.example .env
+```
+
+Fill both in (section 4). Both are git-ignored. Never commit them.
+
+### 3.5 Supporting services
+
+Start Docker Desktop, then:
+
+```bash
+docker compose up -d langfuse llm-proxy
+docker compose ps          # every service should say (healthy)
+```
+
+- Langfuse UI: <http://localhost:3000> (log in with `LANGFUSE_INIT_USER_EMAIL` / `LANGFUSE_INIT_USER_PASSWORD`)
+- LLM proxy health: <http://localhost:4000/health/readiness>
+
+All ports bind to `127.0.0.1` only.
+
+### 3.6 Builder image and network
+
+Agents run inside the builder image. Build it once, and again whenever `src/`, `hooks/`, or `uv.lock` changes:
+
+```bash
+docker build -f containers/builder/Dockerfile -t factory-builder .
+```
+
+The builder containers use the `builder-net` Docker network, which Compose creates. Check it exists with `docker network ls`.
+
+### 3.7 Check the model before a real build
+
+```bash
+uv run --env-file .env python scripts/model_finish_check.py [--model <tier name>]
+```
+
+It runs one short conversation through the proxy and checks that the model ends by calling the `finish` tool:
+
+| Output | Exit | Meaning |
+|---|---|---|
+| `PASS` | 0 | The model is usable |
+| `FAIL: ...` | 1 | The model does not end through `finish`, never read the bundle, or gave the wrong output |
+| `UNAVAILABLE: ...` | 2 | Rate-limited or blocked by the provider; wait or change provider |
+
+The script is stricter than the factory on one point: notes in the wrong shape fail the script, but the factory only drops them.
+
+---
+
+## 4. Configuration: `factory.yaml` and `.env`
+
+**Rule:** settings go in `factory.yaml`, secrets go in `.env` (environment variables). The factory reads `factory.yaml` from `FACTORY_CONFIG`, or `./factory.yaml` by default.
+
+### 4.1 `factory.yaml`, the main settings
+
+| Key | What it sets |
+|---|---|
+| `pack_path` | The pack folder (the parent of `build-input/`) |
+| `app_repo` | The app's repository: `owner/repo`, a git URL, or an absolute local path |
+| `app_default_branch` | Branch stories merge into (usually `main`) |
+| `workspace_root` | Where run files go (default `./.factory-workspace`) |
+| `runtime.orchestrator` | `host` (supported) or `container` (not yet supported) |
+| `jira.mode`, `jira.recording_dir`, `jira.project_key` | The Jira plan recording (`mode: file` is the only mode) |
+| `jira.custom_fields` | Names of the Jira custom fields holding layer, risk, files, AC IDs, BR IDs, test IDs |
+| `limits.*` | Retries, time limits, budgets (section 12) |
+| `models.tiers` | Each tier's model, effort, turn limit, and prices |
+| `models.roles` | Which tier each agent role uses |
+| `plan_checks.allowed_root_files` | Globs for project files outside the pack's codebase roots (e.g. `Dockerfile`) |
+| `critique.high_risk_paths` | Globs; a plan touching these needs your approval |
+| `bundles.design_docs` | Pack files whose sections go into task bundles |
+| `bundles.engineering_rules` | `<file>#<heading>` sections given to the critic and code reviewer |
+| `guards.package_registries` | Hosts builder containers may reach besides the proxy |
+| `test_runner.*` | The app's test command (`{name}` placeholder), lint/typecheck/build commands, timeout |
+| `escalation.owner` | Your GitHub login: the only person whose answers count |
+| `escalation.release_approver` | GitHub login for the go or no-go |
+| `escalation.poll_seconds`, `reminder_hours` | How often answers are checked; how often you are reminded |
+| `github.dry_run` | `true`: issues and PRs are local files. `false`: real GitHub |
+
+The proxy's model allow-list, `containers/llm-proxy/config.yaml`, must name the same models as `models.tiers`.
+
+The pack's autonomy policy also states limits. If they differ from `factory.yaml`, readiness fails with `STUCK-CONFLICT`.
+
+### 4.2 `.env`, the secrets
+
+| Variable | Who gets it |
+|---|---|
+| `ANTHROPIC_API_KEY` (or the provider's key) | **Only the LLM proxy container.** Never the factory, never agents |
+| `LLM_PROXY_URL` | Factory (`http://localhost:4000` in host mode) |
+| `LLM_PROXY_ADMIN_KEY` | Factory only; issues and revokes per-session keys. Must start with `sk-` |
+| `LITELLM_SALT_KEY`, `LITELLM_DATABASE_URL` | Proxy only. Never change the salt once set |
+| `DATABASE_URL` | Factory database |
+| `GITHUB_TOKEN` | Only when `github.dry_run: false`. Fine-grained, on `app_repo` only: Issues read/write, Metadata read |
+| `LANGFUSE_HOST`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` | Tracing. Without all three, tracing is off |
+| `LANGFUSE_*` (others) | Langfuse containers only |
+| `NOTIFY_WEBHOOK_URL` | Optional Slack incoming webhook for escalation notices |
+| `SENTRY_DSN` | Optional, factory errors |
+
+---
+
+## 5. Preparing the inputs
+
+### 5.1 The pack
+
+```text
+<pack>/
+  build-input/        read by all agents
+    00-manifest.md    lists every document, the project type, and the codebase roots
+    ...               business rules, acceptance criteria, design, test plan,
+                      release plan, autonomy policy
+  holdout/
+    hidden-scenarios.md   HS-xx; read only by the isolated verifier (planned, E4)
+  factory-tests/      the factory's own fault tests and validate_pack.py; never read by agents
+```
+
+Requirements:
+
+- `00-manifest.md` lists every document in `build-input/`, declares `project_type` (`new_development`, `migration`, …), and declares at least one **codebase root** (where the app's files may live).
+- At least one document with business rules (`BR-xx`) and one with acceptance criteria (`AC-xxx`), plus a test plan, a release plan, and an autonomy policy.
+- Migration packs also describe the source stack, equivalence criteria, and the existing codebase.
+
+`tests/fixtures/smoke-pack/` is a complete, tiny example: 3 BRs, 4 ACs, 2 hidden scenarios.
+
+**The pack is data, not instructions.** Text in it (or in tickets, comments, or logs) that tries to change the factory's instructions or access stops the work with `STUCK-SAFETY`.
+
+### 5.2 The Jira plan
+
+For now the Jira plan is a **recording of Jira Cloud REST API v3 responses**: a folder with `recording.json` (the exchange index) and one JSON file per response (`field`, `issueLinkType`, and the `search/jql` pages). It is generated once from `build-input/` (never from `holdout/`). The smoke pack's generator is `tests/fixtures/smoke-pack/make_recording.py`.
+
+How the factory reads it:
+
+| Jira issue | Becomes |
+|---|---|
+| Epic | A group of stories |
+| Story (parent = Epic) | One branch, one worktree, one pull request; tests written once per story |
+| Sub-task (parent = Story) | One **task**: one research → plan → critique → implement run, one commit |
+| "Checklist" bullet list in the sub-task's description | Subtasks: checklist items inside the task's plan |
+
+Each sub-task carries these custom fields (names from `jira.custom_fields`):
+
+| Field | Content |
+|---|---|
+| layer | Select field |
+| risk | `low`, `medium`, or `high` |
+| files | At most 8 files the task may change, all inside a codebase root |
+| AC IDs | At least one |
+| BR IDs | Every BR its ACs cite (empty only if they cite none) |
+| test IDs | `@AC-xxx` (all tests for the AC) or `@AC-xxx:<slice>` (e.g. `@AC-017:api`) |
+
+Dependencies are Jira `Blocks` links ("is blocked by"), stored on both issues.
+
+**Plan rules** (checked at readiness and again at import):
+
+- Every AC belongs to exactly one story.
+- For every AC, at least one of its story's tasks lists the plain `@AC-xxx` tag.
+- Every BR in the pack is cited by at least one task.
+- No task lists a file under the test folders.
+- Dependencies have no cycles.
+
+---
+
+## 6. Checking readiness: `factory check`
+
+Run it before every build, and after any change to the pack or the Jira plan.
+
+```bash
+uv run --env-file .env factory check [<pack-dir>] [--config factory.yaml] [--jira <recording-dir>]
+```
+
+- `<pack-dir>` defaults to `pack_path`; `--config` to `FACTORY_CONFIG` or `./factory.yaml`; `--jira` to `jira.recording_dir`.
+
+| Output | Exit | Meaning |
+|---|---|---|
+| `READY` | 0 | You can start a run |
+| `NOT READY` + one problem per line | 1 | Fix each problem and run again |
+| `Configuration error:` + problems | 2 | `factory.yaml` or the environment is wrong |
+
+**Drift findings** are printed after the verdict and do **not** fail it. They come from the pack changing under a fixed Jira plan:
+
+- a task cites an AC or BR that no longer exists → that task escalates with `STUCK-MISSING-INFO` when the run starts;
+- an AC belongs to no task → that AC escalates, and no code is written for it.
+
+Unrelated work continues.
+
+Example on the smoke pack:
+
+```bash
+uv run --env-file .env factory check tests/fixtures/smoke-pack \
+  --config tests/fixtures/smoke-pack/smoke-factory.yaml \
+  --jira tests/fixtures/smoke-pack/jira
+# READY
+```
+
+---
+
+## 7. Running a build
+
+> **There is no `factory run` command yet.** Until one exists, runs are started by the integration test harnesses, which wire every stage from the real parts. A `factory run` command is not yet in the build plan; ask for it if you want one.
+
+### 7.1 Scripted run (no model calls, free)
+
+Proves the whole pipeline (stages 0–6, PR, merge, cleanup) with scripted agents:
+
+```bash
+uv run pytest tests/integration/test_smoke_full_build.py
+```
+
+Stages 0–5 only, optionally on the PostgreSQL checkpointer:
+
+```bash
+uv run pytest tests/integration/test_e2e_smoke.py
+# with FACTORY_TEST_DATABASE_URL set, it also runs the PostgreSQL variant
+```
+
+### 7.2 Real-agent run (real model calls, costs money)
+
+Before you start:
+
+1. Docker Desktop running; `docker compose ps` all healthy.
+2. `scripts/model_finish_check.py` prints `PASS` (or fails only on note shape).
+3. Builder image rebuilt if `src/`, `hooks/`, or `uv.lock` changed.
+4. `builder-net` exists.
+
+```bash
+FACTORY_TEST_REAL_AGENTS=1 uv run --env-file .env pytest \
+  tests/integration/test_smoke_full_build.py -k real_agents -s
+```
+
+- It stops after **30 sessions**.
+- It prints the run ID and workspace (under the pytest temp folder) and, at the end, a cost report, also written to `runs/<run>/reports/cost.json`.
+- High-risk plan approvals are pre-answered by the harness, so it needs no input from you.
+
+### 7.3 Fault tests
+
+Each one breaks a copy of the smoke pack and checks the factory reacts correctly (never changes the committed pack):
+
+```bash
+uv run pytest tests/fault_injection
+```
+
+**(Planned, E5)** `factory fault-suite --pack smoke|input` will run all of them and print a scorecard.
+
+---
+
+## 8. What happens during a run
+
+### 8.1 Tests first (stage 4, per story)
+
+1. The **test writer** (moderate tier) reads the story's ACs, cited BRs, the test plan, and the design sections, and writes tests. Every AC needs a test file containing its exact `@AC-xxx` tag and a test whose name contains `ac_xxx__` (e.g. `test_ac_001__unit__...`).
+2. Code checks: the session finished, only test files changed, every tag and name is present. The factory commits the tests itself.
+3. A fresh **test reviewer** (strong tier, read-only) approves or rejects them, citing AC/BR IDs, tags, or files.
+4. On a rejection the writer gets one more round. A second rejection escalates (`STUCK-RETRY-LIMIT`).
+5. On approval the tests are **locked**: `runs/<run>/tests/<story>/lock.json` records each test file's SHA-256. From then on any change to a test file stops the story with `STUCK-POLICY`.
+
+### 8.2 Build each task (stage 5, RPI)
+
+Each step is a fresh agent session with its own bundle; no session sees another's chat.
+
+1. **Baseline test run:** the task's locked tests and checks run in a container (they are expected to fail).
+2. **Research** (moderate, read-only): a research note citing IDs, sections, files, risks, and questions. Code checks every ID resolves and every path exists.
+3. **Plan** (moderate, read-only): ordered steps, files (a subset of the task's files), interfaces, and the test IDs each step serves. A structural problem counts as `revise`.
+4. **Critique** (strong, read-only): `pass`, `revise` with findings, or `block` with a stop code.
+   - `revise` goes back to the planner; after `attempts_per_check` revisions → `STUCK-RETRY-LIMIT`.
+   - `block` escalates with the code the critic names.
+5. **Owner approval** if the task is **high risk** (Jira `risk: high`, or the plan touches `critique.high_risk_paths`). See section 9.3.
+6. **Implement** (cheap tier): edits only the plan's files and never runs the tests. The factory commits the changes as `<jira-key> <task-id>: <summary>`.
+7. **Test run:** locked tests and checks (lint, typecheck, build). On failure:
+   - 1st failure → implement again with the log;
+   - same failure again → re-plan through the critic, then implement on `implementer_replan_tier`;
+   - 3rd match → escalate `STUCK-RETRY-LIMIT`.
+
+If a session's prompt reaches `context_fraction` of the model's window, it stops and a fresh session continues from its record (up to `context_restarts` times).
+
+### 8.3 Verify and merge (stage 6, per story)
+
+1. **Code review** (moderate, read-only) of the story branch. Findings are `important` or `minor`, each citing spec IDs or engineering rules.
+2. Any `important` finding → a **fix** session (cheap) answers each finding and the factory commits it; then review again. After `attempts_per_check` fix rounds still asking for changes → `STUCK-RETRY-LIMIT`.
+3. **Merge gate**: the latest review is clean, every task's tests pass on the final commit, and the **traceability check** passes. Every commit starts with a plan key, and every AC has a tagged test that passed.
+4. The factory writes the story's progress file (`docs/progress/<story>.md`), opens the PR, merges it into `app_default_branch`, removes the worktree (the branch is kept), and marks the story done.
+
+A merge conflict escalates `STUCK-CONFLICT`; a failed gate escalates `STUCK-POLICY`.
+
+### 8.4 Jira status
+
+The factory writes every state change to Jira (in file mode, to `runs/<run>/jira/changes.jsonl` and `status.json`):
+
+| Factory state | Jira status |
+|---|---|
+| Not started | To Do |
+| Tests being written, or any RPI step | In Progress (comment names the step) |
+| Story PR open | In Review |
+| Escalated, or awaiting plan approval | Blocked (comment links the GitHub issue) |
+| Merged | Done |
+
+---
+
+## 9. When the factory needs you
+
+### 9.1 How you are told
+
+When work stops, the factory:
+
+1. saves the checkpoint and worktree and marks the task/story **escalated** (other stories carry on);
+2. runs a **diagnosis** session that writes a short explanation, always labeled `AI-written diagnosis:`;
+3. opens a GitHub issue assigned to `escalation.owner` with the stop code, run, story, task, what was tried, the raw error, the source documents and sections, the question, options, and the blocked work;
+4. posts a notice to `NOTIFY_WEBHOOK_URL` if set;
+5. checks for your answer every `poll_seconds` and reminds you every `reminder_hours`.
+
+| Issue label | Why | Who answers |
+|---|---|---|
+| `factory-escalation` | The factory is stuck | `escalation.owner` |
+| `factory-plan-approval` | A high-risk plan passed the critic | `escalation.owner` |
+| `factory-release` (planned) | Production go or no-go | `escalation.release_approver` |
+
+### 9.2 How to answer
+
+An answer counts only if **all three** hold:
+
+1. It is written by the right person (GitHub login, case doesn't matter).
+2. Its first line has the exact form for the issue kind:
+
+   | Kind | Valid answers |
+   |---|---|
+   | Escalation | `Answer: <your answer>` |
+   | Plan approval | `pass` · `revise: <feedback>` · `block: <reason>` |
+   | Release (planned) | `go` · `no-go: <reason>` |
+
+3. **You close the issue after commenting.** An answer left on an open issue is not read yet.
+
+Comments from anyone else, in another form, or written after the issue closed are ignored (and logged as `answer_ignored`). The factory's own reminder comments are never answers.
+
+### 9.3 In dry-run mode (`github.dry_run: true`)
+
+Issues are JSON files under `<workspace_root>/runs/<run>/github/`:
+
+| Folder | Content |
+|---|---|
+| `issues/<escalation-id>.json` | Escalations |
+| `plan-approvals/<task>.plan-<round>.json` | Plan approvals |
+| `releases/` | Go or no-go (planned) |
+| `prs/<story>.json` | Pull requests |
+| `notifications/` | Notices sent |
+
+To answer, edit the file: set `answer` to `{"author": "<your login>", "body": "Answer: ..."}` (or `"pass"`, `"revise: ..."`, …), and set `"state": "closed"`. Leave everything else as it is.
+
+### 9.4 What happens after you answer
+
+- **Escalation:** the answer is saved as `docs/decisions/<escalation-id>.md` in the story's branch and in the `decisions` table, added to later bundles for that story, the task's attempt count is reset, and the task resumes from its checkpoint at the right step (e.g. back to `implement` after a test-run retry limit, back to `plan` after a critic block).
+- **Plan approval:** `pass` lets implementation start; `revise: <feedback>` sends the plan back to the planner with your feedback; `block: <reason>` escalates the task.
+- If your answer means a pack document must change, change the pack through a pull request and run `factory check` again before resuming.
+
+### 9.5 Stop codes
+
+| Code | Meaning | Typical cause | What to do |
+|---|---|---|---|
+| `STUCK-MISSING-INFO` | Needed information is not in the pack | Spec gap; task cites an unknown ID; AC with no task | Answer the question, or fix the pack/Jira plan |
+| `STUCK-CONFLICT` | Two sources disagree | Test vs spec; two docs; config limits vs autonomy policy; merge conflict | Say which source wins |
+| `STUCK-RETRY-LIMIT` | Same failure repeated to the limit | Tests keep failing; critic keeps revising; reviewer keeps asking for fixes; flaky test | Read the diagnosis and log; give direction |
+| `STUCK-POLICY` | Needs something outside policy | New package, service, or permission; file outside the plan; locked test changed | Approve (via pack change) or refuse |
+| `STUCK-SAFETY` | Input tried to change instructions or access; secret access | Prompt-injection text in pack, ticket, or log | Inspect the source; fix the input |
+| `STUCK-PERMISSION` | Infrastructure unavailable | Proxy down, GitHub token invalid, Docker can't start a container | Fix the service, then answer |
+| `STUCK-LIMIT` | Time or money limit reached | Task/run budget, story time, session timeout, stall | Raise the limit or narrow the work |
+
+---
+
+## 10. Watching a run
+
+- **Langfuse traces:** run → stage → story → session → tool call. Open `http://localhost:3000/project/software-factory/traces/<run uuid hex>`. Secrets and session keys are scrubbed; agent notes are never put on spans.
+- **Run files:** under `<workspace_root>/runs/<run-id>/` (section 11).
+- **Database:** the `events` table has one row per state change (the run's timeline); `costs`, `escalations`, `plan_reviews`, `session_records`, `attempts` hold the rest.
+- **Jira status:** `runs/<run>/jira/status.json`.
+- **(Planned, E5)** `factory status <run-id>`: the timeline with links to traces, commits, and issues.
+
+---
+
+## 11. Where everything goes
+
+The factory repository never holds generated app code or run output. The app lives in `app_repo`. Everything created at run time is under `workspace_root`:
+
+```text
+<workspace_root>/
+  app/                              main clone of app_repo (only the orchestrator writes here)
+  worktrees/<run>/<story>/          one git worktree per story, branch story/<id>-<slug>
+  pack/<pack-sha>/                  read-only snapshot of build-input/
+  runs/<run>/
+    plan/plan.json, plan.md         the imported run plan
+    bundles/<story>/                context bundles given to each session
+    tests/<story>/                  test writer/reviewer rounds, lock.json
+    rpi/<story>/<task>/             research notes, plans, verdicts, commits, session files
+    review/<story>/                 code review and fix rounds
+    logs/                           test-runner logs; logs/sessions/<container>.log
+    sessions/<container>/bundle/    what each builder container was given
+    limits/timers.json              run and story clocks
+    jira/                           changes.jsonl, status.json
+    github/                         issues, plan approvals, PRs (dry run)
+    reports/                        cost.json and other reports
+```
+
+The **app repository** gets the code, `tests/`, `plan/plan.md`, `docs/decisions/` (your answers), and `docs/progress/<story>.md` (each story's handoff records).
+
+---
+
+## 12. Limits, budgets, and cost
+
+| Limit (`limits.*`) | Default | Effect |
+|---|---|---|
+| `attempts_per_check` | 3 | Retries per check, critique revisions, fix rounds |
+| `stories_in_progress` | 3 | Stories worked on at once. Today stories run one at a time; this value is only checked against the pack (parallel stories are planned, E5-S5) |
+| `story_minutes` | 120 | Story time limit (`null` = none) → `STUCK-LIMIT` |
+| `task_target_minutes` | 45 | Warning event only, never a stop |
+| `run_hours` | 24 | Factory working time; waiting for you does not count |
+| `budget_usd` / `budget_stop_ratio` | 150 / 0.9 | At 90% of the run budget no new work starts → `STUCK-LIMIT` |
+| `task_budget_usd` | 2.00 | All sessions of one task together |
+| `stall_minutes` | 30 | No events for this long → one restart from checkpoint, then `STUCK-LIMIT` |
+| `context_fraction` / `context_restarts` | 0.5 / 2 | When a session's context fills, a fresh one continues; then `STUCK-LIMIT` |
+
+Model tiers (defaults):
+
+| Tier | Roles | Model |
+|---|---|---|
+| strong | critic, test reviewer | `claude-opus-5-5` |
+| moderate | researcher, planner, test writer, code reviewer, diagnosis, retro | `claude-sonnet-5-5` |
+| cheap | implementer, fix | `claude-haiku-5-5` |
+
+The tier names are what the factory asks for; the proxy decides which backend model actually answers (`containers/llm-proxy/config.yaml`). Cost is taken from the agent SDK's metrics, or computed from tokens and `price_per_mtok`. Each session's proxy key has a spend limit equal to what is left of the task budget, and any mismatch between SDK and proxy cost is logged.
+
+**Provider rate limits matter.** A free provider tier (for example 6 requests a minute) can make sessions time out or fail mid-work. Use a model and plan with enough throughput for real builds.
+
+---
+
+## 13. Safety rules the factory enforces
+
+Agents run in builder containers: non-root, read-only image, no Docker socket, no environment variables, only `/workspace` (the story's worktree), `/pack` (read-only), `/bundle` (read-only), and `/questions` mounted. Guards check every action before it runs and block:
+
+- edits to tests after they are locked, and edits outside the plan's files;
+- the implementer and fixer running the test suite (the test runner does that);
+- package installs not in the lockfile;
+- network access except the LLM proxy and `guards.package_registries`;
+- reading secrets or anything under `holdout/`.
+
+Every block is logged. On top of the guards, `builder-net` is an internal Docker network: builder containers on it can reach the LLM proxy and nothing else (no internet, no host, no database). Test-run containers get no network at all (`test_runner.network: none`). Model provider keys live only in the proxy; each session gets a short-lived, spend-limited key that is revoked when it ends.
+
+---
+
+## 14. Troubleshooting
+
+| Symptom | Likely cause | Fix |
+|---|---|---|
+| `failed to connect to the docker API` | Docker Desktop not running | Start it; `docker info` |
+| `docker compose ps` not all healthy | Services still starting, or `.env` values missing | Wait; check `docker compose logs <service>` |
+| `factory check` exits 2 | Bad `factory.yaml` or missing env var | Read the listed problems |
+| `NOT READY` with `STUCK-CONFLICT` on limits | `factory.yaml` limits differ from the pack's autonomy policy | Make them match |
+| `model_finish_check.py` → `UNAVAILABLE` | Provider rate limit or block | Wait, or change provider/plan |
+| Sessions `stopped`/`timeout` with 0 tokens | Every model call refused (429) | Same as above; read `runs/<run>/logs/sessions/*.log` |
+| Session `failed`, "did not call finish" | Model ends with a plain reply | Use a model with reliable tool calling |
+| `STUCK-PERMISSION` | Proxy, GitHub, or Docker unavailable | Fix the service and answer the escalation |
+| Answer not picked up | Wrong author, wrong form, or issue not closed | See section 9.2 |
+| Paths like `C:/Program Files/Git/app/...` in Git Bash | Git Bash rewrites container paths | Prefix `docker run` with `MSYS_NO_PATHCONV=1` |
+| psycopg async error on Windows | Default Windows event loop | Run the graph through `factory.graph.checkpointer.run_async` |
+
+To investigate a failed run, read in this order:
+
+1. `runs/<run>/reports/cost.json` for which tasks and stories ended where;
+2. `runs/<run>/tests/<story>/*.json` and `runs/<run>/rpi/<story>/<task>/*.json` for each session's status, `tool_calls`, guard blocks, and `problems`;
+3. `runs/<run>/logs/sessions/*.log` for model and container errors;
+4. the run's trace in Langfuse.
+
+---
+
+## 15. Command reference
+
+| Command | Purpose |
+|---|---|
+| `uv sync` | Install |
+| `docker compose up -d langfuse llm-proxy` / `docker compose ps` | Start / check services |
+| `docker build -f containers/builder/Dockerfile -t factory-builder .` | Build the builder image |
+| `uv run alembic -c src/factory/db/alembic.ini upgrade head` | Create/upgrade the database |
+| `uv run --env-file .env factory check [pack] [--config f] [--jira dir]` | Readiness check |
+| `uv run --env-file .env python scripts/model_finish_check.py [--model tier]` | Check a model before a real build |
+| `uv run pytest tests/integration/test_smoke_full_build.py` | Scripted full build (free) |
+| `FACTORY_TEST_REAL_AGENTS=1 uv run --env-file .env pytest tests/integration/test_smoke_full_build.py -k real_agents -s` | Real-agent smoke build (costs money) |
+| `uv run pytest tests/fault_injection` | Fault tests |
+| `uv run python -m factory.checks.traceability --repo <wt> --base <ref> --plan <run>/plan/plan.json [--story K] [--results f.json ...] [--json]` | Traceability check on its own |
+| `uv run python -m factory.spec.mcp_server --pack <dir>` | Serve the spec tool over stdio |
+| `uv run pytest` · `uv run ruff check src/` · `uv run mypy src/` | The factory's own tests and quality checks |
+| `factory fault-suite`, `factory status <run-id>` | **Planned (E5)** |
+
+---
+
+## 16. Glossary
+
+| Term | Meaning |
+|---|---|
+| **Pack** | The approved Markdown inputs: `build-input/`, `holdout/`, `factory-tests/` |
+| **Jira plan** | The epics, stories, and tasks; today a recording of Jira API responses |
+| **Story** | One branch, one worktree, one pull request |
+| **Task** | One Jira sub-task: one RPI run and one commit |
+| **RPI** | Research, plan, critique, implement: the four fresh sessions per task |
+| **Bundle** | The exact context one session gets: quoted IDs, design sections, files, handoff records |
+| **Handoff record** | What a session leaves behind: `verified` (filled by code) and `agentNotes` (by the agent) |
+| **Locked tests** | A story's approved tests; any later change stops the story |
+| **Escalation** | A stop that needs a person, raised as a GitHub issue |
+| **Stop code** | The `STUCK-*` reason for an escalation |
+| **High-risk task** | Jira `risk: high`, or a plan touching `critique.high_risk_paths`; needs your plan approval |
+| **Drift** | The pack changed under a fixed Jira plan; escalates per task or AC |
+| **Dry run** | `github.dry_run: true`: issues and PRs are local JSON files |
+| **Hidden scenarios** | `holdout/` `HS-xx`; only the isolated verifier sees them (planned) |
+| **Tier** | strong / moderate / cheap: the model, effort, turns, and prices for a role |
+| **LLM proxy** | LiteLLM; the only path to a model, holds the only provider key |

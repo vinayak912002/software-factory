@@ -10,6 +10,7 @@ This file is loaded automatically at the start of every session. Follow the inst
 - **Full brief:** `docs/factory-brief.md` — reference for rules and design
 - **Build plan:** `docs/build-plan.md` — epics, stories, tasks, subtasks
 - **Decisions:** `docs/decisions/` — one file per decision
+- **User manual:** `docs/user-manual.md` — for the owner; update it when a command, config key, answer format, or stage changes
 
 ## Commands
 
