@@ -13,6 +13,25 @@ Next task: E3-S7-T2
 
 ---
 
+## 2026-11-26 · Real-agent run · Haiku runs clean to the critic, which finds a real test-collection gap · Blocked
+
+- Commit: see the "Log: real run 93802e76" commit
+- Proxy (decision 0083):
+  - `docker compose up -d --force-recreate llm-proxy` → healthy. `/v1/model/info` gives all three names `anthropic/claude-haiku-5-5`, `max_input_tokens` 90000.
+  - A 100,788-token prompt got 400 `ContextWindowExceededError ... Max Input Tokens=90000` at the proxy. It was not sent to Anthropic.
+- `scripts/model_finish_check.py` → `PASS`: `finish` with all four ACs and `agentNotes` as `{summary}`.
+- Builder image rebuilt (it was older than the last `src/` commit).
+- Run `93802e76-...`: 4 minutes, 5 sessions, 0.030 USD (SDK), 552,787 input and 25,005 output tokens. No rate limits. Sessions saw `context_window` 90000.
+  - Stage 4: the test writer wrote `tests/test_convert.py` and `tests/test_audit.py`. The reviewer approved, and the tests were locked.
+  - SMOKE-3: research, then plan. The critic returned `block`, `STUCK-CONFLICT`, and the task and story escalated. SMOKE-4 stayed pending.
+  - Cost per role: test_writer 0.0070, test_reviewer 0.0032, researcher 0.0060, planner 0.0044, critic 0.0097 USD.
+- The critic is right. The test command `PYTHONPATH=src python -m pytest -k {name}` imports every test module. `tests/test_audit.py` imports `tempconv.audit`, which is SMOKE-4's module, and the import fails. So pytest stops on a collection error, and SMOKE-3's `@AC-001`..`@AC-003` tests cannot pass until SMOKE-4 is built. The baseline log `logs/SMOKE-2/SMOKE-3.baseline.log` shows it: "Interrupted: 2 errors during collection". No real run got this far before, so this is the first time the gap showed.
+- Files changed: docs/build-progress.md.
+- Open question (blocks E3-S7-T2): how should a task's test run handle test modules for later tasks? Options:
+  - (a) The test runner runs only the test files that hold the task's tags, not the whole suite with `-k`. This is a factory code change and needs no change to the pack.
+  - (b) The test-writer prompt tells it to import app code inside each test function, so every module collects. This is a prompt change only, and a writer can still break the rule.
+  - (c) Add `--continue-on-collection-errors` to `test_command`. This is a config change, but pytest still exits nonzero, so the runner's pass check would need changing too.
+
 ## 2026-11-26 · Config change · LLM proxy backend is Claude Haiku 5.5, prompts under 90K tokens · Done
 
 - Commit: see the "Config change: LLM proxy backend is Claude Haiku 5.5" commit
