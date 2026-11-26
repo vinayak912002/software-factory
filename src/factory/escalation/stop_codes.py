@@ -73,6 +73,8 @@ GUARD_STOP_CODES: Mapping[str, StopCode] = {
     "package": StopCode.POLICY,
     "edit": StopCode.POLICY,
     "tests_run": StopCode.POLICY,
+    # The holdout writer reaching outside its folders breaks the isolation (decision 0087).
+    "verifier": StopCode.SAFETY,
 }
 
 #: Namespace for escalation IDs the factory derives (UUID5), so a rerun gets the same ID.

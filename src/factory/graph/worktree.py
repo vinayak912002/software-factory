@@ -189,6 +189,47 @@ def snapshot_pack(pack_path: Path, config: FactoryConfig) -> Path:
     return target
 
 
+def _tree_digests(root: Path) -> dict[str, str]:
+    return {
+        path.relative_to(root).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in _pack_files(root)
+    }
+
+
+def snapshot_holdout(pack_path: Path, config: FactoryConfig) -> Path:
+    """Copy the pack's ``holdout/`` to ``<workspace_root>/holdout/<pack-sha>/`` (§7.13).
+
+    ``<pack-sha>`` is the build-input hash (:func:`pack_sha`), so a run's holdout snapshot
+    sits next to its pack snapshot by the same name. Only the verifier mounts it
+    (decision 0087). Files are made read-only. An existing snapshot is kept when its files
+    match the pack's; a different ``holdout/`` under the same build-input raises
+    :class:`WorkspaceError`, so a run never verifies against stale scenarios.
+    """
+    sha = pack_sha(pack_path)
+    source = pack_path / "holdout"
+    target = config.holdout_snapshot_dir(sha)
+    wanted = _tree_digests(source)
+    if target.exists():
+        if _tree_digests(target) != wanted:
+            raise WorkspaceError(
+                f"holdout snapshot {target} does not match {source}; the pack's holdout/ "
+                "changed without its build-input/ changing"
+            )
+        return target
+    partial = target.with_name(target.name + ".partial")
+    if partial.exists():
+        _rmtree(partial)
+    for rel in wanted:
+        dest = partial / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source / rel, dest)
+        dest.chmod(stat.S_IREAD | stat.S_IRGRP | stat.S_IROTH)
+    if _tree_digests(partial) != wanted:
+        raise WorkspaceError("the pack's holdout/ changed while it was being copied")
+    partial.rename(target)
+    return target
+
+
 # --- story worktrees -------------------------------------------------------------------
 
 

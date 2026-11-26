@@ -282,8 +282,11 @@ def test_guard_block_codes(guard: str, code: StopCode) -> None:
 
 def test_every_guard_has_a_code() -> None:
     from factory.agents.guard_checks import GUARDS
+    from factory.agents.verifier_guard import GUARD as VERIFIER_GUARD
 
-    assert set(GUARD_STOP_CODES) == set(GUARDS)
+    # The builder guards, plus the verifier's own (decision 0087).
+    assert set(GUARD_STOP_CODES) == set(GUARDS) | {VERIFIER_GUARD}
+    assert GUARD_STOP_CODES[VERIFIER_GUARD] == StopCode.SAFETY
 
 
 def test_safety_block_wins_and_no_block_is_no_stop() -> None:

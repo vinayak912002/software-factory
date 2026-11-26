@@ -6,12 +6,48 @@
 | E1 | Done | 16 of 16 |
 | E2 | Done | 13 of 13 |
 | E3 | Done | 13 of 13 |
-| E4 | In progress | 2 of 10 |
+| E4 | In progress | 3 of 10 |
 | E5 | Not started | 0 of 6 |
 
-Next task: E4-S2-T1
+Next task: E4-S2-T2
 
 ---
+
+## 2026-11-26 · E4-S2-T1 · Verifier container and holdout test writer · Done
+
+- Commit: see the "E4-S2-T1 done: verifier image and holdout test writer" commit
+- Owner's choices (decision 0087):
+  - `/api-contract` = new `factory.yaml` `verifier.api_contract` (pack files or `<file>#<heading>` sections) plus `acceptance-criteria.json` (every AC's ID and text).
+  - The writer has no terminal (`file_editor`, `glob`, `grep`) and one path guard.
+- Built:
+  - `containers/verifier/Dockerfile`: `FROM factory-builder`, user `verifier` (10002), mount points `/holdout`, `/api-contract`, `/verifier/tests`, no `/workspace`; `CMD python -I -m factory.release.verifier`.
+  - `agents/verifier_guard.py` + `hooks/guard_verifier.py`: one `*` hook. It allows reads of `/holdout`, `/api-contract`, `/verifier/tests`, and the session's own bundle file, and writes only below `/verifier/tests`. It blocks every other tool. `GUARD_STOP_CODES["verifier"]` = `STUCK-SAFETY`.
+  - `release/verifier.py`:
+    - `run_holdout_writer(run_id, pack_sha, config, *, runner, ...)`: stages the API contract, writes the bundle (IDs and paths only), runs the session, and checks it with `check_holdout_tests` (every HS once, known ACs, test names with `hs_NN`, no file repeating 6 scenario words in a row).
+    - Retries up to `attempts_per_check`, then `STUCK-RETRY-LIMIT`. A guard block → `stopped`.
+    - The orchestrator writes `verifier/<run>/hs_to_ac_map.json`.
+    - `writer/result.json` is reused on rerun.
+    - `VerifierContainerExecutor` mounts only `/holdout` (ro), `/api-contract` (ro), `/verifier/tests`, and `/bundle` (ro); `check_mounts` refuses anything else.
+    - Container side: `serve`.
+  - `graph/worktree.snapshot_holdout` makes `holdout/<pack-sha>/`, read-only; a changed holdout under the same build-input raises.
+  - `checks/limits`: `CostEntry.story_key` may be `None` (a run-level cost row), and new `run_session_name`. No migration.
+  - `container_executor`: `session_docker_args`, `run_container_session`, and `main(serve_with=)` are shared with the builder. Its behaviour is unchanged.
+  - No handoff record is saved (decision 0038).
+- Checks:
+  - `docker build -t factory-verifier containers/verifier/` succeeded (after rebuilding `factory-builder`).
+  - `FACTORY_TEST_VERIFIER_IMAGE=factory-verifier uv run pytest tests/integration/test_verifier_container.py` → 2 passed. In the real image, `/holdout` and `/api-contract` reads were allowed; the guard policy, `/etc/passwd`, `/opt/factory` reads and a `/tmp` write were blocked.
+  - `uv run pytest tests/unit/test_holdout_writer.py` → 69 passed, including no `session_records` row.
+  - Builder image tests → 14 passed.
+  - `uv run pytest` → 1954 passed, 1 failed, 28 skipped. The failure was `test_every_guard_has_a_code`: it expected only the builder guards. The test now also expects the verifier guard, and `tests/unit/test_stop_codes.py` → 76 passed. The whole suite was not run again.
+  - ruff, format, and strict mypy on `src/` are clean.
+  - No real model session ran.
+- Issues found: the first full-suite run was stopped by Claude Code for low memory (2.3 GB free). It was rerun at 6.5 GB free. The LLM proxy container is stopped; start it with `docker compose up -d llm-proxy`.
+- Files changed: containers/verifier/Dockerfile, hooks/guard_verifier.py, hooks/README.md, src/factory/agents/verifier_guard.py, src/factory/agents/verifier_image.py, src/factory/agents/prompts/holdout_test_writer.md, src/factory/agents/container_executor.py, src/factory/release/verifier.py, src/factory/config.py, src/factory/graph/worktree.py, src/factory/checks/limits.py, src/factory/escalation/stop_codes.py, factory.yaml.example, tests/unit/test_holdout_writer.py, tests/unit/test_stop_codes.py, tests/integration/test_verifier_container.py, docs/decisions/0087-verifier-and-holdout-test-writer.md, docs/build-plan.md, docs/user-manual.md, CLAUDE.md, docs/build-progress.md.
+- Open questions: the "flag if wrong" items in decision 0087 (only `tests/` of `verifier/<run>/` mounted; the bundle file readable; verifier block = `STUCK-SAFETY`; 6-word leak limit; `STAGING_URL`; no separate host OS user on Windows).
+- Notes for the next task (E4-S2-T2):
+  - Run the tests in `verifier/<run>/tests/` in the verifier image, with `STAGING_URL` set and a network that reaches staging (not `builder-net`). Mount `verifier/<run>/` there.
+  - Read the map with its `factory-hs-ac-map/1` format: `scenarios: {HS: {acs, tests: [{file, name}]}}`.
+  - `HoldoutTests.stop` carries the writer's stop; stage 7's node must escalate it.
 
 ## 2026-11-26 · E4-S1-T2 · Staging health checks; FT-07 and FT-13 (pack's definitions) · Done
 

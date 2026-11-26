@@ -420,11 +420,13 @@ class CostEntry:
     """One session's cost, for one ``costs`` row (§7.11, §7.16).
 
     ``session`` is the session's name (:func:`factory.records.schema.session_name`).
-    ``task_key`` is ``None`` for a story-level session.
+    ``task_key`` is ``None`` for a story-level session; ``story_key`` and ``task_key`` are
+    both ``None`` for a run-level one, such as the holdout test writer (decision 0087),
+    whose name is :func:`run_session_name`.
     """
 
     session: str
-    story_key: str
+    story_key: str | None
     task_key: str | None
     role: Role
     tier: str
@@ -439,7 +441,7 @@ class CostEntry:
     def from_result(
         cls,
         session: str,
-        story_key: str,
+        story_key: str | None,
         task_key: str | None,
         role: Role,
         tier: str,
@@ -468,6 +470,17 @@ def _decimal(value: float) -> Decimal:
     return Decimal(str(round(value, 6)))
 
 
+def run_session_name(run_id: uuid.UUID | str, role: Role | str, attempt: int) -> str:
+    """The ``costs.session`` of a run-level session: ``<run-uuid>/-/-/<role>/<attempt>``.
+
+    Run-level sessions save no handoff record (decision 0038), so this name is only a
+    cost row's key; :func:`factory.records.schema.parse_session` does not accept it.
+    """
+    if attempt < 1:
+        raise CostError(f"attempt must be 1 or more, got {attempt}")
+    return f"{uuid.UUID(str(run_id))}/-/-/{Role(role).value}/{attempt}"
+
+
 def record_cost(entry: CostEntry, run_id: uuid.UUID, db_session: Session) -> uuid.UUID:
     """Write ``entry`` as a ``costs`` row of run ``run_id``, once per session; flush only.
 
@@ -480,11 +493,16 @@ def record_cost(entry: CostEntry, run_id: uuid.UUID, db_session: Session) -> uui
     existing = db_session.scalar(select(Cost.id).where(Cost.session == entry.session))
     if existing is not None:
         return existing
-    story_id = db_session.scalar(
-        select(Story.id).where(Story.run_id == run_id, Story.jira_key == entry.story_key)
-    )
-    if story_id is None:
-        raise CostError(f"run {run_id} has no story {entry.story_key}")
+    story_id: uuid.UUID | None = None
+    if entry.story_key is None:
+        if entry.task_key is not None:
+            raise CostError(f"task {entry.task_key} is named without its story")
+    else:
+        story_id = db_session.scalar(
+            select(Story.id).where(Story.run_id == run_id, Story.jira_key == entry.story_key)
+        )
+        if story_id is None:
+            raise CostError(f"run {run_id} has no story {entry.story_key}")
     task_id: uuid.UUID | None = None
     if entry.task_key is not None:
         task_id = db_session.scalar(
@@ -690,6 +708,7 @@ __all__ = [
     "TimerStore",
     "database_cost_sink",
     "record_cost",
+    "run_session_name",
     "session_limit",
     "timers_path",
     "utc_now",

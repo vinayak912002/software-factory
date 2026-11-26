@@ -254,17 +254,24 @@ def serve(
     return executor.execute(request)
 
 
-def main(*, llm_factory: Callable[[LlmSettings], LLM] = build_llm) -> int:
+#: A container-side session server: the stdin request in, the outcome out.
+Serve = Callable[..., ExecutionOutcome]
+
+
+def main(
+    *, llm_factory: Callable[[LlmSettings], LLM] = build_llm, serve_with: Serve = serve
+) -> int:
     """The container's entrypoint: request on stdin, one outcome line on stdout.
 
     Everything else that writes to stdout (the SDK, tools, the MCP server's launcher) is
-    sent to stderr, so the outcome line is the only thing on the real stdout.
+    sent to stderr, so the outcome line is the only thing on the real stdout. The
+    verifier image passes its own ``serve_with`` (``factory.release.verifier.serve``).
     """
     out_fd = os.dup(1)
     os.dup2(2, 1)
     with os.fdopen(out_fd, "w", encoding="utf-8") as out:
         try:
-            outcome = serve(sys.stdin.buffer.read(), llm_factory=llm_factory)
+            outcome = serve_with(sys.stdin.buffer.read(), llm_factory=llm_factory)
         except Exception as error:
             detail = {"error": type(error).__name__, "detail": str(error)[:MAX_DETAIL_CHARS]}
             out.write(ERROR_MARKER + json.dumps(detail) + "\n")
@@ -347,6 +354,103 @@ class ContainerSession:
 
 #: The guard policy of one session, from its request (role, task, bundle).
 PolicyFor = Callable[[ExecutionRequest], GuardPolicy]
+
+
+@dataclass(frozen=True)
+class ContainerUser:
+    """The non-root user a session container runs as, and its tmpfs home."""
+
+    uid: int
+    gid: int
+    home: str
+
+
+BUILDER_USER = ContainerUser(builder_image.UID, builder_image.GID, builder_image.HOME)
+
+
+def session_docker_args(
+    session: ContainerSession,
+    *,
+    image: str,
+    network: str,
+    user: ContainerUser,
+    workdir: str,
+    command: Sequence[str],
+) -> list[str]:
+    """One session's ``docker run``: no environment, no socket, non-root, read-only."""
+    args = [
+        "docker",
+        "run",
+        "-i",
+        "--rm",
+        "--name",
+        session.name,
+        "--read-only",
+        "--tmpfs",
+        f"{builder_image.TMP}:{_TMPFS}",
+        "--tmpfs",
+        f"{user.home}:{_TMPFS},uid={user.uid},gid={user.gid},mode=0700",
+        "--network",
+        network,
+        "--user",
+        f"{user.uid}:{user.gid}",
+        "--cap-drop",
+        "ALL",
+        "--security-opt",
+        "no-new-privileges",
+        "--workdir",
+        workdir,
+    ]
+    for mount in session.mounts:
+        args += ["--mount", mount.arg()]
+    return [*args, image, *command]
+
+
+def run_container_session(
+    docker: DockerCli,
+    session: ContainerSession,
+    args: Sequence[str],
+    request: ExecutionRequest,
+    *,
+    timeout_seconds: float,
+    config: FactoryConfig,
+) -> ExecutionOutcome:
+    """Run one prepared session container and read its outcome (decision 0073).
+
+    Always removes the container; writes its scrubbed stderr to ``session.log_path``.
+    Raises :class:`SessionTimeoutError` on a timeout and :class:`ContainerStartError` when
+    Docker could not start it; a container that gave no outcome is a ``failed`` one.
+    """
+    payload = to_wire(request)
+    try:
+        result = docker.run(args, payload, timeout_seconds)
+    finally:
+        docker.remove(session.name)
+    scrubber = Scrubber.from_config(config).with_secrets(request.llm.api_key.get_secret_value())
+    # Line by line: ``Scrubber.text`` shortens long values, which would cut the log.
+    stderr = "".join(scrubber.text(line) for line in result.stderr.splitlines(keepends=True))
+    session.log_path.parent.mkdir(parents=True, exist_ok=True)
+    session.log_path.write_text(stderr, encoding="utf-8", newline="\n")
+    if result.timed_out:
+        raise SessionTimeoutError(
+            f"session container {session.name} ran past {timeout_seconds:.0f}s; removed"
+        )
+    outcome = parse_outcome(result.stdout)
+    if outcome is not None:
+        return outcome
+    if result.exit_code == DOCKER_FAILED_EXIT:
+        raise ContainerStartError(
+            f"docker could not start {session.name}: {stderr[-MAX_DETAIL_CHARS:].strip()}"
+        )
+    error = _error_line(result.stdout)
+    detail = error if error is not None else stderr[-MAX_DETAIL_CHARS:].strip()
+    return ExecutionOutcome(
+        status=SessionStatus.FAILED,
+        error_code=NO_OUTCOME_ERROR,
+        error_detail=scrubber.text(
+            f"container exited {result.exit_code} without an outcome: {detail}"
+        ),
+    )
 
 
 #: Where each code role's bundle names the files the session may edit: the implementer's
@@ -490,73 +594,31 @@ class BuilderContainerExecutor:
 
     def docker_args(self, session: ContainerSession) -> list[str]:
         """The ``docker run`` argument list: no environment, no socket, non-root, read-only."""
-        args = [
-            "docker",
-            "run",
-            "-i",
-            "--rm",
-            "--name",
-            session.name,
-            "--read-only",
-            "--tmpfs",
-            f"{builder_image.TMP}:{_TMPFS}",
-            "--tmpfs",
-            f"{builder_image.HOME}:{_TMPFS},uid={builder_image.UID},gid={builder_image.GID},mode=0700",
-            "--network",
-            self.network,
-            "--user",
-            f"{builder_image.UID}:{builder_image.GID}",
-            "--cap-drop",
-            "ALL",
-            "--security-opt",
-            "no-new-privileges",
-            "--workdir",
-            builder_image.WORKSPACE,
-        ]
-        for mount in session.mounts:
-            args += ["--mount", mount.arg()]
-        return [*args, self.image, *self.command]
+        return session_docker_args(
+            session,
+            image=self.image,
+            network=self.network,
+            user=BUILDER_USER,
+            workdir=builder_image.WORKSPACE,
+            command=self.command,
+        )
 
     # --- SessionExecutor ----------------------------------------------------------------
 
     def execute(self, request: ExecutionRequest) -> ExecutionOutcome:
         session = self.prepare(request)
-        args = self.docker_args(session)
-        payload = to_wire(request)
-        try:
-            result = self.docker.run(args, payload, self.timeout_seconds)
-        finally:
-            self.docker.remove(session.name)
-        scrubber = Scrubber.from_config(self.config).with_secrets(
-            request.llm.api_key.get_secret_value()
-        )
-        # Line by line: ``Scrubber.text`` shortens long values, which would cut the log.
-        stderr = "".join(scrubber.text(line) for line in result.stderr.splitlines(keepends=True))
-        session.log_path.parent.mkdir(parents=True, exist_ok=True)
-        session.log_path.write_text(stderr, encoding="utf-8", newline="\n")
-        if result.timed_out:
-            raise SessionTimeoutError(
-                f"session container {session.name} ran past {self.timeout_seconds:.0f}s; removed"
-            )
-        outcome = parse_outcome(result.stdout)
-        if outcome is not None:
-            return outcome
-        if result.exit_code == DOCKER_FAILED_EXIT:
-            raise ContainerStartError(
-                f"docker could not start {session.name}: {stderr[-MAX_DETAIL_CHARS:].strip()}"
-            )
-        error = _error_line(result.stdout)
-        detail = error if error is not None else stderr[-MAX_DETAIL_CHARS:].strip()
-        return ExecutionOutcome(
-            status=SessionStatus.FAILED,
-            error_code=NO_OUTCOME_ERROR,
-            error_detail=scrubber.text(
-                f"container exited {result.exit_code} without an outcome: {detail}"
-            ),
+        return run_container_session(
+            self.docker,
+            session,
+            self.docker_args(session),
+            request,
+            timeout_seconds=self.timeout_seconds,
+            config=self.config,
         )
 
 
 __all__ = [
+    "BUILDER_USER",
     "DOCKER_FAILED_EXIT",
     "ERROR_MARKER",
     "NO_OUTCOME_ERROR",
@@ -568,9 +630,11 @@ __all__ = [
     "BuilderContainerExecutor",
     "ContainerSession",
     "ContainerStartError",
+    "ContainerUser",
     "DockerCli",
     "DockerResult",
     "PolicyFor",
+    "Serve",
     "SubprocessDocker",
     "WireLlm",
     "WireRequest",
@@ -581,8 +645,10 @@ __all__ = [
     "plan_files_from_bundle",
     "resolve_schema",
     "role_tools",
+    "run_container_session",
     "schema_ref",
     "serve",
+    "session_docker_args",
     "story_policy_for",
     "to_wire",
 ]

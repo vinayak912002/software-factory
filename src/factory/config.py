@@ -365,6 +365,35 @@ class StagingConfig(_Section):
         return self
 
 
+class VerifierConfig(_Section):
+    """What the isolated holdout test writer reads besides ``holdout/`` (decision 0087).
+
+    ``api_contract`` lists pack files (relative to ``build-input/``) or ``"<file>#<heading>"``
+    sections. The orchestrator copies their exact text into ``verifier/<run-id>/api-contract/``
+    (mounted at ``/api-contract``), next to ``acceptance-criteria.json``, the pack's AC IDs
+    and their text, so the writer can map each hidden scenario to real ACs.
+    """
+
+    api_contract: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _check_entries(self) -> VerifierConfig:
+        for entry in self.api_contract:
+            file, sep, heading = entry.partition("#")
+            if sep and not heading.strip():
+                raise ValueError(f"verifier.api_contract entry {entry!r} has an empty heading")
+            _check_pack_file(file, "verifier.api_contract file")
+        return self
+
+    def entries(self) -> list[tuple[str, str | None]]:
+        """``api_contract`` as ``(file, heading or None)`` pairs, in order."""
+        pairs: list[tuple[str, str | None]] = []
+        for entry in self.api_contract:
+            file, sep, heading = entry.partition("#")
+            pairs.append((file, heading if sep else None))
+        return pairs
+
+
 class EscalationConfig(_Section):
     owner: str = Field(min_length=1)
     release_approver: str = Field(min_length=1)
@@ -407,6 +436,7 @@ class FactoryConfig(_Section):
     guards: GuardsConfig = Field(default_factory=GuardsConfig)
     test_runner: TestRunnerConfig | None = None
     staging: StagingConfig | None = None
+    verifier: VerifierConfig = Field(default_factory=VerifierConfig)
     escalation: EscalationConfig
     github: GithubConfig
     env: EnvConfig
@@ -466,6 +496,10 @@ class FactoryConfig(_Section):
 
     def holdout_dir(self) -> Path:
         return self.workspace_root / "holdout"
+
+    def holdout_snapshot_dir(self, pack_sha: str) -> Path:
+        """The run's hidden-scenario snapshot; mounted at ``/holdout`` in the verifier only."""
+        return self.holdout_dir() / _segment(pack_sha)
 
     def verifier_dir(self, run_id: str) -> Path:
         return self.workspace_root / "verifier" / _segment(run_id)

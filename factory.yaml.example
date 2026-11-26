@@ -87,6 +87,8 @@ staging:                           # stage 7, decision 0085; steps live here, no
   health: []                       # checks before the steps (decision 0086), e.g. - { name: database, command: "pg_isready -h staging-db" }
   health_retries: 3                # a failing check is tried again this many times...
   health_retry_seconds: 10         # ...this far apart; still failing = STUCK-PERMISSION
+verifier:                          # isolated holdout test writer (section 7.9, decision 0087)
+  api_contract: []                 # build-input/ files or "<file>#<heading>" sections it reads besides holdout/, e.g. "06-technical-design.md#Module layout"
 escalation:
   owner: <github-username>
   release_approver: <github-username>

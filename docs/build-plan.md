@@ -951,17 +951,17 @@ This plan covers all six epics for building the software factory. Each task is s
 ### E4-S2. Isolated verifier and holdout test writer
 
 #### E4-S2-T1. Verifier container and holdout test writer
-- **Goal:** A verifier container mounts `holdout/<pack-sha>/` and `verifier/<run-id>/` per §7.13 and calls staging over the network; it never mounts a worktree.
-- **Files:** `containers/verifier/Dockerfile`, `src/factory/agents/prompts/holdout_test_writer.md`, `src/factory/release/verifier.py`
+- **Goal:** A verifier container mounts `holdout/<pack-sha>/` and `verifier/<run-id>/` per §7.13 and calls staging over the network; it never mounts a worktree. Owner's choices 2026-11-26 (decision 0087): `/api-contract` = `factory.yaml` `verifier.api_contract` files or sections plus an AC index; the writer has no terminal and one path guard.
+- **Files:** `containers/verifier/Dockerfile`, `src/factory/agents/prompts/holdout_test_writer.md`, `src/factory/release/verifier.py`, `src/factory/agents/verifier_guard.py`, `src/factory/agents/verifier_image.py`, `hooks/guard_verifier.py`, `src/factory/config.py`, `src/factory/graph/worktree.py`, `src/factory/checks/limits.py`, `src/factory/agents/container_executor.py`, `tests/unit/test_holdout_writer.py`, `tests/integration/test_verifier_container.py`, `docs/decisions/0087-verifier-and-holdout-test-writer.md`
 - **Done when:** `docker build -t factory-verifier containers/verifier/` succeeds; the holdout test writer session in the verifier container can read `/holdout` (from `<workspace_root>/holdout/<pack-sha>/`) and `/api-contract` only (all other reads are blocked by hook); no worktree is mounted.
 - **Depends on:** E1-S5-T1, E1-S5-T2, E0-S2-T1
 - **Brief sections:** 7.9, 9, 7.13
 - **Subtasks:**
-  - [ ] Build verifier Dockerfile: same base as builder; declare mount points `/holdout` (from `<workspace_root>/holdout/<pack-sha>/`) and `/verifier` (from `<workspace_root>/verifier/<run-id>/`); no `/workspace` mount (§7.13)
-  - [ ] Write `holdout_test_writer.md` prompt (moderate tier): read `/holdout` and `/api-contract` only, write executable tests to `/verifier/tests/`, write HS-to-AC map to `/verifier/hs_to_ac_map.json`, never expose scenario text
-  - [ ] Implement `run_holdout_writer(run_id, pack_sha, config)` using workspace paths from config
-  - [ ] Verify hook blocks reads outside `/holdout` and `/api-contract`; verify no scenario text in test file content; verify no worktree mount in container run command
-  - [ ] Save no handoff record in `session_records`, so nothing from this session can reach a builder's bundle (§7.9; decision 0038); unit test: the session writes no `session_records` row
+  - [x] Build verifier Dockerfile: same base as builder; declare mount points `/holdout` (from `<workspace_root>/holdout/<pack-sha>/`) and `/verifier` (from `<workspace_root>/verifier/<run-id>/`); no `/workspace` mount (§7.13)
+  - [x] Write `holdout_test_writer.md` prompt (moderate tier): read `/holdout` and `/api-contract` only, write executable tests to `/verifier/tests/`, write HS-to-AC map to `/verifier/hs_to_ac_map.json`, never expose scenario text
+  - [x] Implement `run_holdout_writer(run_id, pack_sha, config)` using workspace paths from config (the orchestrator writes `hs_to_ac_map.json` from the writer's checked report, decision 0087)
+  - [x] Verify hook blocks reads outside `/holdout` and `/api-contract`; verify no scenario text in test file content; verify no worktree mount in container run command
+  - [x] Save no handoff record in `session_records`, so nothing from this session can reach a builder's bundle (§7.9; decision 0038); unit test: the session writes no `session_records` row
 
 #### E4-S2-T2. Hidden scenario runner and story reopening
 - **Goal:** The verifier runs the generated tests; failing scenarios trigger story reopening without exposing scenario text.

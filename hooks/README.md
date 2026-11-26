@@ -11,9 +11,11 @@ each hook command ends in `|| exit 2`.
 | `guard_network.py` | network tools, and URLs to hosts other than the package registries and the LLM proxy |
 | `guard_secrets.py` | reads of `.env` files, `*secret*` paths, `holdout/`, and the environment |
 | `guard_tests_run.py` | implementation and fix sessions running the test suite |
+| `guard_verifier.py` | verifier container only (decision 0087): any tool but `file_editor`, `glob`, `grep`, and `finish`, reads outside `/holdout`, `/api-contract`, and `/verifier/tests`, and writes outside `/verifier/tests` |
 
 Each script is a shim. The checks live in `factory.agents.guard_checks`, and the hook wiring
-in `factory.agents.guards` (`guard_hook_config()`). Each script reads the session's policy
+in `factory.agents.guards` (`guard_hook_config()`). `guard_verifier.py` is the verifier's own:
+`factory.agents.verifier_guard` (`verifier_hook_config()`), and no builder session runs it. Each script reads the session's policy
 from `/bundle/guard-policy.json`.
 
 The builder image copies this folder to `/opt/factory/hooks/`, owned by root and read-only
