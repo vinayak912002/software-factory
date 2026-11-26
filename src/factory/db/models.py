@@ -108,6 +108,8 @@ class Role(enum.StrEnum):
     DIAGNOSIS = "diagnosis"
     RETRO = "retro"
     HOLDOUT_TEST_WRITER = "holdout_test_writer"
+    #: Stage 8's evidence summary (decision 0091).
+    RELEASE_SUMMARIZER = "release_summarizer"
 
 
 class SessionStatus(enum.StrEnum):

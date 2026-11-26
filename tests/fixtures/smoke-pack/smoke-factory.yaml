@@ -49,6 +49,7 @@ models:                            # section 7.16
     retro: moderate
     implementer: cheap
     fix: cheap
+    release_summarizer: cheap       # stage 8 evidence summary (decision 0091)
   implementer_replan_tier: moderate  # used on the re-plan attempt (section 7.15)
 plan_checks:                       # section 7.4, decision 0011
   allowed_root_files:

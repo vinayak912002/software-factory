@@ -512,6 +512,53 @@ def plan_notification_path(config: FactoryConfig, run_id: str, approval_id: str)
     return github_dir(config, run_id) / "notifications" / name
 
 
+def notify_once(
+    config: FactoryConfig,
+    marker: Path,
+    issue_id: str,
+    path: Path,
+    base: dict[str, Any],
+    *,
+    notify: Callable[[FactoryConfig, str], bool],
+    now: Callable[[], datetime],
+    emit: EventSink,
+    notified_event: str,
+    id_key: str = "issue_id",
+) -> bool:
+    """Send the issue's notification unless ``marker`` shows it was sent; ``True`` if sent.
+
+    A failure or a missing webhook is an event, and the next call tries again. A sent
+    notification leaves ``marker`` (``{<id_key>, issue_ref, sent_at, message}``).
+    """
+    if marker.is_file():
+        return True
+    message = issue_message(path)
+    try:
+        sent = notify(config, message)
+    except Exception as error:  # the issue stands; the next look tries again
+        emit(
+            NOTIFICATION_FAILED_EVENT,
+            f"{issue_id}: the owner was not notified ({error})",
+            {**base, "error": type(error).__name__},
+        )
+        return False
+    if not sent:
+        emit(NOTIFICATION_SKIPPED_EVENT, f"{issue_id}: no webhook set", base)
+        return False
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    temp = marker.with_name(f".{marker.name}.tmp")
+    record = {
+        id_key: issue_id,
+        "issue_ref": str(path),
+        "sent_at": now().astimezone(UTC).isoformat(),
+        "message": message,
+    }
+    temp.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8", newline="\n")
+    temp.replace(marker)
+    emit(notified_event, f"{issue_id}: owner notified", base)
+    return True
+
+
 @dataclass
 class PlanApprovalGate:
     """The ``await_plan_approval`` node's seams for one run.
@@ -555,34 +602,18 @@ class PlanApprovalGate:
         return path
 
     def notify_once(self, run_id: str, approval_id: str, path: Path, base: dict[str, Any]) -> bool:
-        marker = plan_notification_path(self.config, run_id, approval_id)
-        if marker.is_file():
-            return True
-        message = issue_message(path)
-        try:
-            sent = self.notify(self.config, message)
-        except Exception as error:  # the issue stands; the next look tries again
-            self.emit(
-                NOTIFICATION_FAILED_EVENT,
-                f"{approval_id}: the owner was not notified ({error})",
-                {**base, "error": type(error).__name__},
-            )
-            return False
-        if not sent:
-            self.emit(NOTIFICATION_SKIPPED_EVENT, f"{approval_id}: no webhook set", base)
-            return False
-        marker.parent.mkdir(parents=True, exist_ok=True)
-        temp = marker.with_name(f".{marker.name}.tmp")
-        record = {
-            "approval_id": approval_id,
-            "issue_ref": str(path),
-            "sent_at": self.now().astimezone(UTC).isoformat(),
-            "message": message,
-        }
-        temp.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8", newline="\n")
-        temp.replace(marker)
-        self.emit(PLAN_APPROVAL_NOTIFIED_EVENT, f"{approval_id}: owner notified", base)
-        return True
+        return notify_once(
+            self.config,
+            plan_notification_path(self.config, run_id, approval_id),
+            approval_id,
+            path,
+            base,
+            notify=self.notify,
+            now=self.now,
+            emit=self.emit,
+            notified_event=PLAN_APPROVAL_NOTIFIED_EVENT,
+            id_key="approval_id",
+        )
 
     def __call__(self, task_key: str, plan_round: int) -> OwnerApproval | None:
         approval_id = f"{task_key}.plan-{plan_round}"
@@ -646,6 +677,7 @@ __all__ = [
     "check_issue",
     "find_answer",
     "last_reminder",
+    "notify_once",
     "parse_answer",
     "plan_notification_path",
     "poll_for_answer",

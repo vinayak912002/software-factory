@@ -293,13 +293,19 @@ class ReleaseSpec(_Spec):
     staging_result: str = Field(min_length=1)
     open_escalations: list[str] = Field(default_factory=list)
     summary: str | None = None
+    #: The evidence pack's verdicts, one ``name: value`` line each (decision 0091).
+    verdicts: list[str] = Field(default_factory=list)
+    #: The evidence pack's ``facts_hash``: the pack this round asks about.
+    evidence_hash: str | None = None
+    #: Jira story keys a no-go may name to reopen them (decision 0091).
+    story_keys: list[str] = Field(default_factory=list)
 
     @field_validator("release_id", "run_id")
     @classmethod
     def _segment(cls, value: str) -> str:
         return _safe_segment(value, "ID")
 
-    @field_validator("open_escalations")
+    @field_validator("open_escalations", "verdicts", "story_keys")
     @classmethod
     def _lists(cls, value: list[str]) -> list[str]:
         return _clean(value, "a list")
@@ -455,6 +461,8 @@ def release_body(spec: ReleaseSpec, approver: str) -> str:
         "## Open escalations",
         _bullets(spec.open_escalations),
     ]
+    if spec.verdicts:
+        lines += ["", "## Verdicts", _bullets(spec.verdicts)]
     if spec.summary:
         lines += ["", "## Summary", spec.summary]
     lines += [
@@ -463,6 +471,13 @@ def release_body(spec: ReleaseSpec, approver: str) -> str:
         f"Comment as {approver} with `go` or `no-go: <reason>`, then close this issue."
         " Other comments are ignored.",
     ]
+    if spec.story_keys:
+        lines += [
+            "",
+            "A `no-go` reopens the stories its reason names by key"
+            f" ({', '.join(f'`{k}`' for k in spec.story_keys)}) and builds them again."
+            " A `no-go` that names none of them ends the run.",
+        ]
     return "\n".join(lines) + "\n"
 
 

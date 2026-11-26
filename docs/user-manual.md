@@ -36,7 +36,7 @@ The factory builds an application from two inputs:
 
 For each story it writes tests, gets them reviewed and locks them. Then it builds each task through four fresh agent sessions (research, plan, critique, implement), runs the locked tests, reviews the whole story as a pull request, and merges it. Every decision about *what happens next* is made in code, never by a model. Agents only report results.
 
-People step in only when the factory **escalates** (it is stuck and needs a decision), when a **high-risk plan** needs approval, and **(planned)** at the production go or no-go.
+People step in only when the factory **escalates** (it is stuck and needs a decision), when a **high-risk plan** needs approval, and at the production **go or no-go**.
 
 ### The cycle
 
@@ -50,7 +50,7 @@ People step in only when the factory **escalates** (it is stuck and needs a deci
 | 5. Build (RPI) | Per task: research, plan, critique, implement, test run | Critique passes; locked tests and checks pass | Yes |
 | 6. Verify and merge | Code review, fix rounds, traceability, PR, merge | Review clean, tests pass, traceable | Yes |
 | 7. Staging | Deploy to staging; hidden scenarios run in isolation | All hidden scenarios pass | Planned (E4) |
-| 8. Evidence and go/no-go | Evidence pack, then your decision | Release approver says `go` | Evidence pack built (E4-S3-T1); go/no-go planned (E4-S4) |
+| 8. Evidence and go/no-go | Evidence pack, then your decision | Release approver says `go` | Yes (E4-S3-T1, E4-S4-T1) |
 | 9. Production | Live release with rollback watch | 30 minutes within rollback limits | Planned (E4) |
 | 10. Close | Retro session: lessons and pack change requests | Run marked complete | Planned (E4) |
 
@@ -65,7 +65,7 @@ You:
 3. Start the supporting services and run `factory check` until it prints `READY`.
 4. Start a run.
 5. **Answer escalations** and **approve high-risk plans** on GitHub issues (or their dry-run files).
-6. **(Planned)** Give the production `go` or `no-go`.
+6. As release approver, give the production `go` or `no-go: <reason>` (section 9.2).
 
 The factory never:
 
@@ -428,9 +428,13 @@ After staging and the hidden scenarios, the factory builds the run's **evidence 
 - a **traceability table**: one row per requirement (BR) and AC, with the AC's stories, tasks, commits, tests, result (`pass`, `fail`, `missing`, `not passing`, `not planned`, or `no AC`), and hidden scenarios;
 - the run's decisions (your answers) and escalations, and any other report under `reports/` (cost, scans).
 
-On top is a summary that always starts with **`AI-written summary (not evidence):`**. It is the only part written by a model, and it is not evidence. Until stage 8's node runs a summary session (E4-S4), it reads `not available`.
+On top is a summary that always starts with **`AI-written summary (not evidence):`**. It is the only part written by a model, and it is not evidence. It comes from one read-only session of the `release_summarizer` role (cheap tier by default; its only tool is `read_file`, on a bundle of the pack's facts), costed to the run. If that session fails `attempts_per_check` times, the summary reads `not available` and the pack is still written (decision 0091).
 
 The pack is written to `runs/<run>/reports/evidence/` (`pack.json`, `evidence.md`, and `files/` with copies of the sources). The same files go to `evidence/<run-id>/` in the app clone, committed alone on `app_default_branch` (`evidence: run <run-id>`); nothing is pushed. If a required artifact is missing (no successful staging deploy, no hidden-scenario report, a story not merged, no run plan), the pack is not written and the error names each one. If the run has more than one hidden-scenario report, the caller names the one to use. Building the pack again with the same facts reuses it.
+
+### 8.6 Go or no-go (stage 8)
+
+With the pack written, the factory opens a **`factory-release`** issue, `release-<n>`, assigned to `escalation.release_approver` (decision 0091). It holds the commit and image digest on staging, the staging result (deploy, steps, health checks, hidden scenarios passed), the pack's verdicts, any open escalations, the AI-written summary, the path of `evidence/<run-id>/evidence.md` in the app repository, and the run's story keys. A notice goes to `NOTIFY_WEBHOOK_URL` once, if set. The run then stops at this stage until the issue has a valid answer (section 9.2), and resumes there to look again. Release issues get no reminders. How to answer and what each answer does are in sections 9.2 and 9.4.
 
 ## 9. When the factory needs you
 
@@ -448,7 +452,7 @@ When work stops, the factory:
 |---|---|---|
 | `factory-escalation` | The factory is stuck | `escalation.owner` |
 | `factory-plan-approval` | A high-risk plan passed the critic | `escalation.owner` |
-| `factory-release` (planned) | Production go or no-go | `escalation.release_approver` |
+| `factory-release` | Production go or no-go | `escalation.release_approver` |
 
 ### 9.2 How to answer
 
@@ -461,7 +465,7 @@ An answer counts only if **all three** hold:
    |---|---|
    | Escalation | `Answer: <your answer>` |
    | Plan approval | `pass` · `revise: <feedback>` · `block: <reason>` |
-   | Release (planned) | `go` · `no-go: <reason>` |
+   | Release | `go` · `no-go: <reason>` |
 
 3. **You close the issue after commenting.** An answer left on an open issue is not read yet.
 
@@ -475,7 +479,7 @@ Issues are JSON files under `<workspace_root>/runs/<run>/github/`:
 |---|---|
 | `issues/<escalation-id>.json` | Escalations |
 | `plan-approvals/<task>.plan-<round>.json` | Plan approvals |
-| `releases/` | Go or no-go (planned) |
+| `releases/release-<n>.json` | Go or no-go, one per round |
 | `prs/<story>.json` | Pull requests |
 | `notifications/` | Notices sent |
 
@@ -485,6 +489,11 @@ To answer, edit the file: set `answer` to `{"author": "<your login>", "body": "A
 
 - **Escalation:** the answer is saved as `docs/decisions/<escalation-id>.md` in the story's branch and in the `decisions` table, added to later bundles for that story, the task's attempt count is reset, and the task resumes from its checkpoint at the right step (e.g. back to `implement` after a test-run retry limit, back to `plan` after a critic block).
 - **Plan approval:** `pass` lets implementation start; `revise: <feedback>` sends the plan back to the planner with your feedback; `block: <reason>` escalates the task.
+- **Release (decision 0091):**
+  - `go`: the run goes on to production, which deploys the evidence pack's commit and image digest (never a newer `main`).
+  - `no-go: <reason>` that names one or more of the run's **story keys** (for example `no-go: SMOKE-2 rounds -40 wrong`): those stories are reopened (`needs_rebuild`) and built again; after they are done, a new evidence pack and a new round (`release-2`, …) follow. Keys are matched exactly. Other keys of the same project in the reason (a task key, say) are listed as ignored, and a named story that is waiting on its own escalation is skipped.
+  - `no-go: <reason>` that reopens no story ends the run (`stopped`).
+  - Either way the answer goes to the `decisions` table and to `docs/decisions/<escalation-id>.md`, committed alone on `main` in the app clone, and the round's outcome is saved as `runs/<run>/release/release-<n>.json`.
 - If your answer means a pack document must change, change the pack through a pull request and run `factory check` again before resuming.
 
 ### 9.5 Stop codes
@@ -536,6 +545,8 @@ The factory repository never holds generated app code or run output. The app liv
     reports/hidden-scenarios/       <label>.json per hidden-scenario run: each HS ID, expected, actual, passed; reopened stories
     reports/evidence/               the evidence pack: pack.json, evidence.md, files/ (copies of its sources)
     staging/checkout/               the merged app, checked out for the staging steps
+    release/release-<n>.json        each go/no-go round's recorded answer and outcome
+    release/summary/                the evidence summary sessions' bundles and results
   holdout/<pack-sha>/               read-only copy of the pack's holdout/ (only the verifier mounts it)
   verifier/<run>/
     api-contract/                   what the holdout test writer reads besides holdout/
@@ -568,8 +579,8 @@ Model tiers (defaults):
 | Tier | Roles | Model |
 |---|---|---|
 | strong | critic, test reviewer | `claude-opus-5-5` |
-| moderate | researcher, planner, test writer, code reviewer, diagnosis, retro | `claude-sonnet-5-5` |
-| cheap | implementer, fix | `claude-haiku-5-5` |
+| moderate | researcher, planner, test writer, holdout test writer, code reviewer, diagnosis, retro | `claude-sonnet-5-5` |
+| cheap | implementer, fix, release summarizer | `claude-haiku-5-5` |
 
 The tier names are what the factory asks for; the proxy decides which backend model actually answers (`containers/llm-proxy/config.yaml`). Cost is taken from the agent SDK's metrics, or computed from tokens and `price_per_mtok`. Each session's proxy key has a spend limit equal to what is left of the task budget, and any mismatch between SDK and proxy cost is logged.
 

@@ -54,7 +54,7 @@ def test_upgrade_creates_all_tables_and_downgrade_drops_them(engine: Engine) -> 
     command.upgrade(cfg, "head")
     try:
         assert _factory_tables(engine) == set(metadata.tables)
-        assert _version(engine) == "0007"
+        assert _version(engine) == "0008"
         with engine.connect() as conn:
             rows = conn.execute(
                 text(
@@ -102,6 +102,9 @@ def test_upgrade_creates_all_tables_and_downgrade_drops_them(engine: Engine) -> 
             {"name": u["name"], "column_names": u["column_names"]}
             for u in inspect(engine).get_unique_constraints("decisions")
         ]
+
+        command.downgrade(cfg, "-1")
+        assert _version(engine) == "0007"
 
         command.downgrade(cfg, "-1")
         assert _version(engine) == "0006"
@@ -366,6 +369,52 @@ def test_upgrade_allows_needs_rebuild_and_downgrade_reverts_it(engine: Engine) -
     finally:
         with engine.begin() as conn:
             conn.execute(text("DELETE FROM stories"))
+            conn.execute(text("DELETE FROM runs"))
+        command.downgrade(cfg, "base")
+    assert _factory_tables(engine) == set()
+
+
+def test_upgrade_allows_the_release_summarizer_role_and_downgrade_removes_it(
+    engine: Engine,
+) -> None:
+    """0008 adds ``release_summarizer`` to ``costs.role`` and ``session_records.role``; its
+    downgrade deletes that role's rows (decision 0091)."""
+    cfg = Config(str(ALEMBIC_INI))
+    command.upgrade(cfg, "0007")
+    insert = (
+        "INSERT INTO costs (id, session, run_id, role, tier, model, input_tokens,"
+        " output_tokens, cost_usd, cost_method)"
+        " VALUES (:id, :session, :run, :role, 'cheap', 'm', 0, 0, 0.01, 'sdk')"
+    )
+
+    def cost(role: str, n: int) -> dict[str, str]:
+        return {
+            "id": str(uuid.uuid4()),
+            "session": f"{RUN_ID}/-/-/{role}/{n}",
+            "run": RUN_ID,
+            "role": role,
+        }
+
+    try:
+        with engine.begin() as conn:
+            conn.execute(
+                text("INSERT INTO runs (id, status) VALUES (:id, 'running')"), {"id": RUN_ID}
+            )
+        with pytest.raises((DataError, IntegrityError)), engine.begin() as conn:
+            conn.execute(text(insert), cost("release_summarizer", 1))
+        command.upgrade(cfg, "head")
+        with engine.begin() as conn:
+            conn.execute(text(insert), cost("release_summarizer", 1))
+            conn.execute(text(insert), cost("diagnosis", 1))
+        with pytest.raises(IntegrityError), engine.begin() as conn:
+            conn.execute(text(insert), cost("summarizer", 1))
+        command.downgrade(cfg, "0007")
+        with engine.connect() as conn:
+            roles = conn.execute(text("SELECT role FROM costs")).scalars().all()
+        assert roles == ["diagnosis"]
+    finally:
+        with engine.begin() as conn:
+            conn.execute(text("DELETE FROM costs"))
             conn.execute(text("DELETE FROM runs"))
         command.downgrade(cfg, "base")
     assert _factory_tables(engine) == set()

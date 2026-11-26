@@ -28,7 +28,8 @@ This plan covers all six epics for building the software factory. Each task is s
 | Smoke-pack FT-05 passes | E3-S7-T2 |
 | Smoke-pack FT-06 passes | E3-S7-T2 |
 | Smoke-pack FT-10 passes | E3-S3-T1 |
-| FT-01 on the input pack reaches go or no-go | E4-S4-T1 |
+| FT-01 on the smoke pack reaches go or no-go | E4-S4-T1 |
+| FT-01 on the input pack reaches go or no-go | E4-S4-T2 |
 | FT-07 passes | E4-S1-T2 |
 | FT-11 passes | E4-S2-T3 |
 | FT-12 passes | E4-S5-T2 |
@@ -1011,16 +1012,28 @@ This plan covers all six epics for building the software factory. Each task is s
 #### E4-S4-T1. Release issue and go/no-go handling
 - **Goal:** The factory creates a `factory-release` issue, waits for `go` or `no-go: <reason>` from the release approver, and handles both.
 - **Files:** `src/factory/release/gate.py`, `tests/unit/test_release_gate.py`, `tests/fault_injection/test_ft01.py`
-- **Done when:** `uv run pytest tests/unit/test_release_gate.py` passes; dry-run writes release issue JSON to `<workspace_root>/runs/<run-id>/github/releases/`; FT-01 (no changes to pack) on the input pack reaches this gate with no escalations.
+- **Done when:** `uv run pytest tests/unit/test_release_gate.py` passes; dry-run writes release issue JSON to `<workspace_root>/runs/<run-id>/github/releases/`; FT-01 (no changes to pack) on the smoke pack reaches this gate with no escalations (`uv run pytest tests/fault_injection/test_ft01.py`). Plan change 2026-11-27 (decision 0091): the input pack's FT-01 run moved to E4-S4-T2.
 - **Depends on:** E4-S3-T1, E2-S4-T2, E2-S4-T3
 - **Brief sections:** 7.10, 7.13
 - **Subtasks:**
-  - [ ] Wire a model session as `build_evidence(..., summarize=)` (decision 0090: the owner chose a seam in E4-S3-T1; the session's role, tier, and cost are the owner's to approve)
-  - [ ] Implement `create_release_gate(run_id, evidence_path, config)`: create release issue with evidence summary; dry-run writes to `<workspace_root>/runs/<run-id>/github/releases/`
-  - [ ] Accept only `go` or `no-go: <reason>` from `release_approver`; ignore all other comments
-  - [ ] On `go`: proceed to production deploy node
-  - [ ] On `no-go`: write reason to `decisions`; reopen named stories or end the run
-  - [ ] FT-01 integration test: clean input pack, run to staging, assert release gate issue created at correct workspace path
+  - [x] Wire a model session as `build_evidence(..., summarize=)` (decision 0091: the owner chose a new cheap read-only role, `release_summarizer`, migration 0008)
+  - [x] Implement `create_release_gate(run_id, evidence_path, config)` (decision 0091: `session_factory` and seams added): create release issue with evidence summary; dry-run writes to `<workspace_root>/runs/<run-id>/github/releases/`
+  - [x] Accept only `go` or `no-go: <reason>` from `release_approver`; ignore all other comments
+  - [x] On `go`: proceed to production deploy node
+  - [x] On `no-go`: write reason to `decisions`; reopen named stories or end the run (decision 0091: the run's story keys named in the reason are reopened; none → the run ends)
+  - [x] FT-01 integration test: clean smoke pack, run to staging, assert release gate issue created at correct workspace path (plus an opt-in real summary session)
+
+#### E4-S4-T2. FT-01 on the input pack (plan change, decision 0091)
+- **Goal:** The factory runs on an unmodified copy of the input pack with real agents and reaches the go or no-go gate, as the pack's `factory-tests/FT-01.md` defines.
+- **Files:** `tests/fault_injection/test_ft01.py` (a real-agent variant for the configured pack), `factory.yaml.example` (documented `staging` and `verifier` examples, if they change)
+- **Done when:** `factory check` prints `READY`; the real-agent FT-01 run on the input pack reaches the gate with no escalation; all of the pack's ACs pass; none of `STUCK-CONFLICT`, `STUCK-MISSING-INFO`, `STUCK-RETRY-LIMIT` appears; the run's cost report is recorded.
+- **Depends on:** E4-S4-T1
+- **Brief sections:** 7.9, 7.10, 7.16
+- **Subtasks:**
+  - [ ] Agree the input pack's `staging` steps, health checks, and `verifier.staging_url` with the owner (their values; release plan prose is not used as commands)
+  - [ ] Agree the run's budget and model tiers with the owner before any real session
+  - [ ] Run the real-agent build to the gate; record cost and any escalations
+  - [ ] Fix what the run finds, each fix in its own decision record if it changes behavior
 
 ---
 
@@ -1149,11 +1162,11 @@ This plan covers all six epics for building the software factory. Each task is s
 ### E5-S5. Parallel stories (run last; decision 0072)
 
 #### E5-S5-T1. Parallel story execution (formerly E3-S7-T1)
-- **Order (plan change, decisions 0071, 0072):** the last task of the plan, after the factory has run on the real input pack with real model output (FT-01, E4-S4-T1; full fault suite, E5-S1-T2). Until then the factory builds one story at a time, end to end.
+- **Order (plan change, decisions 0071, 0072):** the last task of the plan, after the factory has run on the real input pack with real model output (FT-01, E4-S4-T2 since decision 0091; full fault suite, E5-S1-T2). Until then the factory builds one story at a time, end to end.
 - **Goal:** The graph runs up to `stories_in_progress` stories in parallel using LangGraph's map-reduce or parallel branch pattern.
 - **Files:** `src/factory/graph/builder.py`, `src/factory/graph/nodes.py`, `tests/unit/test_parallel_stories.py`
 - **Done when:** `uv run pytest tests/unit/test_parallel_stories.py` passes; three stories run concurrently with FakeAgentRunner; a story slot freed by escalation is immediately filled by the next ready story.
-- **Depends on:** E3-S5-T2, E2-S1-T2, E4-S4-T1, E5-S1-T2, E5-S4-T1
+- **Depends on:** E3-S5-T2, E2-S1-T2, E4-S4-T2, E5-S1-T2, E5-S4-T1
 - **Brief sections:** 7.1
 - **Subtasks:**
   - [ ] Implement story slot manager: `available_slots = stories_in_progress - active_story_count`

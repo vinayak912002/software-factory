@@ -6,10 +6,57 @@
 | E1 | Done | 16 of 16 |
 | E2 | Done | 13 of 13 |
 | E3 | Done | 13 of 13 |
-| E4 | In progress | 6 of 10 |
+| E4 | In progress | 7 of 11 |
 | E5 | Not started | 0 of 6 |
 
-Next task: E4-S4-T1
+Next task: E4-S4-T2
+
+---
+
+## 2026-11-27 · E4-S4-T1 · Release issue and go/no-go handling · Done
+
+- Commit: see the "E4-S4-T1 done: go or no-go gate and evidence summary session" commit
+- Owner's choices (decision 0091):
+  - the summary is a new cheap read-only role, `release_summarizer`;
+  - run story keys named in a `no-go` reason reopen those stories, and a no-go that names none ends the run;
+  - FT-01 runs on the smoke pack now, and the input pack's FT-01 is a new task. **Plan change:** E4-S4-T2 is added, and E4 now has 11 tasks.
+- Built:
+  - `release/summary.py`: `SessionSummarizer`.
+    - Role `release_summarizer` (cheap). Migration 0008 widens the `session_role` and `cost_role` checks. The role is in all three configs, including the git-ignored local `factory.yaml`.
+    - Its only tool is `read_file`, and nothing is editable.
+    - Up to `attempts_per_check` tries, then `not available`. A summary that writes the label itself is refused.
+    - Run-level cost. Prompt `prompts/release_summarizer.md`.
+  - `release/gate.py`:
+    - `create_release_gate` opens round `release-<n>`: `runs/<run>/github/releases/release-<n>.json`, plus a `release` escalation row and one notification.
+    - `check_release` and `record_release_answer` write the decision row, `docs/decisions/<id>.md` in the app clone, and `runs/<run>/release/release-<n>.json`.
+    - `make_evidence_gate_node` routes `go` → `production`, `reopen` → `build`, `end` → `stopped`. With no answer the run is `stopped` and resumes with `Command(goto="evidence_gate")`.
+  - `ReleaseSpec` gains `verdicts`, `evidence_hash`, and `story_keys`. `poll.notify_once` is shared with plan approvals. `StageUpdate.reopened` is new.
+- Checks:
+  - `uv run pytest tests/unit/test_release_gate.py` → 21 passed.
+  - `uv run pytest tests/fault_injection/test_ft01.py` → 1 passed, 1 skipped (opt-in). The full smoke stage graph stops at the gate with only `release-1` open: no other escalation, all 4 ACs `pass`, every verdict true. Then `go` → `production` → `close`, and the decision carries the pack's commit and digest.
+  - Opt-in real summary session (`FACTORY_TEST_REAL_AGENTS=1 ... -k real_summary`) → 1 passed. One `release_summarizer` session on `claude-haiku-5-5`, 0.0025 USD; the labeled summary was accurate. It ran twice (the second run was only to print the text), about 0.005 USD in total. The builder and verifier images were rebuilt first.
+  - `FACTORY_TEST_DATABASE_URL` set: `pytest tests/integration/test_migrations.py` → 7 passed, including a new 0008 test. The dev DB was upgraded to 0008, and `alembic check` reports no new operations.
+  - Mutation checks: all 4 caught, each file restored byte for byte. They were:
+    - reopen treated as end (3 tests fail);
+    - the node rebuilds the pack on every look (5);
+    - the summary may write its own label (1);
+    - task keys counted as stories (2).
+  - **Full `uv run pytest` → 2019 passed, 32 skipped (opt-in), 674 s.**
+  - `ruff check src/`, `ruff format --check src/`, and strict `mypy src/` are clean, as is strict mypy on the two new test files.
+  - `factory check` → `READY`; the smoke-pack check → `READY`; `validate_pack.py` → `READY`.
+- Issues found: none in earlier code.
+- Files changed: src/factory/release/{gate,summary}.py, src/factory/agents/prompts/release_summarizer.md, src/factory/db/migrations/versions/0008_release_summarizer_role.py, src/factory/{config.py,db/models.py,agents/container_executor.py,escalation/github_issues.py,escalation/poll.py,graph/nodes.py}, factory.yaml.example, tests/fixtures/smoke-pack/smoke-factory.yaml, tests/unit/test_release_gate.py, tests/fault_injection/test_ft01.py, tests/integration/test_migrations.py, docs/decisions/0091-release-gate-and-summary-session.md, docs/build-plan.md, docs/user-manual.md, CLAUDE.md, docs/build-progress.md.
+- Open questions: the "flag if wrong" items in decision 0091.
+  - A guard block on the summary is an event, not an escalation.
+  - `go` is also written to `decisions`.
+  - One round is answered before the next opens.
+  - No staging stage node exists, so stage 7 is wired test-side.
+  - The real variant makes only the summary session real.
+- Notes for the next task (E4-S4-T2, FT-01 on the input pack):
+  - First ask the owner for the Rust pack's `staging` section (steps, health checks, image, network) and `verifier.staging_url`, plus the budget and tiers for a real 49-AC build. The proxy still routes every tier to Haiku (decision 0083).
+  - There is no `staging` stage node yet: FT-01's `ReleaseFactory.staging` is the template.
+  - The release gate needs the scenario label the stage-7 run used (`scenario_label=`) once a run has more than one report.
+  - E4-S5-T1 (production) depends only on E4-S4-T1, so it can go first if the owner prefers. Production must use `ReleaseDecision.commit_sha` and `image_digest`.
 
 ---
 

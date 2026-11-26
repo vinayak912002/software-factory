@@ -36,6 +36,7 @@ ROLES: frozenset[str] = frozenset(
         "diagnosis",
         "retro",
         "holdout_test_writer",
+        "release_summarizer",
     }
 )
 

@@ -50,6 +50,8 @@ class StageUpdate(TypedDict):
     stories: NotRequired[dict[str, StoryState]]
     tasks: NotRequired[dict[str, TaskState]]
     escalations: NotRequired[dict[str, EscalationRef]]
+    #: Story keys sent back to ``build`` (a no-go that reopens stories, decision 0091).
+    reopened: NotRequired[list[str]]
 
 
 class Node(Protocol):

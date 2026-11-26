@@ -223,6 +223,7 @@ ROLE_TOOLS: dict[Role, Callable[[], list[Tool]]] = {
     Role.DIAGNOSIS: _tools("factory.escalation.diagnosis", "read_only_tools"),
     Role.TEST_WRITER: _tools("factory.rpi.implement", "implement_tools"),
     Role.TEST_REVIEWER: _tools("factory.rpi.research", "research_tools"),
+    Role.RELEASE_SUMMARIZER: _tools("factory.release.summary", "summary_tools"),
 }
 
 
