@@ -309,7 +309,7 @@ _ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
 class StagingStep(_Section):
-    """One staging step: a name (``migrate``) and the command it runs under ``sh -c``."""
+    """One staging step or health check: a name (``migrate``) and its ``sh -c`` command."""
 
     name: str = Field(pattern=r"^[a-z0-9][a-z0-9-]*$")
     command: str = Field(min_length=1)
@@ -324,6 +324,12 @@ class StagingConfig(_Section):
     ``digest_command``'s last output line names the build; a deploy whose digest matches
     the last successful one is skipped. ``env`` lists variable *names*; their values are
     passed from the orchestrator's environment and never written to a file or argument.
+    Every name must be set (and not empty) before a deploy starts (decision 0086).
+
+    ``health`` checks (decision 0086) run before the steps, each in its own container like
+    a step: a staging database or service the deploy needs. A check that fails is tried
+    again up to ``health_retries`` more times, ``health_retry_seconds`` apart; one still
+    failing stops the deploy with ``STUCK-PERMISSION`` (§7.10).
     """
 
     digest_command: str = Field(min_length=1)
@@ -332,6 +338,9 @@ class StagingConfig(_Section):
     timeout_seconds: int = Field(default=900, gt=0)
     network: str = Field(default="none", min_length=1)
     env: list[str] = Field(default_factory=list)
+    health: list[StagingStep] = Field(default_factory=list)
+    health_retries: int = Field(default=3, ge=0, le=20)
+    health_retry_seconds: float = Field(default=10.0, ge=0, le=600)
 
     @model_validator(mode="after")
     def _check(self) -> StagingConfig:
@@ -339,6 +348,10 @@ class StagingConfig(_Section):
         duplicates = sorted({n for n in names if names.count(n) > 1})
         if duplicates:
             raise ValueError(f"staging.steps: duplicate step names {duplicates}")
+        checks = [check.name for check in self.health]
+        duplicates = sorted({n for n in checks if checks.count(n) > 1})
+        if duplicates:
+            raise ValueError(f"staging.health: duplicate check names {duplicates}")
         if "digest" in names:
             raise ValueError("staging.steps: 'digest' is reserved for digest_command")
         bad = [n for n in self.env if not _ENV_NAME.fullmatch(n)]

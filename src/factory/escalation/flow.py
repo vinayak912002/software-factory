@@ -43,6 +43,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from factory.agents.runner import AgentRunner
+from factory.checks.fingerprints import error_fingerprint
 from factory.checks.limits import CostSink
 from factory.config import FactoryConfig
 from factory.db.models import Attempt, Escalation
@@ -76,6 +77,13 @@ NOTIFICATION_SKIPPED_EVENT = "notification_skipped"
 _STEP_ORDER = ("research", "plan", "critique", "implement")
 _SESSION_FILE = re.compile(r"(?P<step>research|plan|critique|implement)-(?P<n>[0-9]+)\.json")
 _TEST_FILE = re.compile(r"tests-(?P<source>attempt-[0-9]+)\.json")
+_REVISION_FILE = re.compile(r"revision-(?P<round>[0-9]+)-(?P<source>[a-z]+)\.json")
+#: Who asked for each revision, by the ``source`` in its file name.
+_REVISION_SOURCES = {
+    "structure": "the plan structure check",
+    "critic": "the critic",
+    "owner": "the owner",
+}
 _ATTEMPT = re.compile(r"attempt-(?P<n>[0-9]+)")
 
 Diagnose = Callable[[EscalationRequest], str]
@@ -156,17 +164,50 @@ def _sessions(rpi: Path) -> list[str]:
     return [line for _, _, line in sorted(found)]
 
 
+def revision_fingerprint(findings: Sequence[Mapping[str, Any]]) -> str:
+    """The fingerprint of one revision's findings: the same failure gives the same value.
+
+    The findings' ``cites: text`` lines, sorted, through :func:`error_fingerprint`.
+    """
+    lines = sorted(f"{f.get('cites', '')}: {f.get('text', '')}" for f in findings)
+    return error_fingerprint("\n".join(lines))
+
+
+def _revisions(rpi: Path) -> list[str]:
+    """One line per planning round sent back for revision, in round order (decision 0086).
+
+    Each names who asked, the findings' fingerprint (12 hex digits), and the findings.
+    """
+    found: list[tuple[int, str]] = []
+    if rpi.is_dir():
+        for path in rpi.glob("revision-*.json"):
+            match = _REVISION_FILE.fullmatch(path.name)
+            if not match:
+                continue
+            findings = [f for f in _read_json(path).get("findings") or [] if isinstance(f, dict)]
+            source = match.group("source")
+            who = _REVISION_SOURCES.get(source, source)
+            texts = "; ".join(f"{f.get('cites', '?')}: {f.get('text', '')}" for f in findings)
+            line = (
+                f"plan round {match.group('round')}: {who} asked for a revision "
+                f"(fingerprint {revision_fingerprint(findings)[:12]}): {texts or 'no findings'}"
+            )
+            found.append((int(match.group("round")), line))
+    return [line for _, line in sorted(found)]
+
+
 def what_was_tried(
     config: FactoryConfig,
     request: EscalationRequest,
     attempts: Mapping[str, Sequence[str]],
 ) -> list[str]:
-    """One entry per failed attempt, or one per RPI session when no test run failed.
+    """One entry per failed attempt, or the planning rounds and sessions when no test ran.
 
     An attempt is a failed test run (``attempt-<n>``): its failed checks come from the
     ``attempts`` rows (``attempts``), or from the saved test run when no row names it, and
     its log from the saved test run. A stop before any test run failed (a critic block, a
-    question, a limit) lists the task's sessions instead.
+    question, a limit, a revise cap) lists each planning round sent back for revision,
+    with its findings and their fingerprint, then the task's sessions (decision 0086).
     """
     rpi = config.rpi_dir(request.run_id, request.story_key, request.task_key)
     runs = _test_runs(rpi)
@@ -183,7 +224,7 @@ def what_was_tried(
         if run.get("log"):
             entry += f" (log: {run['log']})"
         entries.append(entry)
-    return entries or _sessions(rpi)
+    return entries or [*_revisions(rpi), *_sessions(rpi)]
 
 
 # --- blocked work -----------------------------------------------------------------------

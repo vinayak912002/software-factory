@@ -836,13 +836,16 @@ class _Chain:
         counts: bool = True,
         **extra: Any,
     ) -> RpiUpdate:
-        """Send the plan back to the planner with ``findings``, or escalate at the cap."""
+        """Send the plan back to the planner with ``findings``, or escalate at the cap.
+
+        The ``revision-<round>-<source>.json`` file is written either way: at the cap it is
+        the last round of the retry history the escalation lists, and the plan a resumed
+        chain revises (decision 0086).
+        """
         count = state["revise_count"] + (1 if counts else 0)
         signal = retry_limit(
             count, self.limit, f"{count} revise verdicts in planning cycle {state['plan_cycle']}"
         )
-        if counts and signal is not None:
-            return self.stop(state, signal, revise_count=count, **extra)
         previous = self.output(state["plan"]) if state["plan"] else None
         path = self.rpi_dir(state) / f"revision-{state['plan_round']}-{source}.json"
         _write_json(
@@ -854,6 +857,8 @@ class _Chain:
                 "findings": findings,
             },
         )
+        if counts and signal is not None:
+            return self.stop(state, signal, revise_count=count, revision=self.rel(path), **extra)
         return {"revise_count": count, "revision": self.rel(path), "next_step": "plan", **extra}
 
     def committed(

@@ -14,15 +14,24 @@ steps (``cargo publish``, a GitHub release) that must never run at staging.
    the digest.
 3. Skips the deploy when the digest matches ``reports/staging/current.json``, the run's
    last successful deploy. The current record comes back with ``reused=True``.
-4. Otherwise cleans the checkout and runs each step in order. Each step runs in a fresh
+4. Otherwise cleans the checkout and runs each ``staging.health`` check (decision 0086),
+   in a container like a step. A failing check is tried again up to
+   ``staging.health_retries`` more times, ``staging.health_retry_seconds`` apart. One that
+   still fails records the deploy as ``unavailable``, runs no step, and raises
+   :class:`StagingUnavailableError` (``STUCK-PERMISSION``, §7.10).
+5. Then runs each step in order. Each step runs in a fresh
    container of ``staging.image``, on ``staging.network``, with the checkout at
    ``/workspace``. It gets the variables named in ``staging.env``, passed by name only.
    A step that fails or times out halts the deploy, and the later steps are recorded as
    ``skipped``.
-5. Writes ``reports/staging/deploy-<n>.json`` (``factory-staging-deploy/1``) and its log
+6. Writes ``reports/staging/deploy-<n>.json`` (``factory-staging-deploy/1``) and its log
    ``deploy-<n>.log``. The log is scrubbed of the factory's secrets and the staging
    variables' values. After a full pass it also writes ``current.json``. E4-S3-T1 copies
    these files into ``evidence/``.
+
+Before any of this, every variable named in ``staging.env`` must be set and not empty in
+``environ``. A missing one raises :class:`StagingUnavailableError` naming it (never its
+value), and nothing runs or is recorded (decision 0086).
 
 A rerun is safe (§7.1). A deploy that finished is reused when its digest matches. A
 deploy that was cut off before its record was written reuses the same number.
@@ -34,7 +43,7 @@ import json
 import os
 import subprocess
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
@@ -42,7 +51,8 @@ from typing import Any, Literal
 
 from factory.agents import builder_image
 from factory.checks.limits import Now, utc_now
-from factory.config import FactoryConfig, StagingConfig
+from factory.config import FactoryConfig, StagingConfig, StagingStep
+from factory.escalation.stop_codes import InfrastructureUnavailableError
 from factory.graph.worktree import WorkspaceError, checkout_commit
 from factory.observability.events import EventSink
 from factory.observability.tracing import Scrubber
@@ -62,14 +72,87 @@ CURRENT_FILE = "current.json"
 STAGING_DEPLOYED_EVENT = "staging_deployed"
 STAGING_FAILED_EVENT = "staging_failed"
 STAGING_SKIPPED_EVENT = "staging_skipped"
+STAGING_UNAVAILABLE_EVENT = "staging_unavailable"
 
 StepResult = Literal["pass", "fail", "skipped"]
-Status = Literal["deployed", "failed"]
+Status = Literal["deployed", "failed", "unavailable"]
+Sleep = Callable[[float], None]
 DigestSource = Literal["command", "given"]
 
 
 class StagingError(Exception):
     """Staging cannot start: no ``staging`` section, no app clone, or no digest."""
+
+
+class StagingUnavailableError(StagingError, InfrastructureUnavailableError):
+    """A staging variable is not set, or a health check still fails after its retries.
+
+    Its ``stop_code`` is ``STUCK-PERMISSION`` (:func:`stop_codes.from_error`). ``missing``
+    names the unset variables; ``result`` is the recorded ``unavailable`` deploy, or
+    ``None`` when nothing ran.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        missing: Sequence[str] = (),
+        result: StagingResult | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.missing = tuple(missing)
+        self.result = result
+
+
+@dataclass(frozen=True)
+class HealthTry:
+    """One try of a health check. ``exit_code`` is ``None`` when it timed out."""
+
+    exit_code: int | None
+    seconds: float
+    timed_out: bool = False
+
+    @property
+    def ok(self) -> bool:
+        return not self.timed_out and self.exit_code == 0
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "exitCode": self.exit_code,
+            "seconds": round(self.seconds, 3),
+            "timedOut": self.timed_out,
+        }
+
+    @classmethod
+    def from_json(cls, data: Mapping[str, Any]) -> HealthTry:
+        return cls(data["exitCode"], float(data["seconds"]), bool(data["timedOut"]))
+
+
+@dataclass(frozen=True)
+class HealthRecord:
+    """One health check's outcome over all its tries (at most ``1 + health_retries``)."""
+
+    name: str
+    command: str
+    tries: tuple[HealthTry, ...]
+
+    @property
+    def result(self) -> Literal["pass", "fail"]:
+        return "pass" if self.tries and self.tries[-1].ok else "fail"
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "name": self.name,
+            "command": self.command,
+            "result": self.result,
+            "tries": [t.to_json() for t in self.tries],
+        }
+
+    @classmethod
+    def from_json(cls, data: Mapping[str, Any]) -> HealthRecord:
+        return cls(
+            data["name"], data["command"], tuple(HealthTry.from_json(t) for t in data["tries"])
+        )
 
 
 @dataclass(frozen=True)
@@ -123,6 +206,7 @@ class StagingResult:
     log_path: Path
     started_at: str
     finished_at: str
+    health: tuple[HealthRecord, ...] = ()
     reused: bool = False
 
     @property
@@ -133,6 +217,10 @@ class StagingResult:
     def failed_step(self) -> str | None:
         return next((s.name for s in self.steps if s.result == "fail"), None)
 
+    @property
+    def failed_check(self) -> str | None:
+        return next((h.name for h in self.health if h.result == "fail"), None)
+
     def to_json(self) -> dict[str, Any]:
         return {
             "schema": SCHEMA,
@@ -142,6 +230,7 @@ class StagingResult:
             "digest": self.digest,
             "digestSource": self.digest_source,
             "status": self.status,
+            "health": [check.to_json() for check in self.health],
             "steps": [step.to_json() for step in self.steps],
             "log": self.log_path.name,
             "startedAt": self.started_at,
@@ -176,6 +265,7 @@ def read_deploy(path: Path) -> StagingResult:
         log_path=path.parent / data["log"],
         started_at=data["startedAt"],
         finished_at=data["finishedAt"],
+        health=tuple(HealthRecord.from_json(h) for h in data.get("health", [])),
     )
 
 
@@ -183,6 +273,11 @@ def current_deploy(config: FactoryConfig, run_id: str) -> StagingResult | None:
     """The run's last successful deploy, or ``None`` when nothing is deployed yet."""
     path = config.staging_dir(run_id) / CURRENT_FILE
     return read_deploy(path) if path.is_file() else None
+
+
+def missing_env(staging: StagingConfig, environ: Mapping[str, str]) -> list[str]:
+    """The ``staging.env`` names that are unset or empty in ``environ``, in config order."""
+    return [name for name in staging.env if not environ.get(name)]
 
 
 def deploy_to_staging(
@@ -195,15 +290,28 @@ def deploy_to_staging(
     environ: Mapping[str, str] | None = None,
     on_event: EventSink | None = None,
     now: Now = utc_now,
+    sleep: Sleep = time.sleep,
 ) -> StagingResult:
     """Deploy the merged app to staging unless this digest is already there.
 
     ``commit`` defaults to the app clone's ``app_default_branch``. ``environ`` is where
     the ``staging.env`` values come from (default ``os.environ``). It is used only to
-    scrub those values from the log, because Docker reads them from its own environment.
+    scrub those values from the log, because Docker reads them from its own environment,
+    and to check that each is set.
+
+    Raises :class:`StagingUnavailableError` (``STUCK-PERMISSION``) when a ``staging.env``
+    variable is missing, before anything runs, or when a health check still fails after
+    its retries, after the ``unavailable`` deploy is recorded. ``sleep`` waits between a
+    health check's tries.
     """
     staging = _staging(config)
     environ = os.environ if environ is None else environ
+    missing = missing_env(staging, environ)
+    if missing:
+        message = f"staging.env variables are not set: {', '.join(missing)}"
+        if on_event is not None:
+            on_event(STAGING_UNAVAILABLE_EVENT, message, {"missing": missing})
+        raise StagingUnavailableError(message, missing=missing)
     executor = executor or DockerExecutor(name_prefix="factory-staging")
     app = config.app_dir()
     if not (app / ".git").exists():
@@ -263,12 +371,15 @@ def deploy_to_staging(
 
     deploy = _next_deploy(config, run_id)
     checkout_commit(app, checkout, commit, clean=True)
+    health = _health_checks(staging, run, sleep, log, scrubber)
+    unavailable = any(check.result == "fail" for check in health)
     steps: list[StepRecord] = []
-    halted = False
+    halted = unavailable
     for step in staging.steps:
         if halted:
+            why = "staging is unavailable" if unavailable else "an earlier step failed"
             steps.append(StepRecord(step.name, step.command, "skipped"))
-            log.append(f"\n=== step {step.name}: skipped (an earlier step failed)\n")
+            log.append(f"\n=== step {step.name}: skipped ({why})\n")
             continue
         out, seconds = run(step.command)
         ok = not out.timed_out and out.exit_code == 0
@@ -292,21 +403,28 @@ def deploy_to_staging(
         commit=commit,
         digest=digest,
         digest_source=source,
-        status="failed" if halted else "deployed",
+        status="unavailable" if unavailable else "failed" if halted else "deployed",
         steps=tuple(steps),
         record_path=record,
         log_path=record.with_suffix(".log"),
         started_at=started_at.isoformat(),
         finished_at=now().isoformat(),
+        health=health,
     )
     header = f"# staging deploy {deploy} run {run_id} commit {commit} digest {digest}\n"
     _write_atomic(result.log_path, header + "".join(log))
     _write_atomic(record, json.dumps(result.to_json(), indent=2) + "\n")
     if result.passed:
         _write_atomic(record.parent / CURRENT_FILE, json.dumps(result.to_json(), indent=2) + "\n")
+    if unavailable:
+        tries = len(health[-1].tries)
+        what = f"unavailable: health check {result.failed_check} failed {tries} time(s)"
+        kind = STAGING_UNAVAILABLE_EVENT
+    elif result.passed:
+        what, kind = "deployed", STAGING_DEPLOYED_EVENT
+    else:
+        what, kind = f"failed at step {result.failed_step}", STAGING_FAILED_EVENT
     if on_event is not None:
-        kind = STAGING_DEPLOYED_EVENT if result.passed else STAGING_FAILED_EVENT
-        what = "deployed" if result.passed else f"failed at step {result.failed_step}"
         on_event(
             kind,
             f"staging deploy {deploy} {what} ({digest})",
@@ -316,9 +434,12 @@ def deploy_to_staging(
                 "commit": commit,
                 "status": result.status,
                 "failedStep": result.failed_step,
+                "failedCheck": result.failed_check,
                 "record": record.relative_to(config.workspace_root).as_posix(),
             },
         )
+    if unavailable:
+        raise StagingUnavailableError(f"staging deploy {deploy} {what}", result=result)
     return result
 
 
@@ -331,6 +452,45 @@ def _staging(config: FactoryConfig) -> StagingConfig:
     if config.runtime.orchestrator != "host":
         raise StagingError("runtime.orchestrator 'container' is not supported in the MVP")
     return config.staging
+
+
+def _health_checks(
+    staging: StagingConfig,
+    run: Callable[[str], tuple[ContainerOutput, float]],
+    sleep: Sleep,
+    log: list[str],
+    scrubber: Scrubber,
+) -> tuple[HealthRecord, ...]:
+    """Run each health check, retrying a failure; stop at the first that never passes."""
+    records: list[HealthRecord] = []
+    for check in staging.health:
+        record = _health_check(check, staging, run, sleep, log, scrubber)
+        records.append(record)
+        if record.result == "fail":
+            break
+    return tuple(records)
+
+
+def _health_check(
+    check: StagingStep,
+    staging: StagingConfig,
+    run: Callable[[str], tuple[ContainerOutput, float]],
+    sleep: Sleep,
+    log: list[str],
+    scrubber: Scrubber,
+) -> HealthRecord:
+    tries: list[HealthTry] = []
+    for number in range(1, staging.health_retries + 2):
+        if number > 1:
+            sleep(staging.health_retry_seconds)
+        out, seconds = run(check.command)
+        name = f"health {check.name} try {number}"
+        log.append(_log_block(name, check.command, out, seconds, scrubber))
+        attempt = HealthTry(None if out.timed_out else out.exit_code, seconds, out.timed_out)
+        tries.append(attempt)
+        if attempt.ok:
+            break
+    return HealthRecord(check.name, check.command, tuple(tries))
 
 
 def _rev_parse(repo: Path, ref: str) -> str:

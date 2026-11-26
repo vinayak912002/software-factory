@@ -413,7 +413,9 @@ def resume_step(state: RpiState, attempts_per_check: int) -> RpiStep:
       the same code again would only repeat the failure.
     - A critique that blocked, or whose ``revise`` verdicts hit the limit, resumes at
       ``plan``: a new plan with the answer, which the critic reviews as a new round.
-      The old round's verdict is already in ``plan_reviews``.
+      The old round's verdict is already in ``plan_reviews``. So does a structure check
+      whose revisions hit the limit (decision 0086): checking the same plan again would
+      only fail again.
     """
     step = state["stop_step"]
     if step not in RPI_STEPS:
@@ -421,10 +423,10 @@ def resume_step(state: RpiState, attempts_per_check: int) -> RpiStep:
     detector = state["stop_detector"]
     if step == "test_run" and detector == "retry_limit":
         return "implement"
-    if step == "critique" and (
-        detector == "critic"
-        or (detector == "retry_limit" and state["revise_count"] >= attempts_per_check)
-    ):
+    revise_cap = detector == "retry_limit" and state["revise_count"] >= attempts_per_check
+    if step == "critique" and (detector == "critic" or revise_cap):
+        return "plan"
+    if step == "plan_structure_check" and revise_cap:
         return "plan"
     return step
 

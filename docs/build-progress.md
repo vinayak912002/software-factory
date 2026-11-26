@@ -6,12 +6,38 @@
 | E1 | Done | 16 of 16 |
 | E2 | Done | 13 of 13 |
 | E3 | Done | 13 of 13 |
-| E4 | In progress | 1 of 10 |
+| E4 | In progress | 2 of 10 |
 | E5 | Not started | 0 of 6 |
 
-Next task: E4-S1-T2
+Next task: E4-S2-T1
 
 ---
+
+## 2026-11-26 · E4-S1-T2 · Staging health checks; FT-07 and FT-13 (pack's definitions) · Done
+
+- Commit: see the "E4-S1-T2 done: staging health checks, FT-07, FT-13" commit
+- Plan change, owner's choice (decision 0086, as decision 0058). The plan's FT-07 (unset `SMTP_PASSWORD`) and FT-13 (staging DB down) were not the pack's. The pack's FT-07 is a task file outside the codebase roots, and its FT-13 is a task that hits the retry limit. The fault tests follow the pack. The staging checks are built and unit-tested without FT labels.
+- Config change, owner's choice: new `staging.health` (`{name, command}` list), `health_retries` (default 3), `health_retry_seconds` (default 10).
+- Built:
+  - `release/staging.py`:
+    - `missing_env` runs before anything: an unset or empty `staging.env` name raises `StagingUnavailableError` (`STUCK-PERMISSION`), and nothing runs.
+    - Health checks run after the reuse check and before the steps: 1 try + `health_retries` retries, `sleep=` seam.
+    - A check still failing gives `deploy-<n>.json` `status: unavailable` with the tries, steps `skipped`, event `staging_unavailable`, then the error with `.result`.
+  - `escalation/flow.py`: `what_was_tried` lists each planning round (`revision-<round>-<source>.json`): who asked, `revision_fingerprint`, and the findings.
+  - `rpi/nodes.py`: the revise cap writes its last round's file.
+  - `escalation/resume.py`: a structure-check revise cap resumes at `plan`. The unit case changed.
+- FT-13 on the smoke pack: an empty `files` list fails the plan schema, so it never reaches the factory. The test uses a plan that lists only SMOKE-3's file, on SMOKE-4, three times. SMOKE-3 still builds, and SMOKE-4 resumes with a fresh planning cycle.
+- Checks:
+  - `uv run pytest tests/fault_injection/test_ft07.py tests/fault_injection/test_ft13.py` → 3 passed.
+  - `uv run pytest tests/unit/test_staging_deploy.py` → 43 passed.
+  - `uv run pytest` → 1886 passed, 26 skipped.
+  - ruff, format, and strict mypy on `src/` are clean.
+  - No real staging container ran.
+- Files changed: src/factory/release/staging.py, src/factory/config.py, src/factory/escalation/flow.py, src/factory/escalation/resume.py, src/factory/rpi/nodes.py, factory.yaml.example, tests/unit/test_staging_deploy.py, tests/unit/test_escalation_flow.py, tests/unit/test_escalation_resume.py, tests/fault_injection/test_ft07.py, tests/fault_injection/test_ft13.py, docs/decisions/0086-staging-health-and-ft07-ft13.md, docs/build-plan.md, docs/user-manual.md, CLAUDE.md, docs/build-progress.md.
+- Notes for the next task (E4-S2-T1):
+  - Stage 7's node must turn `StagingUnavailableError` into an escalation: `from_error` gives `STUCK-PERMISSION`.
+  - The Edit tool wrote CRLF across whole files again (config.py, resume.py, nodes.py). Check `
+` counts before committing (CLAUDE.md lesson).
 
 ## 2026-11-26 · E4-S1-T1 · Staging deploy script runner · Done
 

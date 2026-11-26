@@ -933,17 +933,18 @@ This plan covers all six epics for building the software factory. Each task is s
   - [x] Store results in `<workspace_root>/runs/<run-id>/reports/staging/` (§7.13); also copied into `evidence/` by E4-S3-T1
   - [x] Unit tests: each step recorded at correct workspace path, idempotent, failure halts subsequent steps
 
-#### E4-S1-T2. Staging health checks (FT-07, FT-13)
-- **Goal:** Infrastructure checks with bounded retries produce `STUCK-PERMISSION` on failure (not false pass).
-- **Files:** `src/factory/release/staging.py`, `tests/fault_injection/test_ft07.py`, `tests/fault_injection/test_ft13.py`
-- **Done when:** `uv run pytest tests/fault_injection/test_ft07.py tests/fault_injection/test_ft13.py` pass; FT-07 (missing `SMTP_PASSWORD`) → `STUCK-PERMISSION`; FT-13 (staging DB down) → bounded retries then `STUCK-PERMISSION`.
+#### E4-S1-T2. Staging health checks; FT-07 and FT-13 (pack's definitions)
+- **Goal:** Infrastructure checks with bounded retries produce `STUCK-PERMISSION` on failure (not false pass). FT-07 and FT-13 follow the pack's `factory-tests/` definitions, applied to the smoke pack. Plan change 2026-11-26, owner's choice (decision 0086, as decision 0058).
+- **Files:** `src/factory/release/staging.py`, `src/factory/config.py`, `src/factory/escalation/flow.py`, `src/factory/escalation/resume.py`, `src/factory/rpi/nodes.py`, `factory.yaml.example`, `tests/unit/test_staging_deploy.py`, `tests/fault_injection/test_ft07.py`, `tests/fault_injection/test_ft13.py`, `docs/decisions/0086-staging-health-and-ft07-ft13.md`
+- **Done when:** `uv run pytest tests/fault_injection/test_ft07.py tests/fault_injection/test_ft13.py` pass. FT-07: `random/notes.txt` in a task's files → `NOT READY` naming the file and the task, nothing built until corrected. FT-13: a plan rejected the same way three times → `STUCK-RETRY-LIMIT` with the retry history in the issue, the other task builds, and the task is retried after the answer. `uv run pytest tests/unit/test_staging_deploy.py` covers a missing `staging.env` variable → `STUCK-PERMISSION`, and a staging database that is down → 1 try + 3 retries, 10 s apart, then `STUCK-PERMISSION`.
 - **Depends on:** E4-S1-T1
 - **Brief sections:** 7.10, 11
 - **Subtasks:**
-  - [ ] Implement env-var presence check before staging deploy; missing required var → `STUCK-PERMISSION`
-  - [ ] Implement DB connectivity check with 3 retries × 10s backoff; failure → `STUCK-PERMISSION`
-  - [ ] FT-07 test: unset `SMTP_PASSWORD` in test env → assert `STUCK-PERMISSION`
-  - [ ] FT-13 test: mock DB as unavailable → assert 3 retries then `STUCK-PERMISSION`
+  - [x] Env-var presence check before the staging deploy; a missing or empty `staging.env` variable → `StagingUnavailableError` (`STUCK-PERMISSION`), nothing runs
+  - [x] New `staging.health` checks (owner's choice), with `health_retries` (default 3) and `health_retry_seconds` (default 10); still failing → an `unavailable` deploy record, then `STUCK-PERMISSION`
+  - [x] Unit tests: unset `SMTP_PASSWORD` → `STUCK-PERMISSION`; staging DB down → 3 retries, then `STUCK-PERMISSION`
+  - [x] FT-07 (pack's definition): a file outside the codebase roots, on a smoke-pack copy
+  - [x] FT-13 (pack's definition): retry limit on SMOKE-4's plan, retry history per planning round with fingerprints, resume at `plan`
 
 ---
 

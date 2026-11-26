@@ -44,6 +44,7 @@ from factory.escalation.flow import (
     blocked_work,
     failed_checks,
     notification_path,
+    revision_fingerprint,
     what_was_tried,
 )
 from factory.escalation.github_issues import (
@@ -634,10 +635,12 @@ def test_what_was_tried_lists_sessions_when_no_test_run_failed(config: FactoryCo
     _session_file(rpi, "plan", 2, "planner")
     _session_file(rpi, "plan", 1, "planner")
     _session_file(rpi, "research", 1, "researcher", status="failed")
-    _write(rpi / "revision-1-critic.json", {})
+    _write(rpi / "revision-1-critic.json", {"findings": [{"cites": "BR-01", "text": "Round up."}]})
     _write(rpi / "tests-baseline.json", {"log": "b", "passed": False, "failures": []})
+    fp = revision_fingerprint([{"cites": "BR-01", "text": "Round up."}])[:12]
 
     assert what_was_tried(config, request(code=StopCode.CONFLICT), {}) == [
+        f"plan round 1: the critic asked for a revision (fingerprint {fp}): BR-01: Round up.",
         "research session 1 (researcher, moderate tier): ended failed",
         "plan session 1 (planner, moderate tier): ended done",
         "plan session 2 (planner, moderate tier): ended done",
@@ -839,3 +842,35 @@ def sink_request(final: dict[str, Any]) -> EscalationRequest:
         details=final["stop_details"],
         question_id=final["question_id"],
     )
+
+
+def test_what_was_tried_lists_every_planning_round_with_its_fingerprint(
+    config: FactoryConfig,
+) -> None:
+    """A revise cap's retry history (decision 0086): rounds in order, same failure = same
+    fingerprint, the varying parts of a finding normalised away."""
+    rpi = config.rpi_dir(RUN_ID, STORY, CONVERT)
+    same = [
+        {"cites": "plan-structure", "text": "plan file src/a.py is not one of the task's files"}
+    ]
+    for n in (1, 2, 10):
+        _write(rpi / f"revision-{n}-structure.json", {"findings": same})
+    _write(rpi / "revision-3-owner.json", {"findings": [{"cites": "owner", "text": "Split it."}]})
+    _write(rpi / "revision-x-critic.json", {"findings": []})  # not a revision file name
+
+    entries = what_was_tried(config, request(code=StopCode.RETRY_LIMIT), {})
+
+    fp = revision_fingerprint(same)[:12]
+    owner = revision_fingerprint([{"cites": "owner", "text": "Split it."}])[:12]
+    assert entries == [
+        f"plan round 1: the plan structure check asked for a revision (fingerprint {fp}): "
+        "plan-structure: plan file src/a.py is not one of the task's files",
+        f"plan round 2: the plan structure check asked for a revision (fingerprint {fp}): "
+        "plan-structure: plan file src/a.py is not one of the task's files",
+        f"plan round 3: the owner asked for a revision (fingerprint {owner}): owner: Split it.",
+        f"plan round 10: the plan structure check asked for a revision (fingerprint {fp}): "
+        "plan-structure: plan file src/a.py is not one of the task's files",
+    ]
+    assert revision_fingerprint(same) != revision_fingerprint([])
+    order = [{"cites": "B", "text": "y"}, {"cites": "A", "text": "x"}]
+    assert revision_fingerprint(order) == revision_fingerprint(order[::-1])

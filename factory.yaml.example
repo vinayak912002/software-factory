@@ -83,7 +83,10 @@ staging:                           # stage 7, decision 0085; steps live here, no
   image: factory-builder           # container image the steps run in
   timeout_seconds: 900             # per step
   network: none                    # docker network that reaches staging
-  env: []                          # variable NAMES passed from the orchestrator's environment, e.g. [SMTP_PASSWORD]
+  env: []                          # variable NAMES passed from the orchestrator's environment, e.g. [SMTP_PASSWORD]; each must be set, else STUCK-PERMISSION
+  health: []                       # checks before the steps (decision 0086), e.g. - { name: database, command: "pg_isready -h staging-db" }
+  health_retries: 3                # a failing check is tried again this many times...
+  health_retry_seconds: 10         # ...this far apart; still failing = STUCK-PERMISSION
 escalation:
   owner: <github-username>
   release_approver: <github-username>

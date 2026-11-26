@@ -19,15 +19,20 @@ import yaml
 
 from factory.agents import builder_image
 from factory.config import ConfigError, FactoryConfig, load_config
+from factory.db.models import StopCode
+from factory.escalation.stop_codes import StopSignal, from_error
 from factory.release.staging import (
     CURRENT_FILE,
     STAGING_DEPLOYED_EVENT,
     STAGING_FAILED_EVENT,
     STAGING_SKIPPED_EVENT,
+    STAGING_UNAVAILABLE_EVENT,
     StagingError,
+    StagingUnavailableError,
     current_deploy,
     deploy_record_path,
     deploy_to_staging,
+    missing_env,
     read_deploy,
     staging_checkout_dir,
 )
@@ -445,3 +450,172 @@ def test_example_config_staging_section_is_valid(tmp_path: Path) -> None:
     assert "staging" in data  # documented in the example ...
     config = make_config(tmp_path, data["staging"])  # ... and valid as written
     assert config.staging is not None
+
+
+# --- variables and health checks (E4-S1-T2, decision 0086) --------------------------------
+
+HEALTH_CMD = "pg_isready -h staging-db"
+HEALTHY: dict[str, Any] = {
+    **STAGING,
+    "health": [{"name": "database", "command": HEALTH_CMD}],
+}
+
+
+class Sleeps:
+    def __init__(self) -> None:
+        self.waits: list[float] = []
+
+    def __call__(self, seconds: float) -> None:
+        self.waits.append(seconds)
+
+
+@pytest.mark.parametrize("environ", [{}, {"SMTP_PASSWORD": ""}])
+def test_a_missing_staging_variable_stops_before_anything_runs(
+    config: FactoryConfig, commit: str, environ: dict[str, str]
+) -> None:
+    executor, events = FakeExecutor(), Events()
+    with pytest.raises(StagingUnavailableError) as caught:
+        deploy(config, executor, environ=environ, on_event=events)
+    error = caught.value
+    assert error.missing == ("SMTP_PASSWORD",)
+    assert error.result is None
+    assert str(error) == "staging.env variables are not set: SMTP_PASSWORD"
+    assert from_error(error) == StopSignal(
+        StopCode.PERMISSION, str(error), "error", {"error": "StagingUnavailableError"}
+    )
+    # Nothing ran, nothing was checked out or recorded.
+    assert executor.commands == []
+    assert not staging_checkout_dir(config, RUN).exists()
+    assert not config.staging_dir(RUN).exists()
+    assert events.items == [(STAGING_UNAVAILABLE_EVENT, str(error), {"missing": ["SMTP_PASSWORD"]})]
+
+
+def test_missing_env_lists_every_unset_name_in_config_order(tmp_path: Path) -> None:
+    config = make_config(tmp_path, {**STAGING, "env": ["B_TOKEN", "SMTP_PASSWORD", "A_KEY"]})
+    assert config.staging is not None
+    assert missing_env(config.staging, {"SMTP_PASSWORD": "x"}) == ["B_TOKEN", "A_KEY"]
+    assert missing_env(config.staging, {"B_TOKEN": "1", "SMTP_PASSWORD": "2", "A_KEY": "3"}) == []
+
+
+def test_health_defaults_and_limits(tmp_path: Path) -> None:
+    staging = make_config(tmp_path, HEALTHY).staging
+    assert staging is not None
+    assert (staging.health_retries, staging.health_retry_seconds) == (3, 10.0)
+    assert [c.name for c in staging.health] == ["database"]
+    assert make_config(tmp_path).staging.health == []  # type: ignore[union-attr]
+    dupes = {**HEALTHY, "health": [{"name": "db", "command": "a"}, {"name": "db", "command": "b"}]}
+    with pytest.raises(ConfigError, match="duplicate check names"):
+        make_config(tmp_path, dupes)
+    with pytest.raises(ConfigError):
+        make_config(tmp_path, {**HEALTHY, "health_retries": -1})
+
+
+def test_a_passing_health_check_runs_before_the_steps(tmp_path: Path) -> None:
+    config = make_config(tmp_path, HEALTHY)
+    make_app(config)
+    executor, sleeps = FakeExecutor(), Sleeps()
+    result = deploy(config, executor, sleep=sleeps)
+    assert executor.scripts == [DIGEST_CMD, HEALTH_CMD, "make migrate", "make deploy", "make smoke"]
+    assert result.passed and sleeps.waits == []
+    [check] = result.health
+    assert (check.name, check.result, len(check.tries)) == ("database", "pass", 1)
+    saved = json.loads(result.record_path.read_text(encoding="utf-8"))
+    assert saved["health"] == [
+        {
+            "name": "database",
+            "command": HEALTH_CMD,
+            "result": "pass",
+            "tries": [
+                {
+                    "exitCode": 0,
+                    "seconds": saved["health"][0]["tries"][0]["seconds"],
+                    "timedOut": False,
+                }
+            ],
+        }
+    ]
+    assert read_deploy(result.record_path).health == result.health
+    # The health check gets the same container as a step.
+    assert executor.commands[1].env_names == ("SMTP_PASSWORD",)
+    assert executor.commands[1].network == "staging-net"
+
+
+def test_a_health_check_that_recovers_on_a_retry_lets_the_deploy_go_on(tmp_path: Path) -> None:
+    config = make_config(tmp_path, HEALTHY)
+    make_app(config)
+    outputs = iter([ContainerOutput(2, "no response\n"), ContainerOutput(0, "accepting\n")])
+
+    class Flaky(FakeExecutor):
+        def run(self, command: ContainerCommand) -> ContainerOutput:
+            if command.script == HEALTH_CMD:
+                self.commands.append(command)
+                return next(outputs)
+            return super().run(command)
+
+    executor, sleeps = Flaky(), Sleeps()
+    result = deploy(config, executor, sleep=sleeps)
+    assert result.passed
+    assert executor.scripts.count(HEALTH_CMD) == 2
+    assert sleeps.waits == [10.0]
+    assert [t.exit_code for t in result.health[0].tries] == [2, 0]
+
+
+def test_staging_db_down_retries_then_stops_with_stuck_permission(tmp_path: Path) -> None:
+    config = make_config(tmp_path, HEALTHY)
+    commit = make_app(config)
+    down = ContainerOutput(2, "staging-db:5432 - no response\n")
+    executor, sleeps, events = FakeExecutor({HEALTH_CMD: down}), Sleeps(), Events()
+    with pytest.raises(StagingUnavailableError) as caught:
+        deploy(config, executor, sleep=sleeps, on_event=events)
+    error = caught.value
+    assert from_error(error) is not None and from_error(error).code == StopCode.PERMISSION  # type: ignore[union-attr]
+    # One try and 3 retries, 10 s apart; no step ran.
+    assert executor.scripts == [DIGEST_CMD, *[HEALTH_CMD] * 4]
+    assert sleeps.waits == [10.0, 10.0, 10.0]
+    assert str(error) == "staging deploy 1 unavailable: health check database failed 4 time(s)"
+    result = error.result
+    assert result is not None
+    assert result.status == "unavailable" and not result.passed
+    assert result.failed_check == "database" and result.failed_step is None
+    assert [t.exit_code for t in result.health[0].tries] == [2, 2, 2, 2]
+    assert [(s.name, s.result) for s in result.steps] == [
+        ("migrate", "skipped"),
+        ("deploy", "skipped"),
+        ("smoke", "skipped"),
+    ]
+    # Recorded, but never current: the next deploy of the digest runs again.
+    assert read_deploy(deploy_record_path(config, RUN, 1)).status == "unavailable"
+    assert current_deploy(config, RUN) is None
+    log = result.log_path.read_text(encoding="utf-8")
+    assert "=== step health database try 4: exit 2" in log
+    assert "skipped (staging is unavailable)" in log
+    [(kind, message, data)] = events.items
+    assert kind == STAGING_UNAVAILABLE_EVENT and message.startswith("staging deploy 1 unavailable")
+    assert data["failedCheck"] == "database" and data["commit"] == commit
+
+    # The database is back: the rerun deploys as number 2.
+    executor = FakeExecutor()
+    again = deploy(config, executor, sleep=sleeps)
+    assert again.passed and again.deploy == 2
+
+
+def test_a_timed_out_health_check_counts_as_a_failed_try(tmp_path: Path) -> None:
+    config = make_config(tmp_path, {**HEALTHY, "health_retries": 1, "health_retry_seconds": 0.5})
+    make_app(config)
+    executor = FakeExecutor({HEALTH_CMD: ContainerOutput(None, "", timed_out=True)})
+    sleeps = Sleeps()
+    with pytest.raises(StagingUnavailableError) as caught:
+        deploy(config, executor, sleep=sleeps)
+    assert sleeps.waits == [0.5]
+    result = caught.value.result
+    assert result is not None
+    assert [(t.exit_code, t.timed_out) for t in result.health[0].tries] == [(None, True)] * 2
+
+
+def test_a_reused_digest_runs_no_health_check(tmp_path: Path) -> None:
+    config = make_config(tmp_path, HEALTHY)
+    make_app(config)
+    deploy(config, FakeExecutor())
+    executor = FakeExecutor({HEALTH_CMD: ContainerOutput(2, "down\n")})
+    result = deploy(config, executor)
+    assert result.reused and executor.scripts == [DIGEST_CMD]
