@@ -998,11 +998,11 @@ This plan covers all six epics for building the software factory. Each task is s
 - **Depends on:** E4-S1-T1, E4-S2-T2, E3-S6-T1, E0-S2-T1
 - **Brief sections:** 7.12, 7.13, 13-definition-of-done
 - **Subtasks:**
-  - [ ] Implement `collect_evidence(run_id, db_session)`: gather all required artifacts from `<workspace_root>/runs/<run-id>/` (reports/, records/, github/) using workspace path helpers from config
-  - [ ] Build traceability table: each requirement → AC → code commit → test result
-  - [ ] Prepend AI-written summary labeled "AI-written summary (not evidence):"
-  - [ ] Write final pack to `<workspace_root>/runs/<run-id>/reports/evidence/pack.json` and `evidence.md`; also write to the app repo's `evidence/` directory (§7.13 — the app repo holds evidence)
-  - [ ] Unit tests: all required fields present, label present, correct workspace path, missing artifact raises `EvidenceError`
+  - [x] Implement `collect_evidence(config, run_id, db_session)` (decision 0090: `config` added): gather all required artifacts from `<workspace_root>/runs/<run-id>/` (reports/, records/, github/) using workspace path helpers from config
+  - [x] Build traceability table: each requirement → AC → code commit → test result
+  - [x] Prepend AI-written summary labeled "AI-written summary (not evidence):"
+  - [x] Write final pack to `<workspace_root>/runs/<run-id>/reports/evidence/pack.json` and `evidence.md`; also write to the app repo's `evidence/` directory (§7.13 — the app repo holds evidence)
+  - [x] Unit tests: all required fields present, label present, correct workspace path, missing artifact raises `EvidenceError`
 
 ---
 
@@ -1015,6 +1015,7 @@ This plan covers all six epics for building the software factory. Each task is s
 - **Depends on:** E4-S3-T1, E2-S4-T2, E2-S4-T3
 - **Brief sections:** 7.10, 7.13
 - **Subtasks:**
+  - [ ] Wire a model session as `build_evidence(..., summarize=)` (decision 0090: the owner chose a seam in E4-S3-T1; the session's role, tier, and cost are the owner's to approve)
   - [ ] Implement `create_release_gate(run_id, evidence_path, config)`: create release issue with evidence summary; dry-run writes to `<workspace_root>/runs/<run-id>/github/releases/`
   - [ ] Accept only `go` or `no-go: <reason>` from `release_approver`; ignore all other comments
   - [ ] On `go`: proceed to production deploy node

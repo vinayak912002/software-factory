@@ -50,7 +50,7 @@ People step in only when the factory **escalates** (it is stuck and needs a deci
 | 5. Build (RPI) | Per task: research, plan, critique, implement, test run | Critique passes; locked tests and checks pass | Yes |
 | 6. Verify and merge | Code review, fix rounds, traceability, PR, merge | Review clean, tests pass, traceable | Yes |
 | 7. Staging | Deploy to staging; hidden scenarios run in isolation | All hidden scenarios pass | Planned (E4) |
-| 8. Evidence and go/no-go | Evidence pack, then your decision | Release approver says `go` | Planned (E4) |
+| 8. Evidence and go/no-go | Evidence pack, then your decision | Release approver says `go` | Evidence pack built (E4-S3-T1); go/no-go planned (E4-S4) |
 | 9. Production | Live release with rollback watch | 30 minutes within rollback limits | Planned (E4) |
 | 10. Close | Retro session: lessons and pack change requests | Run marked complete | Planned (E4) |
 
@@ -418,6 +418,20 @@ The factory writes every state change to Jira (in file mode, to `runs/<run>/jira
 
 ---
 
+### 8.5 Evidence pack (stage 8)
+
+After staging and the hidden scenarios, the factory builds the run's **evidence pack** from tool output only (decision 0090):
+
+- the deployed commit SHA and image digest (from the staging deploy), with every staging deploy and its log;
+- the hidden-scenario report (IDs, expected, actual, passed);
+- each story's merged pull request with its merge-gate test results, traceability report, and merge test logs;
+- a **traceability table**: one row per requirement (BR) and AC, with the AC's stories, tasks, commits, tests, result (`pass`, `fail`, `missing`, `not passing`, `not planned`, or `no AC`), and hidden scenarios;
+- the run's decisions (your answers) and escalations, and any other report under `reports/` (cost, scans).
+
+On top is a summary that always starts with **`AI-written summary (not evidence):`**. It is the only part written by a model, and it is not evidence. Until stage 8's node runs a summary session (E4-S4), it reads `not available`.
+
+The pack is written to `runs/<run>/reports/evidence/` (`pack.json`, `evidence.md`, and `files/` with copies of the sources). The same files go to `evidence/<run-id>/` in the app clone, committed alone on `app_default_branch` (`evidence: run <run-id>`); nothing is pushed. If a required artifact is missing (no successful staging deploy, no hidden-scenario report, a story not merged, no run plan), the pack is not written and the error names each one. If the run has more than one hidden-scenario report, the caller names the one to use. Building the pack again with the same facts reuses it.
+
 ## 9. When the factory needs you
 
 ### 9.1 How you are told
@@ -520,6 +534,7 @@ The factory repository never holds generated app code or run output. The app liv
     reports/                        cost.json and other reports
     reports/staging/                deploy-<n>.json and .log per staging deploy; current.json = last good one
     reports/hidden-scenarios/       <label>.json per hidden-scenario run: each HS ID, expected, actual, passed; reopened stories
+    reports/evidence/               the evidence pack: pack.json, evidence.md, files/ (copies of its sources)
     staging/checkout/               the merged app, checked out for the staging steps
   holdout/<pack-sha>/               read-only copy of the pack's holdout/ (only the verifier mounts it)
   verifier/<run>/
@@ -530,7 +545,7 @@ The factory repository never holds generated app code or run output. The app liv
     writer/, logs/                  the writer's bundles, sessions, result, and container logs
 ```
 
-The **app repository** gets the code, `tests/`, `plan/plan.md`, `docs/decisions/` (your answers), and `docs/progress/<story>.md` (each story's handoff records).
+The **app repository** gets the code, `tests/`, `plan/plan.md`, `docs/decisions/` (your answers), `docs/progress/<story>.md` (each story's handoff records), and `evidence/<run-id>/` (the run's evidence pack).
 
 ---
 

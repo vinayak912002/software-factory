@@ -6,10 +6,49 @@
 | E1 | Done | 16 of 16 |
 | E2 | Done | 13 of 13 |
 | E3 | Done | 13 of 13 |
-| E4 | In progress | 5 of 10 |
+| E4 | In progress | 6 of 10 |
 | E5 | Not started | 0 of 6 |
 
-Next task: E4-S3-T1
+Next task: E4-S4-T1
+
+---
+
+## 2026-11-27 · E4-S3-T1 · Evidence collector and assembler · Done
+
+- Commit: see the "E4-S3-T1 done: evidence pack from tool output" commit
+- Owner's choice (decision 0090): the AI-written summary goes through a seam. `build_evidence(..., summarize=)` takes a callable, and the factory adds the label. There is no model call or new role in this task. Stage 8's node (E4-S4) wires a real session; a subtask for that was added to E4-S4-T1.
+- Built: `release/evidence.py`
+  - `collect_evidence(config, run_id, db_session, *, index=, scenario_label=)`. `config` was added to the plan's signature.
+    - Required: the `runs` row, `plan.json`, staging `current.json` plus its record and log, one hidden-scenario report (several → a label is needed), and every story's merged PR file with its gate.
+    - A missing one → `EvidenceError.problems`, which names each.
+    - Optional: the HS map, older deploys, merge test logs (listed with `found`), and other `reports/` files.
+  - Facts:
+    - `commit` and `image_digest` (from staging);
+    - `verdicts`, `staging`, `hidden_scenarios`, `stories` (gate tests and traceability);
+    - the `traceability` table: one row per (BR, AC), with stories, tasks, commits, test files, tests, the result, and hidden scenarios;
+    - `decisions`, `escalations`, and `files` (SHA-256).
+  - `summarize_evidence`: the label `AI-written summary (not evidence):` is added once. No summarizer or a failure → `not available`; a failure also gives `evidence_summary_failed` with only the error's class.
+  - `write_evidence`: `runs/<run>/reports/evidence/{pack.json (summary first), evidence.md, files/}`. The same files go to `evidence/<run-id>/` in the app clone, committed alone on `main` and not pushed.
+  - `build_evidence`: the same `facts_hash` → reused, with no summarizer call and no commit.
+- Checks:
+  - `uv run pytest tests/unit/test_evidence.py` → 17 passed. The story is built and merged by the real stage 4–6 parts with scripted agents; the staging and verifier records are written in their saved formats.
+  - Mutation checks: all 4 caught, file restored byte for byte. They were: label dropped (6 tests fail), unmerged PR accepted (1), reuse off (1), failing test not marked `fail` (1).
+  - **Full `uv run pytest` → 1997 passed, 30 skipped (opt-in), 679 s.**
+  - `ruff check src/`, `ruff format --check src/`, and strict `mypy src/` are clean. Strict mypy on `tests/unit/test_evidence.py` is clean.
+  - `factory check` → `READY`, and the smoke-pack check → `READY`.
+- Issues found: none.
+- Files changed: src/factory/release/evidence.py, tests/unit/test_evidence.py, docs/decisions/0090-evidence-pack.md, docs/build-plan.md, docs/user-manual.md, CLAUDE.md, docs/build-progress.md.
+- Open questions: the "flag if wrong" items in decision 0090.
+  - `config` is added to the signature.
+  - A missing merge log is not fatal.
+  - Several scenario reports need a label.
+  - Requirement = the BRs named in the AC's text.
+  - Nothing is pushed, and the app folder is per run.
+  - Logs are copied as they are.
+- Notes for the next task (E4-S4-T1):
+  - Call `build_evidence(config, run_id, db, scenario_label=<label used for verify_hidden_scenarios>)`. Put `pack.data["summary"]["text"]` and `verdicts` in the release issue, and link `evidence.md`.
+  - The summary session (role, tier, cost) is the owner's to approve before it is wired.
+  - The evidence commit lands on `main` after staging. Use the pack's `commit`/`image_digest` for production, not the app clone's `HEAD`.
 
 ---
 
