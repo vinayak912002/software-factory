@@ -393,6 +393,8 @@ Each step is a fresh agent session with its own bundle; no session sees another'
 
 If a session's prompt reaches `context_fraction` of the model's window, it stops and a fresh session continues from its record (up to `context_restarts` times).
 
+If the factory is stopped or killed during an implementation session, it resumes from its checkpoint and throws the half-done work away. The story worktree goes back to the commit the session started from. The task is then planned again from step 3, keeping its research note. A high-risk task therefore sends you a **new plan-approval issue** for the new plan round. The files thrown away are listed in `runs/<run>/rpi/<story>/<task>/implement-<n>.interrupted.json` and in an `implement_interrupted` event (decision 0089).
+
 ### 8.3 Verify and merge (stage 6, per story)
 
 1. **Code review** (moderate, read-only) of the story branch. Findings are `important` or `minor`, each citing spec IDs or engineering rules.

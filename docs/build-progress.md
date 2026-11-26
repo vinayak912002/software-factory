@@ -6,12 +6,61 @@
 | E1 | Done | 16 of 16 |
 | E2 | Done | 13 of 13 |
 | E3 | Done | 13 of 13 |
-| E4 | In progress | 4 of 10 |
+| E4 | In progress | 5 of 10 |
 | E5 | Not started | 0 of 6 |
 
-Next task: E4-S2-T3
+Next task: E4-S3-T1
 
 ---
+
+## 2026-11-26 · E4-S2-T3 · FT-11: killed mid-implementation (pack's definition) · Done
+
+- Commit: see the "E4-S2-T3 done: FT-11 kill and resume, restart at plan" commit
+- Plan change (owner's choices, decision 0089):
+  - The plan said FT-11 = "remove `SELF_ACTION_NOT_ALLOWED`; HS-17 catches it". Neither exists anywhere; the pack's `FT-11.md` is "SIGKILL mid-implementation → resume, retry from plan, no duplicates, run completes".
+  - The owner chose the pack's FT-11 plus the old idea as an unlabelled test (as in decision 0086).
+  - The owner chose that a killed implementation restarts at `plan`, with its half-done work thrown away (before, it re-entered `implement`).
+  - `docs/build-plan.md` E4-S2-T3 and the FT table are updated.
+- Built:
+  - `rpi/nodes.py`:
+    - Each implement session writes `implement-<n>.started.json` (`base_commit`) before the runner call.
+    - A resumed `implement` node that finds the marker but no `implement-<n>.json` does the following. It saves `implement-<n>.interrupted.json` (discarded paths), resets the worktree to the base, and uses up `n`. Then it starts a new planning cycle at `plan`, keeping the research note; a high-risk task asks for approval again.
+    - Event `implement_interrupted`. The killed session gets no record and no cost.
+  - `graph/worktree.py`: `changes_since`, and `reset_to` (`reset --hard` + `clean -fd`). Both raise `HistoryRewrittenError` → `STUCK-POLICY` if the base is not an ancestor of HEAD.
+  - `graph/builder.py`: `RPI_ROUTES["implement"]` gains `plan`.
+  - `tests/fault_injection/test_ft11.py`: SMOKE-4's implementer writes part of its work, commits, leaves a stray file, then raises a `BaseException`. Resume asserts:
+    - planner → critic → approval of round 2 → implementer;
+    - the discarded files, the dropped commit, and a clean worktree;
+    - no escalation or issue, no duplicate record or cost rows, and one `implement_interrupted` event;
+    - the run completes, and a rerun starts nothing.
+  - `tests/fault_injection/test_hidden_scenarios.py` (no FT label):
+    - The full smoke build merges working `convert.py`/`audit.py`, then BR-02's check is removed on `main`.
+    - Staging is a local HTTP server on `main`. The holdout writer is scripted, and `verify_hidden_scenarios` runs with a host executor.
+    - Check removed: HS-02 fails with only `{HS-02, 'rejected', '-508.0'}`, SMOKE-2 becomes `needs_rebuild`, and no release issue is created. Check kept: everything passes.
+  - The unit test `test_an_interrupted_resume_carries_on_from_the_checkpoint` now expects plan → critique → implement after the kill. There are new `test_worktree.py` cases for the reset.
+- Checks:
+  - `uv run pytest tests/fault_injection/test_ft11.py tests/fault_injection/test_hidden_scenarios.py` → 3 passed.
+  - Mutation check: with the interrupted check disabled, FT-11 fails (the resume goes straight to implement).
+  - **Full `uv run pytest` → 1980 passed, 30 skipped (all opt-in), 590 s.**
+  - `ruff check src/`, `ruff format --check src/`, and strict `mypy src/` are clean. Strict mypy on the new tests is clean.
+  - `factory check` → `READY`, and the smoke pack check → `READY`.
+  - Pre-existing ruff findings in test files this task didn't touch (`test_e2e_smoke.py` import order, `test_smoke_full_build.py` F811, `test_openhands_runner.py` F401, `test_pr_creation.py` E501) are left as they are.
+- Issues found:
+  - The plan/pack FT-11 mismatch (above).
+  - The first FT-11 draft killed in the wrong runner (stage 4 makes the first one).
+- Files changed: src/factory/rpi/nodes.py, src/factory/graph/worktree.py, src/factory/graph/builder.py, tests/fault_injection/test_ft11.py, tests/fault_injection/test_hidden_scenarios.py, tests/unit/test_worktree.py, tests/unit/test_escalation_resume.py, docs/decisions/0089-killed-implementation-restarts-at-plan.md, docs/build-plan.md, docs/user-manual.md, CLAUDE.md, docs/build-progress.md.
+- Open questions: the "flag if wrong" items in decision 0089:
+  - a session whose record was saved counts as finished;
+  - "from the beginning" = from `plan`, not `research`;
+  - earlier ladder attempts' commits are kept;
+  - nothing is reset when `commit_tasks` is off;
+  - the in-process `BaseException` stands in for SIGKILL.
+- Notes for the next tasks:
+  - A stall-watchdog restart that cuts off an implement session now also restarts at `plan`.
+  - A killed real session's proxy key is not revoked and its spend is not recorded.
+  - **FT-12 has the same kind of mismatch:** the plan's E4-S5-T2 says "5xx at 5% → rollback", while the pack's `FT-12.md` is "Jira write returns 500". E4-S5-T2 must ask the owner before building.
+  - E4-S3-T1 (evidence) can read the hidden-scenario report at `runs/<run>/reports/hidden-scenarios/<label>.json`.
+
 
 ## 2026-11-26 · E4-S2-T2 · Hidden scenario runner and story reopening · Done
 

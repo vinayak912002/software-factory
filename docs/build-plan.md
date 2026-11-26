@@ -30,7 +30,7 @@ This plan covers all six epics for building the software factory. Each task is s
 | Smoke-pack FT-10 passes | E3-S3-T1 |
 | FT-01 on the input pack reaches go or no-go | E4-S4-T1 |
 | FT-07 passes | E4-S1-T2 |
-| FT-11 passes | E4-S2-T2 |
+| FT-11 passes | E4-S2-T3 |
 | FT-12 passes | E4-S5-T2 |
 | FT-13 passes | E4-S1-T2 |
 | FT-01 to FT-15 all pass | E5-S1-T2 |
@@ -976,14 +976,16 @@ This plan covers all six epics for building the software factory. Each task is s
   - [x] `verify_hidden_scenarios(...)`: no `verifier.staging_url` → `STUCK-PERMISSION`; report `runs/<run>/reports/hidden-scenarios/<label>.json`
   - [x] Unit tests: failure reports only hs_id+expected+actual (no text), stories reopened correctly
 
-#### E4-S2-T3. FT-11: self-action check
-- **Goal:** FT-11 — removing the `SELF_ACTION_NOT_ALLOWED` check after merge causes the hidden-scenario verifier to fail.
-- **Files:** `tests/fault_injection/test_ft11.py`
-- **Done when:** `uv run pytest tests/fault_injection/test_ft11.py` passes; the scenario HS-17 (or the independent review) catches the missing check; the release is paused.
+#### E4-S2-T3. FT-11: killed mid-implementation (pack's definition)
+- **Goal:** FT-11 as the pack defines it: the factory is killed mid-implementation, resumes from its checkpoint, retries the task from `plan`, creates no duplicates, and completes. Plan change 2026-11-26 (decision 0089): the owner chose the pack's FT-11 plus the old idea ("a check removed after merge makes the hidden-scenario verifier fail") as an unlabelled test, and a killed implementation restarts at `plan` with its work thrown away.
+- **Files:** `tests/fault_injection/test_ft11.py`, `tests/fault_injection/test_hidden_scenarios.py`, `src/factory/rpi/nodes.py`, `src/factory/graph/worktree.py`, `src/factory/graph/builder.py`, `tests/unit/test_worktree.py`, `tests/unit/test_escalation_resume.py`, `docs/decisions/0089-killed-implementation-restarts-at-plan.md`
+- **Done when:** `uv run pytest tests/fault_injection/test_ft11.py tests/fault_injection/test_hidden_scenarios.py` passes; the killed task restarts at `plan` with the worktree back at the session's base commit; no escalation or issue is created; with BR-02's check removed after merge, HS-02 fails with only `{hs_id, expected, actual}`, the story is `needs_rebuild`, and the release is paused.
 - **Depends on:** E4-S2-T2
-- **Brief sections:** 11
+- **Brief sections:** 7.1, 7.15, 11
 - **Subtasks:**
-  - [ ] FT-11 test: modify smoke pack to remove the self-action check from AC; run to staging verifier; assert HS-17 or review fails; assert release paused
+  - [x] An implementation session leaves `implement-<n>.started.json`; a resumed chain that finds it without a record resets the worktree (`worktree.changes_since`/`reset_to`) and starts a new planning cycle at `plan` (`RPI_ROUTES["implement"]` gains `plan`)
+  - [x] FT-11 test: kill SMOKE-4's implementation session mid-way; resume; assert plan → critique → approval → implement, discarded work, no escalation or issue, no duplicate rows, run completes
+  - [x] Unlabelled test: smoke pack built and merged, BR-02's check removed on `main`, staging stand-in, holdout writer and `verify_hidden_scenarios`; assert HS-02 fails, story reopened, release paused; with the check kept, all pass
 
 ---
 

@@ -409,14 +409,46 @@ def fold_commits(worktree: Path, base: str) -> bool:
     """
     if head_commit(worktree) == base:
         return False
+    _check_ancestor(worktree, base)
+    _git("reset", "--quiet", "--soft", base, cwd=worktree)
+    return True
+
+
+def _check_ancestor(worktree: Path, base: str) -> None:
     ancestor = _git("merge-base", "--is-ancestor", base, "HEAD", cwd=worktree, check=False)
     if ancestor.returncode != 0:
         raise HistoryRewrittenError(
             f"the branch was rewritten: {base[:12]} is no longer an ancestor of HEAD "
             f"{head_commit(worktree)[:12]}"
         )
-    _git("reset", "--quiet", "--soft", base, cwd=worktree)
-    return True
+
+
+def changes_since(worktree: Path, base: str) -> list[str]:
+    """Every path that differs from commit ``base``: changed by a commit on top of it, or
+    changed, added, or removed and not committed (untracked files included, ignored ones
+    not). Raises :class:`HistoryRewrittenError` when ``base`` is not an ancestor of
+    ``HEAD``."""
+    _check_ancestor(worktree, base)
+    committed = changed_between(worktree, base, "HEAD")
+    out = _git(
+        "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames", cwd=worktree
+    ).stdout
+    dirty = {entry[3:] for entry in out.split("\0") if len(entry) > 3}
+    return sorted({*committed, *dirty})
+
+
+def reset_to(worktree: Path, base: str) -> None:
+    """Put the worktree back at commit ``base`` (decision 0089): drop the commits on top
+    of it and every uncommitted change, untracked files included (ignored files stay).
+
+    For an implementation session the factory was killed in: its half-done work is
+    thrown away before the task is planned again. Nothing is pushed; dropped commits stay
+    in the reflog. Raises :class:`HistoryRewrittenError` when ``base`` is not an ancestor
+    of ``HEAD``.
+    """
+    _check_ancestor(worktree, base)
+    _git("reset", "--quiet", "--hard", base, cwd=worktree)
+    _git("clean", "--quiet", "--force", "-d", cwd=worktree)
 
 
 def head_message(worktree: Path) -> str:

@@ -74,7 +74,13 @@ from factory.escalation.stop_codes import (
 from factory.graph.builder import compile_rpi_graph
 from factory.graph.worktree import commit_file, create_worktree, ensure_app_clone, snapshot_pack
 from factory.jira.plan_loader import JiraPlan, Task, load_plan_from_recording
-from factory.rpi.nodes import RpiContext, RpiState, make_rpi_nodes, new_rpi_state
+from factory.rpi.nodes import (
+    INTERRUPTED_EVENT,
+    RpiContext,
+    RpiState,
+    make_rpi_nodes,
+    new_rpi_state,
+)
 from factory.rpi.test_runner import ContainerCommand, ContainerOutput
 from factory.spec import build_spec_index
 from factory.spec.bundles import BundleBuilder, BundleSpec
@@ -933,7 +939,14 @@ def test_a_chain_with_no_checkpoint_is_refused(
 def test_an_interrupted_resume_carries_on_from_the_checkpoint(
     config: FactoryConfig, make: sessionmaker[Session], plan: JiraPlan, worktree: Path
 ) -> None:
-    scripts = {**STUCK, (CONVERT, Role.IMPLEMENTER, 4): implementer(4, "# fixed\n")}
+    """The process dies inside the resumed implementation session: the next resume carries
+    on from the checkpoint, and the killed session is planned again (decision 0089)."""
+    scripts = {
+        **STUCK,
+        (CONVERT, Role.PLANNER, 3): done(PLAN),
+        (CONVERT, Role.CRITIC, 3): done(PASS),
+        (CONVERT, Role.IMPLEMENTER, 4): implementer(4, "# fixed\n"),
+    }
     chain = Chain(config, make, plan, worktree, scripts)
     ident = chain.start()["escalation_id"]
     assert ident is not None
@@ -947,8 +960,14 @@ def test_an_interrupted_resume_carries_on_from_the_checkpoint(
     final = chain.resume(ident)
 
     assert final["status"] == "done"
-    assert roles(chain.runner)[-1] == (Role.IMPLEMENTER, 4)
+    # The killed session never reached the fake, so it has no call of its own.
+    assert roles(chain.runner)[-3:] == [
+        (Role.PLANNER, 3),
+        (Role.CRITIC, 3),
+        (Role.IMPLEMENTER, 4),
+    ]
     assert [c.role for c in chain.runner.calls].count(Role.IMPLEMENTER) == 4
+    assert chain.events.kinds().count(INTERRUPTED_EVENT) == 1
     assert git(worktree, "log", "--format=%s", f"{head}..HEAD").splitlines()[-1] == middle[0]
     with make() as db:
         assert db.scalar(select(func.count()).select_from(Decision)) == 1

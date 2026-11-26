@@ -18,11 +18,14 @@ import yaml
 from factory.config import FactoryConfig, load_config
 from factory.graph.worktree import (
     INITIAL_COMMIT_MESSAGE,
+    HistoryRewrittenError,
     WorkspaceError,
     app_clone_source,
+    changes_since,
     create_worktree,
     ensure_app_clone,
     pack_sha,
+    reset_to,
     snapshot_pack,
     story_branch,
     story_slug,
@@ -357,3 +360,45 @@ def test_worktree_needs_the_app_clone(tmp_path: Path) -> None:
 def test_unsafe_run_id_is_refused(seeded: FactoryConfig) -> None:
     with pytest.raises(ValueError, match="safe path segment"):
         create_worktree("..", STORY, seeded, summary="x")
+
+
+def test_reset_to_drops_commits_and_uncommitted_work(seeded: FactoryConfig) -> None:
+    """A killed implementation's work is thrown away (decision 0089); ignored files stay."""
+    path = create_worktree(RUN, STORY, seeded, summary="Cache pages")
+    (path / ".gitignore").write_text("*.log\n", encoding="utf-8")
+    git("add", ".gitignore", cwd=path)
+    git("commit", "-qm", "ignore logs", cwd=path)
+    base = git("rev-parse", "HEAD", cwd=path)
+    (path / "a.txt").write_text("a\n", encoding="utf-8")
+    git("add", "a.txt", cwd=path)
+    git("commit", "-qm", "wip", cwd=path)
+    (path / "README.md").write_text("changed\n", encoding="utf-8")
+    (path / "src").mkdir()
+    (path / "src" / "new.py").write_text("x = 1\n", encoding="utf-8")
+    (path / "build.log").write_text("ignored\n", encoding="utf-8")
+
+    assert changes_since(path, base) == ["README.md", "a.txt", "src/new.py"]
+    reset_to(path, base)
+    assert git("rev-parse", "HEAD", cwd=path) == base
+    assert git("status", "--porcelain", "--untracked-files=all", cwd=path) == ""
+    assert (path / "README.md").read_text(encoding="utf-8") == "app\n"
+    assert not (path / "src").exists() and not (path / "a.txt").exists()
+    assert (path / "build.log").exists()
+    assert changes_since(path, base) == []
+    reset_to(path, base)  # repeat-safe
+
+
+def test_reset_to_refuses_a_rewritten_branch(seeded: FactoryConfig) -> None:
+    path = create_worktree(RUN, STORY, seeded, summary="Cache pages")
+    (path / "a.txt").write_text("a\n", encoding="utf-8")
+    git("add", "a.txt", cwd=path)
+    git("commit", "-qm", "a", cwd=path)
+    base = git("rev-parse", "HEAD", cwd=path)
+    git("reset", "-q", "--hard", "HEAD~1", cwd=path)
+    (path / "b.txt").write_text("b\n", encoding="utf-8")
+    git("add", "b.txt", cwd=path)
+    git("commit", "-qm", "b", cwd=path)
+    for step in (changes_since, reset_to):
+        with pytest.raises(HistoryRewrittenError):
+            step(path, base)
+    assert (path / "b.txt").exists()

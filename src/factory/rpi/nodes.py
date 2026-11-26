@@ -29,6 +29,10 @@ Rules the nodes apply (decision 0034):
   (``factory.rpi.implement.out_of_plan``). With :attr:`RpiContext.commit_tasks` the
   orchestrator then commits the plan's changed files as one commit, whose message starts
   with the Jira key; a session that changed none of them is retried.
+- **Killed mid-implementation (decision 0089).** An implementation session leaves
+  ``implement-<n>.started.json`` when it starts. A resumed chain that finds the marker
+  but no ``implement-<n>.json`` resets the worktree to the session's base commit and
+  starts a new planning cycle at ``plan`` (:meth:`_Chain.interrupted`).
 - **Questions.** A session that leaves an unanswered question in the task's questions
   folder pauses the task with the question's stop code.
 - **Stop codes (decision 0044).** Every stop goes through the ``escalate`` node: a node
@@ -118,7 +122,7 @@ from factory.escalation.stop_codes import (
     from_verdict,
     retry_limit,
 )
-from factory.graph.worktree import HistoryRewrittenError, head_commit
+from factory.graph.worktree import HistoryRewrittenError, changes_since, head_commit, reset_to
 from factory.jira.plan_loader import Task
 from factory.observability.events import EventSink
 from factory.observability.tracing import Tracing
@@ -432,6 +436,8 @@ STEP_SUCCEEDED: dict[str, Any] = {"step_tries": 0, "context_restarts": 0, "previ
 CONTEXT_RESTART_EVENT = "context_restart"
 #: ``StopSignal.details["limit"]`` when the context restarts run out.
 CONTEXT_RESTARTS_LIMIT = "context_restarts"
+#: Event written when a resumed chain finds an implementation session that never ended.
+INTERRUPTED_EVENT = "implement_interrupted"
 
 
 class RpiNode(Protocol):
@@ -560,6 +566,12 @@ class _Chain:
         commits = self.commits(role)
         before = self.ctx.snapshot(self.ctx.worktree) if self.ctx.on_record or commits else None
         base = head_commit(self.ctx.worktree) if commits else None
+        if step == "implement":
+            # Left behind if the factory is killed mid-session (decision 0089).
+            _write_json(
+                started_path(record),
+                {"step": step, "session": n, "bundle": self.rel(bundle), "base_commit": base},
+            )
         self.emit(
             SESSION_STARTED_EVENT,
             f"{state['task_key']}: {step} session {n} started",
@@ -1095,6 +1107,10 @@ class _Chain:
         return self.halt("stopped", reason=f"the owner blocked the plan: {answer.text}")
 
     def implement(self, state: RpiState) -> RpiUpdate:
+        n = state["sessions"].get("implement", 0) + 1
+        record = self.rpi_dir(state) / f"implement-{n}.json"
+        if started_path(record).is_file() and not record.is_file():
+            return self.interrupted(state, n, record)
         plan = self.output(state["approved_plan"])
         findings: list[dict[str, Any]] = []
         if state["critique"]:
@@ -1117,6 +1133,54 @@ class _Chain:
             "sessions": {**state["sessions"], "implement": n},
             **STEP_SUCCEEDED,
             "next_step": "test_run",
+        }
+
+    def interrupted(self, state: RpiState, n: int, record: Path) -> RpiUpdate:
+        """Implementation session ``n`` started and never ended: the factory was killed
+        in it (decision 0089). Throw its work away and plan the task again.
+
+        The worktree goes back to the session's base commit (its commits and every
+        uncommitted change dropped, ``factory.graph.worktree.reset_to``); session number
+        ``n`` is used up, so it is never reused; a new planning cycle starts at ``plan``
+        from the accepted research note, and a high-risk plan goes to the owner again.
+        The outcome is saved to ``implement-<n>.interrupted.json`` before the reset, so a
+        rerun reports the same discarded files. The killed session has no result, so it
+        gets no handoff record and no cost row.
+        """
+        sessions = {**state["sessions"], "implement": n}
+        path = record.with_name(f"implement-{n}.interrupted.json")
+        if path.is_file():
+            data: dict[str, Any] = _read_json(path)
+        else:
+            base = _read_json(started_path(record)).get("base_commit")
+            discarded: list[str] | None = None
+            if base:
+                try:
+                    discarded = changes_since(self.ctx.worktree, str(base))
+                except HistoryRewrittenError as error:
+                    return self.stop(state, history_violation(error), sessions=sessions)
+            data = {"session": n, "base_commit": base, "discarded": discarded}
+            _write_json(path, data)
+        if data["base_commit"]:
+            try:
+                reset_to(self.ctx.worktree, str(data["base_commit"]))
+            except HistoryRewrittenError as error:
+                return self.stop(state, history_violation(error), sessions=sessions)
+        self.emit(
+            INTERRUPTED_EVENT,
+            f"{state['task_key']}: implement session {n} was interrupted; planning again",
+            {**data, "record": self.rel(path)},
+        )
+        return {
+            "sessions": sessions,
+            **STEP_SUCCEEDED,
+            "plan_cycle": state["plan_cycle"] + 1,
+            "revise_count": 0,
+            "revision": None,
+            "critique": None,
+            "high_risk": False,
+            "approved_plan": None,
+            "next_step": "plan",
         }
 
     def test_run(self, state: RpiState) -> RpiUpdate:
@@ -1191,6 +1255,11 @@ class _Chain:
         }
 
 
+def started_path(record: Path) -> Path:
+    """The marker an implementation session leaves next to its record when it starts."""
+    return record.with_name(record.name.removesuffix(".json") + ".started.json")
+
+
 def _check_name(failure: Mapping[str, Any]) -> str:
     """The ``attempts.check_name`` of one failure, such as ``test @AC-007:unit``."""
     return f"{failure['kind']} {failure['name']}"[:CHECK_NAME_MAX]
@@ -1251,6 +1320,7 @@ def make_rpi_nodes(ctx: RpiContext) -> dict[RpiStep, RpiNode]:
 __all__ = [
     "CONTEXT_RESTARTS_LIMIT",
     "CONTEXT_RESTART_EVENT",
+    "INTERRUPTED_EVENT",
     "RPI_NODES",
     "RPI_STEPS",
     "STEP_ROLES",
@@ -1274,5 +1344,6 @@ __all__ = [
     "is_high_risk",
     "make_rpi_nodes",
     "new_rpi_state",
+    "started_path",
     "validate_rpi_state",
 ]

@@ -109,7 +109,8 @@ RPI_ROUTES: dict[RpiStep, tuple[RpiStep, ...]] = {
     "plan_structure_check": ("plan", "critique"),
     "critique": ("critique", "plan", "await_plan_approval", "implement"),
     "await_plan_approval": ("plan", "implement"),
-    "implement": ("implement", "test_run"),
+    # ``plan``: a session the factory was killed in restarts the task's planning (0089).
+    "implement": ("implement", "plan", "test_run"),
     "test_run": ("implement", "plan"),
 }
 
