@@ -5,13 +5,31 @@
 | E0 | Done | 13 of 13 |
 | E1 | Done | 16 of 16 |
 | E2 | Done | 13 of 13 |
-| E3 | In progress | 12 of 13 |
+| E3 | Done | 13 of 13 |
 | E4 | Not started | 0 of 10 |
 | E5 | Not started | 0 of 6 |
 
-Next task: E3-S7-T2
+Next task: E4-S1-T1
 
 ---
+
+## 2026-11-26 · E3-S7-T2 · Smoke pack builds end to end with real agents (Claude Haiku 5.5) · Done
+
+- Commit: see the "E3-S7-T2 done: real-agent smoke build passes" commit; the test-runner fix is commit `8d88ec0` (decision 0084)
+- Run `63454270-...` (after decision 0084): 9 minutes, 13 sessions, 0.055 USD.
+  - Story SMOKE-2 and both tasks were `done`; the PR merged with the gate and traceability `ok`.
+  - The test failed on its own check. `assert_merged` expected the scripted agents' `tests/test_tempconv.py`, but the real test writer wrote `tests/test_convert.py` and `tests/test_audit.py`. The check now reads the files from the story's test lock (`read_test_lock`).
+- Run `33d0debb-ae05-4bf4-85d0-eb6a8af2d69a` → `1 passed` in 584.82 s. 14 sessions, 0.0557 USD, 1,120,605 input and 47,469 output tokens. No human input: the high-risk task's plan approval was pre-answered in the dry-run file.
+  - Cost per role (USD, sessions): test_writer 0.0057/1, test_reviewer 0.0038/1, researcher 0.0092/2, planner 0.0126/3, critic 0.0114/3, implementer 0.0096/3, code_reviewer 0.0034/1.
+  - Every tier is served by Claude Haiku 5.5 (decision 0083), so the per-tier split counts the same model's spend under each tier name.
+- Checks:
+  - `uv run pytest` → 1838 passed, 26 skipped.
+  - `uv run pytest tests/integration/test_smoke_full_build.py` (scripted) → 1 passed, 1 skipped.
+  - ruff, format, and strict mypy on `src/` are clean.
+- Files changed: tests/integration/test_smoke_full_build.py, docs/build-plan.md, docs/build-progress.md.
+- Notes for the next task (E4-S1-T1):
+  - The proxy routes every tier to Haiku with a 90K-token prompt cap (decision 0083). Revisit before builds that need stronger reviewers.
+  - The Rust pack's `cargo test --all-targets {name}` can hit the same collection problem `{files}` fixed for pytest (decision 0084).
 
 ## 2026-11-26 · Real-agent run · Haiku runs clean to the critic, which finds a real test-collection gap · Blocked
 

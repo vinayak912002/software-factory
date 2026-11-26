@@ -39,7 +39,6 @@ from test_e2e_smoke import (  # noqa: F401  (pytest fixtures used by name)
     EXPECTED_SESSIONS,
     SCRIPTS,
     STORY,
-    TEST_FILE,
     SmokeExecutor,
     SmokeFactory,
     StageGraph,
@@ -53,6 +52,7 @@ from test_e2e_smoke import (  # noqa: F401  (pytest fixtures used by name)
 
 from factory.agents.runner import AgentRunner, ModelSpec, SessionResult
 from factory.checks.limits import BudgetTracker, database_cost_sink
+from factory.checks.test_lock import read_test_lock
 from factory.config import FactoryConfig, load_config
 from factory.db.models import Cost, Escalation, Event, PlanReview, Reviewer, Role
 from factory.db.models import Task as TaskRow
@@ -211,7 +211,10 @@ def assert_merged(factory: FullBuildFactory, engine: Engine, state: RunState, ru
     assert pr["gate"]["ok"] is True and pr["gate"]["traceability"]["ok"] is True
     app = config.app_dir()
     tree = git(app, "ls-tree", "-r", "--name-only", "main").splitlines()
-    for path in (TEST_FILE, story_progress_path(STORY), "plan/plan.md"):
+    # The locked test files, whatever the test writer named them (real agents pick names).
+    lock = read_test_lock(config, run_id, STORY)
+    assert lock is not None and lock.files
+    for path in (*lock.files, story_progress_path(STORY), "plan/plan.md"):
         assert path in tree, path
     assert git(app, "rev-parse", "main") == pr["merge_commit"]
     assert not (config.worktrees_dir(run_id) / STORY).exists()

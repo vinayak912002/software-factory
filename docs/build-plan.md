@@ -911,7 +911,7 @@ This plan covers all six epics for building the software factory. Each task is s
   - [x] Implement `cleanup_worktree(run_id, story_id, config)`: `git worktree remove <workspace_root>/worktrees/<run-id>/<story-id>/` after successful merge (§7.13)
   - [x] Idempotency: check for existing open/merged PR before creating; `cleanup_worktree` is a no-op if worktree already removed
   - [x] Unit tests: dry-run PR created at correct workspace path, merge blocked without DoD, worktree removed after merge, idempotent
-  - [ ] Smoke pack full build with real agents on the configured tiers and no human input (the high-risk task's approval is pre-answered in the dry-run file); record cost per role and tier
+  - [x] Smoke pack full build with real agents on the configured tiers and no human input (the high-risk task's approval is pre-answered in the dry-run file); record cost per role and tier
   - [x] FT-04, FT-05, FT-06 as the pack defines them (decision 0075, as decision 0058): FT-04 a BR ID gap → readiness fails naming it, nothing built; FT-05 a task citing `AC-999` → drift `STUCK-MISSING-INFO`, that task not built, the unrelated task builds; FT-06 `task_budget_usd` in `factory.yaml` ≠ the autonomy policy → `STUCK-CONFLICT` naming both, nothing built
 
 ---
