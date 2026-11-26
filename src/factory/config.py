@@ -294,6 +294,64 @@ class TestRunnerConfig(_Section):
         return self
 
 
+#: The factory's own credentials; a staging container never gets them (§9, decision 0085).
+FACTORY_ENV_VARS: frozenset[str] = frozenset(
+    {
+        *REQUIRED_ENV_VARS,
+        GITHUB_ENV_VAR,
+        *OPTIONAL_ENV_VARS,
+        "ANTHROPIC_API_KEY",
+        "FACTORY_CONFIG",
+        "FACTORY_TEST_DATABASE_URL",
+    }
+)
+_ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+class StagingStep(_Section):
+    """One staging step: a name (``migrate``) and the command it runs under ``sh -c``."""
+
+    name: str = Field(pattern=r"^[a-z0-9][a-z0-9-]*$")
+    command: str = Field(min_length=1)
+
+
+class StagingConfig(_Section):
+    """How the factory deploys the merged app to staging (stage 7, decision 0085).
+
+    The steps come from ``factory.yaml``, not the pack: a pack's release plan is prose,
+    and its commands include publishing ones that must never run at staging. Each step
+    and ``digest_command`` run in a fresh container of ``image`` on the staging checkout.
+    ``digest_command``'s last output line names the build; a deploy whose digest matches
+    the last successful one is skipped. ``env`` lists variable *names*; their values are
+    passed from the orchestrator's environment and never written to a file or argument.
+    """
+
+    digest_command: str = Field(min_length=1)
+    steps: list[StagingStep] = Field(min_length=1)
+    image: str = Field(default="factory-builder", min_length=1)
+    timeout_seconds: int = Field(default=900, gt=0)
+    network: str = Field(default="none", min_length=1)
+    env: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _check(self) -> StagingConfig:
+        names = [step.name for step in self.steps]
+        duplicates = sorted({n for n in names if names.count(n) > 1})
+        if duplicates:
+            raise ValueError(f"staging.steps: duplicate step names {duplicates}")
+        if "digest" in names:
+            raise ValueError("staging.steps: 'digest' is reserved for digest_command")
+        bad = [n for n in self.env if not _ENV_NAME.fullmatch(n)]
+        if bad:
+            raise ValueError(f"staging.env: not environment variable names: {bad}")
+        own = sorted(n for n in self.env if n.upper() in FACTORY_ENV_VARS)
+        if own:
+            raise ValueError(
+                f"staging.env: the factory's own credentials never go to staging: {own}"
+            )
+        return self
+
+
 class EscalationConfig(_Section):
     owner: str = Field(min_length=1)
     release_approver: str = Field(min_length=1)
@@ -335,6 +393,7 @@ class FactoryConfig(_Section):
     llm_proxy: LlmProxyConfig
     guards: GuardsConfig = Field(default_factory=GuardsConfig)
     test_runner: TestRunnerConfig | None = None
+    staging: StagingConfig | None = None
     escalation: EscalationConfig
     github: GithubConfig
     env: EnvConfig
@@ -384,6 +443,13 @@ class FactoryConfig(_Section):
 
     def jira_dir(self, run_id: str) -> Path:
         return self.runs_dir(run_id) / "jira"
+
+    def reports_dir(self, run_id: str) -> Path:
+        return self.runs_dir(run_id) / "reports"
+
+    def staging_dir(self, run_id: str) -> Path:
+        """A run's staging deploy records and logs (§7.13, decision 0085)."""
+        return self.reports_dir(run_id) / "staging"
 
     def holdout_dir(self) -> Path:
         return self.workspace_root / "holdout"

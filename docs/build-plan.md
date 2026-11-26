@@ -921,17 +921,17 @@ This plan covers all six epics for building the software factory. Each task is s
 ### E4-S1. Staging deployment
 
 #### E4-S1-T1. Staging deploy script runner
-- **Goal:** The factory runs the app's staging deployment pipeline (from `14-release-plan.md`) and collects results.
-- **Files:** `src/factory/release/staging.py`, `tests/unit/test_staging_deploy.py`
+- **Goal:** The factory runs the app's staging deployment pipeline and collects results. The steps are in `factory.yaml` `staging`, not the pack's release plan (decision 0085, owner's choice).
+- **Files:** `src/factory/release/staging.py`, `src/factory/config.py`, `src/factory/rpi/test_runner.py`, `src/factory/graph/worktree.py`, `factory.yaml.example`, `tests/unit/test_staging_deploy.py`, `docs/decisions/0085-staging-deploy.md`
 - **Done when:** `uv run pytest tests/unit/test_staging_deploy.py` passes with mocked subprocess; the staging step is idempotent (checks image digest matches before re-deploying); the results are recorded in the workspace.
 - **Depends on:** E3-S7-T2, E0-S2-T1
 - **Brief sections:** 3, 7.13, 14-release-plan
 - **Subtasks:**
-  - [ ] Parse staging deploy steps from `14-release-plan.md` (migration, smoke tests, browser tests, etc.)
-  - [ ] Implement `deploy_to_staging(image_digest, config)`: run each step, record results
-  - [ ] Idempotency: if current deployed digest matches, skip redeploy
-  - [ ] Store results in `<workspace_root>/runs/<run-id>/reports/staging/` (§7.13); also copied into `evidence/` by E4-S3-T1
-  - [ ] Unit tests: each step recorded at correct workspace path, idempotent, failure halts subsequent steps
+  - [x] Read the staging steps from `factory.yaml` `staging.steps`, plus `digest_command`, `image`, `network`, `timeout_seconds`, and `env` names (decision 0085: the owner chose config over parsing the pack's release plan, whose commands include `cargo publish`)
+  - [x] Implement `deploy_to_staging(config, *, run_id, image_digest=None, commit=None, ...)`: run each step in its own container on the staging checkout, and record the results
+  - [x] Idempotency: if the digest matches the last successful deploy, skip the redeploy
+  - [x] Store results in `<workspace_root>/runs/<run-id>/reports/staging/` (§7.13); also copied into `evidence/` by E4-S3-T1
+  - [x] Unit tests: each step recorded at correct workspace path, idempotent, failure halts subsequent steps
 
 #### E4-S1-T2. Staging health checks (FT-07, FT-13)
 - **Goal:** Infrastructure checks with bounded retries produce `STUCK-PERMISSION` on failure (not false pass).

@@ -75,6 +75,15 @@ test_runner:                       # section 7.15, decision 0033
     build: "<build command>"       # e.g. cargo build
   timeout_seconds: 900             # per command
   network: none                    # docker network for test containers
+staging:                           # stage 7, decision 0085; steps live here, not in the pack
+  digest_command: "git rev-parse HEAD"   # last output line names the build; same digest = no redeploy
+  steps:                           # run in order, one container each, on the merged app; a failure halts the rest
+    - { name: build, command: "<build command>" }      # e.g. cargo build --release
+    - { name: smoke, command: "<smoke test command>" } # e.g. ./target/release/tldr --version
+  image: factory-builder           # container image the steps run in
+  timeout_seconds: 900             # per step
+  network: none                    # docker network that reaches staging
+  env: []                          # variable NAMES passed from the orchestrator's environment, e.g. [SMTP_PASSWORD]
 escalation:
   owner: <github-username>
   release_approver: <github-username>

@@ -253,6 +253,35 @@ def create_worktree(run_id: str, story_id: str, config: FactoryConfig, *, summar
     return path
 
 
+def checkout_commit(source: Path, dest: Path, commit: str, *, clean: bool = False) -> Path:
+    """A standalone clone of ``source`` at ``dest``, detached at ``commit`` (decision 0085).
+
+    Unlike a worktree, the clone has its own ``.git`` folder, so git works inside a
+    container that mounts only ``dest``. Repeat-safe: an existing clone of ``source`` is
+    fetched and moved to ``commit``; ``clean=True`` also removes untracked and ignored
+    files, such as an earlier build's output.
+    """
+    origin = str(source.resolve())
+    if dest.exists():
+        if not (dest / ".git").is_dir():
+            raise WorkspaceError(f"{dest} exists but is not a git clone; remove it or move it")
+        got = _git("remote", "get-url", "origin", cwd=dest, check=False).stdout.strip()
+        if got != origin:
+            raise WorkspaceError(f"{dest} is a clone of {got or 'nothing'!r}, not {origin!r}")
+        _git("fetch", "--quiet", "origin", cwd=dest)
+    else:
+        partial = dest.with_name(dest.name + ".partial")
+        if partial.exists():
+            _rmtree(partial)
+        partial.parent.mkdir(parents=True, exist_ok=True)
+        _git("clone", "--quiet", "--no-checkout", origin, str(partial))
+        partial.rename(dest)
+    _git("checkout", "--quiet", "--force", "--detach", commit, cwd=dest)
+    if clean:
+        _git("clean", "-ffdxq", cwd=dest)
+    return dest
+
+
 def _rmtree(path: Path) -> None:
     """Remove a folder this module made, including read-only files (Windows)."""
 

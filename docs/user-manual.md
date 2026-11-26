@@ -181,6 +181,7 @@ The script is stricter than the factory on one point: notes in the wrong shape f
 | `bundles.engineering_rules` | `<file>#<heading>` sections given to the critic and code reviewer |
 | `guards.package_registries` | Hosts builder containers may reach besides the proxy |
 | `test_runner.*` | The app's test command (`{name}` or `{tag}` placeholder; optional `{files}` = only the test files holding the tag, decision 0084), lint/typecheck/build commands, timeout |
+| `staging.*` | Stage 7's staging deploy (decision 0085): `digest_command` (its last output line names the build; the same digest is not deployed twice), ordered `steps` (`{name, command}`; a failure halts the rest), `image`, `network`, `timeout_seconds`, and `env` (variable **names** passed from your environment, never the factory's own keys). The steps are yours to write: the factory does not read them from the pack |
 | `escalation.owner` | Your GitHub login: the only person whose answers count |
 | `escalation.release_approver` | GitHub login for the go or no-go |
 | `escalation.poll_seconds`, `reminder_hours` | How often answers are checked; how often you are reminded |
@@ -503,6 +504,8 @@ The factory repository never holds generated app code or run output. The app liv
     jira/                           changes.jsonl, status.json
     github/                         issues, plan approvals, PRs (dry run)
     reports/                        cost.json and other reports
+    reports/staging/                deploy-<n>.json and .log per staging deploy; current.json = last good one
+    staging/checkout/               the merged app, checked out for the staging steps
 ```
 
 The **app repository** gets the code, `tests/`, `plan/plan.md`, `docs/decisions/` (your answers), and `docs/progress/<story>.md` (each story's handoff records).

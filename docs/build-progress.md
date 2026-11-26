@@ -6,12 +6,35 @@
 | E1 | Done | 16 of 16 |
 | E2 | Done | 13 of 13 |
 | E3 | Done | 13 of 13 |
-| E4 | Not started | 0 of 10 |
+| E4 | In progress | 1 of 10 |
 | E5 | Not started | 0 of 6 |
 
-Next task: E4-S1-T1
+Next task: E4-S1-T2
 
 ---
+
+## 2026-11-26 · E4-S1-T1 · Staging deploy script runner · Done
+
+- Commit: see the "E4-S1-T1 done: staging deploy script runner" commit
+- Plan change, owner's choice (decision 0085). No pack has staging steps, and the tldr release plan's commands include `cargo publish`. So the steps are in a new `factory.yaml` `staging` section and are not parsed from the pack. They run in Docker containers, and a configured `digest_command` names the build.
+- Built:
+  - `release/staging.py`: `deploy_to_staging`, `StagingResult`, `current_deploy`, `read_deploy`.
+  - `config.StagingConfig`: the factory's own credential names are refused in `staging.env`.
+  - `config.staging_dir`/`reports_dir`.
+  - `ContainerCommand.env_names`: passed as `--env NAME`, so no value is on the command line.
+  - `DockerExecutor(name_prefix=)`.
+  - `worktree.checkout_commit`: a standalone clone, because a worktree's `.git` breaks in a container.
+- Records: `runs/<run>/reports/staging/deploy-<n>.json` plus a scrubbed `.log`. `current.json` is written after a full pass. A matching digest runs nothing (`reused`). The first failed step halts the rest (`skipped`).
+- Checks:
+  - `uv run pytest tests/unit/test_staging_deploy.py` → 34 passed.
+  - `uv run pytest` → 1872 passed, 26 skipped.
+  - ruff, format, and strict mypy on `src/` are clean.
+  - Tested only with the mocked executor. No real staging container ran: no pack has staging steps yet.
+- Files changed: src/factory/release/staging.py, src/factory/config.py, src/factory/rpi/test_runner.py, src/factory/graph/worktree.py, factory.yaml.example, tests/unit/test_staging_deploy.py, docs/decisions/0085-staging-deploy.md, docs/build-plan.md, docs/user-manual.md, CLAUDE.md, docs/build-progress.md.
+- Notes for the next task (E4-S1-T2):
+  - Put the env-var presence check in `deploy_to_staging` before any container starts. Check each name in `staging.env` against `environ` (missing → `STUCK-PERMISSION`). Today an unset name reaches the container unset.
+  - The database connectivity check has no config yet. Decide whether it is a staging step, or a new `staging` key such as a health command with retries. A new key is a config change; tell the owner.
+  - `StagingError` has no `stop_code`. `stop_codes.from_error` reads a class `stop_code`, so a permission subclass needs one.
 
 ## 2026-11-26 · E3-S7-T2 · Smoke pack builds end to end with real agents (Claude Haiku 5.5) · Done
 

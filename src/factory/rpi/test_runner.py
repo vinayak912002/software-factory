@@ -150,6 +150,9 @@ class ContainerCommand:
     network: str
     timeout_seconds: int
     workdir: str = builder_image.WORKSPACE
+    #: Variable names passed as ``--env NAME``: Docker copies each value from its own
+    #: environment, so no value is ever on the command line (staging, decision 0085).
+    env_names: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -204,6 +207,8 @@ def docker_run_args(command: ContainerCommand, name: str) -> list[str]:
         "--env",
         f"PATH={builder_image.TEST_RUN_PATH}",
     ]
+    for env_name in command.env_names:
+        args += ["--env", env_name]
     for mount in command.mounts:
         args += ["--mount", _mount_arg(mount)]
     return [*args, command.image, "sh", "-c", command.script]
@@ -212,8 +217,11 @@ def docker_run_args(command: ContainerCommand, name: str) -> list[str]:
 class DockerExecutor:
     """Runs a :class:`ContainerCommand` with the ``docker`` CLI on the local engine."""
 
+    def __init__(self, name_prefix: str = "factory-test") -> None:
+        self.name_prefix = name_prefix
+
     def run(self, command: ContainerCommand) -> ContainerOutput:
-        name = f"factory-test-{uuid.uuid4().hex[:12]}"
+        name = f"{self.name_prefix}-{uuid.uuid4().hex[:12]}"
         args = docker_run_args(command, name)
         try:
             done = subprocess.run(
