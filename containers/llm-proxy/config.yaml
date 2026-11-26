@@ -7,22 +7,33 @@
 # The master (admin) key, salt key and database URL come from the environment
 # (LITELLM_MASTER_KEY, LITELLM_SALT_KEY, DATABASE_URL), never from this file.
 
-# For now every tier name is served by DeepSeek V4 Flash through crowllm.com, an
-# OpenAI-compatible gateway (owner, decisions 0074, 0077, 0082).
-# The crowllm key is in ANTHROPIC_API_KEY.
+# For now every tier name is served by Claude Haiku 5.5 on the Anthropic API (owner,
+# decision 0083). The Anthropic key is in ANTHROPIC_API_KEY.
+#
+# Haiku 5.5 costs 0.10/0.50 USD per MTok for prompts up to 100K tokens and 0.50/2.50 above.
+# `max_input_tokens: 90000` with `enable_pre_call_checks` makes the proxy refuse a prompt
+# above 90K tokens (LiteLLM's own count; the 10K margin covers the gap to Anthropic's
+# tokenizer), so no call is billed at the higher price. The SDK reads this window from the
+# proxy, so the factory's context guard (limits.context_fraction) stops sessions below it.
 model_list:
   - model_name: claude-opus-5-5
     litellm_params:
-      model: openai/deepseek-v4-flash-0731:free
-      api_base: https://crowllm.com/v1
+      model: anthropic/claude-haiku-5-5
       api_key: os.environ/ANTHROPIC_API_KEY
+    model_info:
+      max_input_tokens: 90000
   - model_name: claude-sonnet-5-5
     litellm_params:
-      model: openai/deepseek-v4-flash-0731:free
-      api_base: https://crowllm.com/v1
+      model: anthropic/claude-haiku-5-5
       api_key: os.environ/ANTHROPIC_API_KEY
+    model_info:
+      max_input_tokens: 90000
   - model_name: claude-haiku-5-5
     litellm_params:
-      model: openai/deepseek-v4-flash-0731:free
-      api_base: https://crowllm.com/v1
+      model: anthropic/claude-haiku-5-5
       api_key: os.environ/ANTHROPIC_API_KEY
+    model_info:
+      max_input_tokens: 90000
+
+router_settings:
+  enable_pre_call_checks: true

@@ -13,6 +13,21 @@ Next task: E3-S7-T2
 
 ---
 
+## 2026-11-26 · Config change · LLM proxy backend is Claude Haiku 5.5, prompts under 90K tokens · Done
+
+- Commit: see the "Config change: LLM proxy backend is Claude Haiku 5.5" commit
+- Why: the owner put a real Anthropic API key in `ANTHROPIC_API_KEY`. That answers the 2026-11-19 question (crowllm's free tier allows only 6 requests a minute). The owner asked to send every request to Haiku and to stay below its price step: 0.10/0.50 USD per MTok up to 100K prompt tokens, 0.50/2.50 above (decision 0083).
+- Changes:
+  - All three tier names go to `anthropic/claude-haiku-5-5`.
+  - `max_input_tokens: 90000` with `enable_pre_call_checks`: the proxy refuses any prompt over 90K tokens.
+  - The local `factory.yaml` prices strong/moderate at Haiku's rates.
+- Files changed: containers/llm-proxy/config.yaml, tests/unit/test_llm_proxy_config.py, docs/decisions/0083-haiku-backend.md, docs/build-progress.md.
+- Checks: `uv run pytest tests/unit/test_llm_proxy_config.py` → `3 passed`. Docker was not running, so the proxy was not restarted and no call went through it yet.
+- Notes for the next session:
+  - Start Docker, run `docker compose up -d --force-recreate llm-proxy`, and check `/health/readiness`.
+  - Run `scripts/model_finish_check.py` before the real build.
+  - In the run's events, check that `context_window` is 90000 (not unknown).
+
 ## 2026-11-19 · Real-agent run · DeepSeek works, crowllm's free tier caps it at 6 requests a minute · Blocked
 
 - Commit: see the "Log: real run e55a7ddb" commit

@@ -43,3 +43,13 @@ def test_proxy_has_no_wildcard_and_reads_key_from_env() -> None:
             assert params["model"] in tier_backends
             assert "api_base" not in params
         assert params["api_key"] == "os.environ/ANTHROPIC_API_KEY"
+
+
+def test_haiku_prompts_stay_below_the_100k_price_step() -> None:
+    # Claude Haiku 5.5 costs 5x more for prompts above 100K tokens (decision 0083).
+    proxy = _load(ROOT / "containers" / "llm-proxy" / "config.yaml")
+
+    assert proxy["router_settings"]["enable_pre_call_checks"] is True
+    for entry in proxy["model_list"]:
+        if entry["litellm_params"]["model"] == "anthropic/claude-haiku-5-5":
+            assert entry["model_info"]["max_input_tokens"] < 100_000
