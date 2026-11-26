@@ -372,12 +372,27 @@ class VerifierConfig(_Section):
     sections. The orchestrator copies their exact text into ``verifier/<run-id>/api-contract/``
     (mounted at ``/api-contract``), next to ``acceptance-criteria.json``, the pack's AC IDs
     and their text, so the writer can map each hidden scenario to real ACs.
+
+    Running those tests (E4-S2-T2, decision 0088): ``staging_url`` is the deployed app's
+    address, handed to the tests as ``STAGING_URL`` (unset = ``STUCK-PERMISSION`` before
+    any test runs); ``network`` is the Docker network the test container joins (left out
+    = ``staging.network``; never ``builder-net``, which reaches only the LLM proxy);
+    ``timeout_seconds`` bounds one test run.
     """
 
     api_contract: list[str] = Field(default_factory=list)
+    staging_url: str | None = Field(default=None, min_length=1)
+    network: str | None = Field(default=None, min_length=1)
+    timeout_seconds: int = Field(default=900, gt=0)
 
     @model_validator(mode="after")
     def _check_entries(self) -> VerifierConfig:
+        if self.network == "builder-net":
+            raise ValueError(
+                "verifier.network: builder-net reaches only the LLM proxy, not staging"
+            )
+        if self.staging_url is not None and any(c.isspace() for c in self.staging_url):
+            raise ValueError("verifier.staging_url must not contain whitespace")
         for entry in self.api_contract:
             file, sep, heading = entry.partition("#")
             if sep and not heading.strip():

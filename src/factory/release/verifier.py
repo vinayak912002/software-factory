@@ -35,15 +35,18 @@ with :func:`holdout_tools` (no terminal), the verifier guard on every tool
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
+import subprocess
 import uuid
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from sqlalchemy import select
 
 from factory.agents import verifier_image
 from factory.agents.container_executor import (
@@ -75,13 +78,19 @@ from factory.agents.verifier_guard import (
 )
 from factory.config import FactoryConfig
 from factory.db.models import Role, SessionStatus, StopCode
-from factory.escalation.stop_codes import StopSignal, from_guard_blocks
+from factory.escalation.stop_codes import (
+    InfrastructureUnavailableError,
+    StopSignal,
+    from_guard_blocks,
+)
 from factory.spec.index import SpecIndex, build_spec_index
 
 if TYPE_CHECKING:
     from openhands.sdk import LLM, Tool
+    from sqlalchemy.orm import Session, sessionmaker
 
     from factory.checks.limits import CostEntry
+    from factory.jira.plan_loader import JiraPlan
 
 #: The runner's ``task_id`` for the writer: one session per run, over every scenario.
 HOLDOUT_TASK = "HOLDOUT"
@@ -101,6 +110,18 @@ STAGING_ENV = "STAGING_URL"
 #: Events (``on_event`` kinds).
 WRITTEN_EVENT = "holdout_tests_written"
 FAILED_EVENT = "holdout_tests_failed"
+#: Running the tests (E4-S2-T2, decision 0088).
+RUNNER_FILE = "holdout_pytest.py"
+OUTCOMES_FILE = "outcomes.json"
+OUTCOMES_FORMAT = "factory-holdout-outcomes/1"
+SCENARIO_REPORT_FORMAT = "factory-hidden-scenarios/1"
+#: What replaces an expected or actual value that repeats a scenario's words.
+WITHHELD = "(withheld: repeats scenario text)"
+#: ``docker run``'s exit code when the container could not start.
+DOCKER_START_FAILED = 125
+PASSED_EVENT = "hidden_scenarios_passed"
+SCENARIOS_FAILED_EVENT = "hidden_scenarios_failed"
+REOPENED_EVENT = "story_reopened"
 #: The command the verifier image serves one session with (also its ``CMD``).
 VERIFIER_COMMAND: tuple[str, ...] = (verifier_image.PYTHON, "-I", "-m", "factory.release.verifier")
 VERIFIER_USER = ContainerUser(verifier_image.UID, verifier_image.GID, verifier_image.HOME)
@@ -708,6 +729,513 @@ def check_mounts(
             raise HoldoutError(f"the verifier may not use the builder mount {mount.target}")
 
 
+# --------------------------------------------------------------------------- hidden scenarios
+
+
+class ScenarioUnavailableError(HoldoutError, InfrastructureUnavailableError):
+    """The holdout tests cannot run: no ``verifier.staging_url``, Docker could not start
+    the container, the run timed out, or it wrote no outcomes. ``STUCK-PERMISSION``
+    (§7.10): a failure to *run* the tests is never reported as a failed scenario."""
+
+
+@dataclass(frozen=True)
+class ScenarioResult:
+    """One hidden scenario's result: its ID, the expected and actual result, and whether
+    it passed. Nothing else about a scenario ever leaves the verifier (§7.9)."""
+
+    hs_id: str
+    expected: str
+    actual: str
+    passed: bool
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "hs_id": self.hs_id,
+            "expected": self.expected,
+            "actual": self.actual,
+            "passed": self.passed,
+        }
+
+    def failure(self) -> dict[str, str]:
+        """The report of a failed scenario: ``{hs_id, expected, actual}`` only."""
+        return {"hs_id": self.hs_id, "expected": self.expected, "actual": self.actual}
+
+    @classmethod
+    def from_json(cls, data: Mapping[str, Any]) -> ScenarioResult:
+        return cls(
+            str(data["hs_id"]), str(data["expected"]), str(data["actual"]), bool(data["passed"])
+        )
+
+
+@dataclass(frozen=True)
+class HsMapEntry:
+    ac_ids: tuple[str, ...]
+    tests: tuple[tuple[str, str], ...]
+
+
+def load_hs_map(path: Path) -> dict[str, HsMapEntry]:
+    """Read ``hs_to_ac_map.json`` (``factory-hs-ac-map/1``): HS ID → its ACs and tests."""
+    if not path.is_file():
+        raise HoldoutError(f"no HS-to-AC map at {path}; run the holdout writer first")
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or data.get("format") != MAP_FORMAT:
+        raise HoldoutError(f"{path} is not a {MAP_FORMAT} map")
+    out: dict[str, HsMapEntry] = {}
+    for hs_id, entry in dict(data.get("scenarios") or {}).items():
+        acs = tuple(str(a) for a in entry.get("acs", []))
+        tests = tuple((str(t["file"]), str(t["name"])) for t in entry.get("tests", []))
+        if not acs or not tests:
+            raise HoldoutError(f"{path}: {hs_id} needs at least one AC and one test")
+        out[str(hs_id)] = HsMapEntry(acs, tests)
+    if not out:
+        raise HoldoutError(f"{path} maps no scenarios")
+    return out
+
+
+def _test_key(nodeid: str) -> tuple[str, str]:
+    """``(file, function)`` of a pytest node ID: ``a/test_x.py::Cls::test_y[1]`` →
+    ``("a/test_x.py", "test_y")``."""
+    file, _, rest = nodeid.partition("::")
+    name = rest.rsplit("::", 1)[-1].split("[", 1)[0]
+    return file.replace("\\", "/"), name
+
+
+def _not_passed(entry: Mapping[str, Any]) -> tuple[str, str]:
+    """Expected and actual for a test that did not pass: the failed comparison when there
+    was one, else the outcome and the exception's class name."""
+    if "expected" in entry and "actual" in entry:
+        return str(entry["expected"]), str(entry["actual"])
+    outcome = str(entry.get("outcome", "failed"))
+    exception = entry.get("exception")
+    return "passed", f"{outcome}: {exception}" if exception else outcome
+
+
+def scenario_results(
+    outcomes: Mapping[str, Any],
+    hs_map: Mapping[str, HsMapEntry],
+    *,
+    scenarios: Mapping[str, str] | None = None,
+) -> list[ScenarioResult]:
+    """One result per mapped scenario, in map order, from the runner's outcomes.
+
+    A scenario passes when each of its tests ran and passed (every parametrized case). A
+    test that did not run (missing, or its file failed to import) fails the scenario
+    with ``actual`` ``not run``. With ``scenarios`` (HS ID → text), an expected or
+    actual value that repeats :data:`LEAK_WORDS` words of a scenario is withheld.
+    """
+    by_test: dict[tuple[str, str], list[Mapping[str, Any]]] = {}
+    for entry in outcomes.get("tests", []):
+        by_test.setdefault(_test_key(str(entry["nodeid"])), []).append(entry)
+
+    def safe(value: str) -> str:
+        if scenarios and leaked_scenarios(value, scenarios):
+            return WITHHELD
+        return value
+
+    results: list[ScenarioResult] = []
+    for hs_id, entry in hs_map.items():
+        failed: tuple[str, str] | None = None
+        for file, name in entry.tests:
+            runs = by_test.get((file.replace("\\", "/"), name), [])
+            if not runs:
+                failed = ("passed", "not run")
+                break
+            bad = next((r for r in runs if r.get("outcome") != "passed"), None)
+            if bad is not None:
+                failed = _not_passed(bad)
+                break
+        if failed is None:
+            results.append(ScenarioResult(hs_id, "passed", "passed", True))
+        else:
+            results.append(ScenarioResult(hs_id, safe(failed[0]), safe(failed[1]), False))
+    return results
+
+
+@dataclass(frozen=True)
+class ScenarioRun:
+    """One run of the holdout tests in the verifier container."""
+
+    tests_dir: Path
+    runner_dir: Path
+    results_dir: Path
+    image: str
+    network: str
+    staging_url: str
+    timeout_seconds: int
+
+
+@dataclass(frozen=True)
+class ScenarioRunOutput:
+    """Exit code (``None`` when it timed out) and the run's combined output."""
+
+    exit_code: int | None
+    output: str
+    timed_out: bool = False
+
+
+class ScenarioExecutor(Protocol):
+    def run(self, run: ScenarioRun) -> ScenarioRunOutput: ...
+
+
+def scenario_docker_args(run: ScenarioRun, name: str) -> list[str]:
+    """The ``docker run`` arguments for a holdout test run.
+
+    The verifier user, a read-only root, no capabilities, and exactly three mounts: the
+    tests and the runner read-only, the results folder writable. No holdout, contract,
+    bundle, or worktree. ``STAGING_URL`` is passed by name (``--env STAGING_URL``), so
+    its value is not on the command line.
+    """
+    mounts = (
+        (run.tests_dir, verifier_image.TESTS, True),
+        (run.runner_dir, verifier_image.RUNNER, True),
+        (run.results_dir, verifier_image.RESULTS, False),
+    )
+    args = [
+        "docker",
+        "run",
+        "--rm",
+        "--name",
+        name,
+        "--read-only",
+        "--tmpfs",
+        f"{verifier_image.TMP}:rw,nosuid",
+        "--tmpfs",
+        f"{verifier_image.HOME}:rw,nosuid,uid={verifier_image.UID},gid={verifier_image.GID},"
+        "mode=0700",
+        "--network",
+        run.network,
+        "--user",
+        f"{verifier_image.UID}:{verifier_image.GID}",
+        "--cap-drop",
+        "ALL",
+        "--security-opt",
+        "no-new-privileges",
+        "--workdir",
+        verifier_image.TESTS,
+        "--env",
+        f"PATH={verifier_image.TEST_RUN_PATH}",
+        "--env",
+        STAGING_ENV,
+    ]
+    for source, target, read_only in mounts:
+        text = str(source.resolve())
+        if "," in text or "=" in text:
+            raise HoldoutError(f"cannot bind-mount {text}: ',' and '=' break --mount")
+        arg = f"type=bind,source={text},target={target}"
+        args += ["--mount", arg + ",readonly" if read_only else arg]
+    return [
+        *args,
+        run.image,
+        verifier_image.APP_PYTHON,
+        "-I",
+        "-B",
+        f"{verifier_image.RUNNER}/{RUNNER_FILE}",
+        verifier_image.TESTS,
+        f"{verifier_image.RESULTS}/{OUTCOMES_FILE}",
+    ]
+
+
+class DockerScenarioExecutor:
+    """Runs the holdout tests with the ``docker`` CLI (decision 0088)."""
+
+    def __init__(self, name_prefix: str = "factory-verifier-tests") -> None:
+        self.name_prefix = name_prefix
+
+    def run(self, run: ScenarioRun) -> ScenarioRunOutput:
+        name = f"{self.name_prefix}-{uuid.uuid4().hex[:12]}"
+        env = {**os.environ, STAGING_ENV: run.staging_url, "MSYS_NO_PATHCONV": "1"}
+        try:
+            done = subprocess.run(
+                scenario_docker_args(run, name),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                timeout=run.timeout_seconds,
+                check=False,
+                env=env,
+            )
+        except subprocess.TimeoutExpired as exc:
+            subprocess.run(["docker", "rm", "-f", name], capture_output=True, check=False)
+            partial = exc.output.decode("utf-8", "replace") if exc.output else ""
+            return ScenarioRunOutput(None, partial, timed_out=True)
+        return ScenarioRunOutput(done.returncode, done.stdout.decode("utf-8", "replace"))
+
+
+def scenario_network(config: FactoryConfig) -> str:
+    """``verifier.network``, else ``staging.network``, else ``none``."""
+    if config.verifier.network is not None:
+        return config.verifier.network
+    if config.staging is not None:
+        return config.staging.network
+    return "none"
+
+
+def scenarios_dir(config: FactoryConfig, run_id: str, label: str) -> Path:
+    """One test run's folder: ``verifier/<run-id>/scenarios/<label>/``."""
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", label):
+        raise HoldoutError(f"scenario run label {label!r} must be a short file-name segment")
+    return config.verifier_dir(run_id) / "scenarios" / label
+
+
+def scenario_report_path(config: FactoryConfig, run_id: str, label: str) -> Path:
+    """The run's report, outside ``verifier/`` (IDs, expected, actual only):
+    ``runs/<run-id>/reports/hidden-scenarios/<label>.json``."""
+    scenarios_dir(config, run_id, label)  # checks the label
+    return config.reports_dir(run_id) / "hidden-scenarios" / f"{label}.json"
+
+
+def run_hidden_scenarios(
+    test_dir: Path,
+    map_path: Path,
+    *,
+    results_dir: Path,
+    staging_url: str,
+    network: str,
+    executor: ScenarioExecutor | None = None,
+    image: str = verifier_image.IMAGE,
+    timeout_seconds: int = 900,
+    scenarios: Mapping[str, str] | None = None,
+) -> list[ScenarioResult]:
+    """Run the holdout tests in ``test_dir`` in the verifier container and judge each
+    scenario of the map at ``map_path`` (see :func:`scenario_results`).
+
+    The factory's runner (:mod:`factory.release.holdout_pytest`) is copied to
+    ``results_dir/../runner`` and writes ``results_dir/outcomes.json``. A run that does
+    not start, times out, or writes no outcomes raises :class:`ScenarioUnavailableError`.
+    """
+    hs_map = load_hs_map(map_path)
+    if not test_dir.is_dir():
+        raise HoldoutError(f"no holdout tests at {test_dir}")
+    runner_dir = results_dir.parent / "runner"
+    runner_dir.mkdir(parents=True, exist_ok=True)
+    source = Path(__file__).with_name(RUNNER_FILE)
+    (runner_dir / RUNNER_FILE).write_bytes(source.read_bytes())
+    _reset(results_dir)
+    run = ScenarioRun(
+        tests_dir=test_dir,
+        runner_dir=runner_dir,
+        results_dir=results_dir,
+        image=image,
+        network=network,
+        staging_url=staging_url,
+        timeout_seconds=timeout_seconds,
+    )
+    out = (executor or DockerScenarioExecutor()).run(run)
+    (results_dir.parent / f"{results_dir.name}.log").write_text(
+        out.output, encoding="utf-8", newline="\n"
+    )
+    if out.timed_out:
+        raise ScenarioUnavailableError(f"the holdout test run timed out after {timeout_seconds}s")
+    if out.exit_code == DOCKER_START_FAILED:
+        raise ScenarioUnavailableError("Docker could not start the verifier test container")
+    outcomes_file = results_dir / OUTCOMES_FILE
+    if not outcomes_file.is_file():
+        raise ScenarioUnavailableError(
+            f"the holdout test run (exit {out.exit_code}) wrote no {OUTCOMES_FILE}"
+        )
+    outcomes = json.loads(outcomes_file.read_text(encoding="utf-8"))
+    if outcomes.get("format") != OUTCOMES_FORMAT:
+        raise ScenarioUnavailableError(f"{outcomes_file} is not a {OUTCOMES_FORMAT} file")
+    return scenario_results(outcomes, hs_map, scenarios=scenarios)
+
+
+@dataclass(frozen=True)
+class Reopened:
+    """Stories reopened from failed scenarios: by key, with the HS and AC IDs that did it."""
+
+    ac_ids: tuple[str, ...]
+    stories: tuple[str, ...]
+    skipped: tuple[str, ...] = ()
+    unmapped_acs: tuple[str, ...] = ()
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "ac_ids": list(self.ac_ids),
+            "stories": list(self.stories),
+            "skipped": list(self.skipped),
+            "unmapped_acs": list(self.unmapped_acs),
+        }
+
+
+def stories_for_acs(plan: JiraPlan, ac_ids: Sequence[str]) -> tuple[list[str], list[str]]:
+    """The stories with a task citing one of ``ac_ids`` (plan order), and the ACs no task
+    cites."""
+    wanted = set(ac_ids)
+    stories: list[str] = []
+    cited: set[str] = set()
+    for story in plan.stories:
+        hits = {a for t in plan.tasks_of(story.key) for a in t.ac_ids if a in wanted}
+        if hits:
+            stories.append(story.key)
+            cited |= hits
+    return stories, [a for a in ac_ids if a not in cited]
+
+
+def reopen_stories(
+    failed: Sequence[ScenarioResult],
+    hs_map: Mapping[str, HsMapEntry],
+    plan: JiraPlan,
+    session_factory: sessionmaker[Session],
+    run_uuid: uuid.UUID,
+    *,
+    on_event: EventSink | None = None,
+) -> Reopened:
+    """Set the stories linked to the failed scenarios to ``needs_rebuild`` (§7.9).
+
+    HS → ACs through the map, ACs → stories through the plan's tasks. A story that is
+    ``escalated`` waits for its owner's answer and is left as it is (``skipped``). Only
+    the status changes: the story's tests and their lock stay as they are, so the rebuild
+    runs against the same locked tests. One ``story_reopened`` event per story, with IDs
+    only. Repeat-safe: a story already ``needs_rebuild`` is reported, not changed again.
+    """
+    from factory.db.models import Story as StoryRow
+    from factory.db.models import StoryStatus
+
+    emit = on_event or (lambda _kind, _message, _data: None)
+    hs_ids = [r.hs_id for r in failed if not r.passed]
+    ac_ids: list[str] = []
+    for hs_id in hs_ids:
+        if hs_id not in hs_map:
+            raise HoldoutError(f"{hs_id} is not in the HS-to-AC map")
+        ac_ids += [a for a in hs_map[hs_id].ac_ids if a not in ac_ids]
+    keys, unmapped = stories_for_acs(plan, ac_ids)
+    reopened: list[str] = []
+    skipped: list[str] = []
+    changed: list[str] = []
+    with session_factory() as session, session.begin():
+        rows = {
+            row.jira_key: row
+            for row in session.scalars(
+                select(StoryRow).where(StoryRow.run_id == run_uuid, StoryRow.jira_key.in_(keys))
+            )
+        }
+        for key in keys:
+            row = rows.get(key)
+            if row is None:
+                raise HoldoutError(f"story {key} has no row in run {run_uuid}")
+            if row.status == StoryStatus.ESCALATED:
+                skipped.append(key)
+                continue
+            if row.status != StoryStatus.NEEDS_REBUILD:
+                row.status = StoryStatus.NEEDS_REBUILD
+                changed.append(key)
+            reopened.append(key)
+    for key in changed:
+        story_acs = sorted({a for t in plan.tasks_of(key) for a in t.ac_ids if a in ac_ids})
+        story_hs = [h for h in hs_ids if set(hs_map[h].ac_ids) & set(story_acs)]
+        emit(
+            REOPENED_EVENT,
+            f"story {key} reopened by hidden scenario(s) {', '.join(story_hs)}",
+            {"story": key, "hs_ids": story_hs, "ac_ids": story_acs},
+        )
+    return Reopened(tuple(ac_ids), tuple(reopened), tuple(skipped), tuple(unmapped))
+
+
+@dataclass(frozen=True)
+class ScenarioReport:
+    """A hidden-scenario run's outcome: every result, and the stories it reopened."""
+
+    label: str
+    results: tuple[ScenarioResult, ...]
+    reopened: Reopened
+
+    @property
+    def passed(self) -> bool:
+        return all(r.passed for r in self.results)
+
+    @property
+    def failures(self) -> list[dict[str, str]]:
+        return [r.failure() for r in self.results if not r.passed]
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "format": SCENARIO_REPORT_FORMAT,
+            "label": self.label,
+            "passed": self.passed,
+            "scenarios": [r.to_json() for r in self.results],
+            "failures": self.failures,
+            "reopened": self.reopened.to_json(),
+        }
+
+    @classmethod
+    def from_json(cls, data: Mapping[str, Any]) -> ScenarioReport:
+        reopened = data["reopened"]
+        return cls(
+            label=str(data["label"]),
+            results=tuple(ScenarioResult.from_json(r) for r in data["scenarios"]),
+            reopened=Reopened(
+                tuple(reopened["ac_ids"]),
+                tuple(reopened["stories"]),
+                tuple(reopened.get("skipped", [])),
+                tuple(reopened.get("unmapped_acs", [])),
+            ),
+        )
+
+
+def verify_hidden_scenarios(
+    config: FactoryConfig,
+    run_id: str,
+    pack_sha: str,
+    plan: JiraPlan,
+    session_factory: sessionmaker[Session],
+    *,
+    label: str,
+    executor: ScenarioExecutor | None = None,
+    on_event: EventSink | None = None,
+) -> ScenarioReport:
+    """Stage 7's hidden-scenario check: run the run's holdout tests against staging, then
+    reopen the stories of the failed scenarios.
+
+    ``label`` names this run (for example the staging image digest's first 12
+    characters); a saved report under that label is returned without running again.
+    The report, ``runs/<run-id>/reports/hidden-scenarios/<label>.json``, holds each
+    scenario's ID, expected result, actual result, and pass, plus the reopened stories,
+    and nothing else. No ``verifier.staging_url`` → :class:`ScenarioUnavailableError`
+    before anything runs.
+    """
+    emit = on_event or (lambda _kind, _message, _data: None)
+    report_path = scenario_report_path(config, run_id, label)
+    if report_path.is_file():
+        return ScenarioReport.from_json(json.loads(report_path.read_text(encoding="utf-8")))
+    url = config.verifier.staging_url
+    if not url:
+        raise ScenarioUnavailableError(
+            "verifier.staging_url is not set; the tests cannot reach staging"
+        )
+    hs_path = map_path(config, run_id)
+    scenarios_path = config.holdout_snapshot_dir(pack_sha) / SCENARIOS_FILE
+    if not scenarios_path.is_file():
+        raise HoldoutError(f"no holdout snapshot at {scenarios_path.parent}")
+    results = run_hidden_scenarios(
+        holdout_tests_dir(config, run_id),
+        hs_path,
+        results_dir=scenarios_dir(config, run_id, label),
+        staging_url=url,
+        network=scenario_network(config),
+        executor=executor,
+        timeout_seconds=config.verifier.timeout_seconds,
+        scenarios=read_scenarios(scenarios_path),
+    )
+    reopened = reopen_stories(
+        results,
+        load_hs_map(hs_path),
+        plan,
+        session_factory,
+        uuid.UUID(run_id),
+        on_event=on_event,
+    )
+    report = ScenarioReport(label, tuple(results), reopened)
+    _write_json(report_path, report.to_json())
+    if report.passed:
+        emit(PASSED_EVENT, f"all {len(results)} hidden scenario(s) passed", {"label": label})
+    else:
+        emit(
+            SCENARIOS_FAILED_EVENT,
+            f"{len(report.failures)} hidden scenario(s) failed",
+            {"label": label, "failures": report.failures, "reopened": list(reopened.stories)},
+        )
+    return report
+
+
 # --------------------------------------------------------------------------- container side
 
 
@@ -738,22 +1266,40 @@ def serve(
 __all__ = [
     "AC_INDEX_FILE",
     "BUILDER_TARGETS",
+    "DOCKER_START_FAILED",
     "FAILED_EVENT",
     "HOLDOUT_TASK",
     "LEAK_WORDS",
     "MAP_FILE",
     "MAP_FORMAT",
+    "OUTCOMES_FILE",
+    "OUTCOMES_FORMAT",
+    "PASSED_EVENT",
+    "REOPENED_EVENT",
+    "RUNNER_FILE",
+    "SCENARIOS_FAILED_EVENT",
     "SCENARIOS_FILE",
+    "SCENARIO_REPORT_FORMAT",
     "STAGING_ENV",
     "VERIFIER_COMMAND",
     "VERIFIER_USER",
+    "WITHHELD",
     "WRITTEN_EVENT",
+    "DockerScenarioExecutor",
     "HoldoutCheck",
     "HoldoutError",
     "HoldoutTest",
     "HoldoutTestReport",
     "HoldoutTests",
+    "HsMapEntry",
+    "Reopened",
+    "ScenarioExecutor",
+    "ScenarioReport",
+    "ScenarioResult",
+    "ScenarioRun",
+    "ScenarioRunOutput",
     "ScenarioTests",
+    "ScenarioUnavailableError",
     "VerifierContainerExecutor",
     "acceptance_criteria",
     "api_contract_dir",
@@ -765,12 +1311,22 @@ __all__ = [
     "holdout_tools",
     "hs_to_ac_map",
     "leaked_scenarios",
+    "load_hs_map",
     "map_path",
     "name_part",
     "read_scenarios",
+    "reopen_stories",
+    "run_hidden_scenarios",
     "run_holdout_writer",
+    "scenario_docker_args",
+    "scenario_network",
+    "scenario_report_path",
+    "scenario_results",
+    "scenarios_dir",
     "serve",
     "stage_api_contract",
+    "stories_for_acs",
+    "verify_hidden_scenarios",
     "writer_dir",
 ]
 

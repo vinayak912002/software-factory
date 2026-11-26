@@ -191,6 +191,9 @@ The script is stricter than the factory on one point: notes in the wrong shape f
 | `test_runner.*` | The app's test command (`{name}` or `{tag}` placeholder; optional `{files}` = only the test files holding the tag, decision 0084), lint/typecheck/build commands, timeout |
 | `staging.*` | Stage 7's staging deploy (decision 0085): `digest_command` (its last output line names the build; the same digest is not deployed twice), ordered `steps` (`{name, command}`; a failure halts the rest), `image`, `network`, `timeout_seconds`, and `env` (variable **names** passed from your environment, never the factory's own keys; every name must be set and not empty, or the deploy stops with `STUCK-PERMISSION` before anything runs). Optional `health` checks (`{name, command}`, decision 0086), such as `pg_isready` against the staging database, run before the steps; a failing check is tried again `health_retries` more times (default 3), `health_retry_seconds` apart (default 10), and one still failing records the deploy as `unavailable` and stops with `STUCK-PERMISSION`. The steps are yours to write: the factory does not read them from the pack |
 | `verifier.api_contract` | What the isolated holdout test writer may read besides `holdout/` (decision 0087): pack files or `<file>#<heading>` sections, such as the section that describes the app's interface. The factory adds every AC's ID and text, so the writer can map each hidden scenario to ACs. Default `[]` |
+| `verifier.staging_url` | The address of the app at staging. The holdout tests read it as `STAGING_URL` (decision 0088). Not set → the hidden-scenario check stops with `STUCK-PERMISSION` before any test runs. Default unset |
+| `verifier.network` | The Docker network the hidden-scenario test run joins. It must reach staging. Left out = `staging.network`; `builder-net` is refused |
+| `verifier.timeout_seconds` | Longest one hidden-scenario test run may take; longer = `STUCK-PERMISSION`. Default `900` |
 | `escalation.owner` | Your GitHub login: the only person whose answers count |
 | `escalation.release_approver` | GitHub login for the go or no-go |
 | `escalation.poll_seconds`, `reminder_hours` | How often answers are checked; how often you are reminded |
@@ -514,12 +517,14 @@ The factory repository never holds generated app code or run output. The app liv
     github/                         issues, plan approvals, PRs (dry run)
     reports/                        cost.json and other reports
     reports/staging/                deploy-<n>.json and .log per staging deploy; current.json = last good one
+    reports/hidden-scenarios/       <label>.json per hidden-scenario run: each HS ID, expected, actual, passed; reopened stories
     staging/checkout/               the merged app, checked out for the staging steps
   holdout/<pack-sha>/               read-only copy of the pack's holdout/ (only the verifier mounts it)
   verifier/<run>/
     api-contract/                   what the holdout test writer reads besides holdout/
     tests/                          the holdout tests
     hs_to_ac_map.json               each hidden scenario's ACs and tests (IDs only)
+    scenarios/<label>/              one hidden-scenario run's raw outcomes; scenarios/runner/ = the factory's pytest runner
     writer/, logs/                  the writer's bundles, sessions, result, and container logs
 ```
 
@@ -566,6 +571,8 @@ Agents run in builder containers: non-root, read-only image, no Docker socket, n
 - reading secrets or anything under `holdout/`.
 
 The hidden scenarios are mounted in one place only: the **verifier** container (decision 0087). It runs as its own user and never mounts a worktree. Its holdout test writer has no terminal, can read only `/holdout`, `/api-contract`, and its tests folder, and can write only its tests. Its tests and the HS-to-AC map must not repeat the scenarios' words (six in a row is refused). It saves no handoff record, so nothing from it reaches a builder.
+
+The verifier then runs those tests against staging (decision 0088), in a fresh verifier container on `verifier.network` with only the tests mounted (read-only). A failed scenario is reported as its ID, the expected result, and the actual result, and nothing else: no scenario text, test names, or error messages. The stories linked to it through the HS-to-AC map are set to `needs_rebuild`; their locked tests stay as they are. An escalated story is left waiting for your answer. If the tests cannot run at all (no `verifier.staging_url`, Docker fails, timeout), that is `STUCK-PERMISSION`, never a failed scenario.
 
 Every block is logged. On top of the guards, `builder-net` is an internal Docker network: builder containers on it can reach the LLM proxy and nothing else (no internet, no host, no database). Test-run containers get no network at all (`test_runner.network: none`). Model provider keys live only in the proxy; each session gets a short-lived, spend-limited key that is revoked when it ends.
 

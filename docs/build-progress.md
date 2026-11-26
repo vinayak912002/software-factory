@@ -6,12 +6,47 @@
 | E1 | Done | 16 of 16 |
 | E2 | Done | 13 of 13 |
 | E3 | Done | 13 of 13 |
-| E4 | In progress | 3 of 10 |
+| E4 | In progress | 4 of 10 |
 | E5 | Not started | 0 of 6 |
 
-Next task: E4-S2-T2
+Next task: E4-S2-T3
 
 ---
+
+## 2026-11-26 · E4-S2-T2 · Hidden scenario runner and story reopening · Done
+
+- Commit: see the "E4-S2-T2 done: hidden scenario runner and story reopening" commit
+- Owner's choices (decision 0088):
+  - The staging address is the new `factory.yaml` key `verifier.staging_url`, handed to the tests as `STAGING_URL`.
+  - The run's network is the new `verifier.network`; when it is left out, the run uses `staging.network`. `builder-net` is refused.
+- Built:
+  - `release/holdout_pytest.py`: the factory's own pytest runner. It imports only the standard library and pytest, and runs under the image's app-tools Python. For each test it records the outcome and the two sides of the first failed `assert` comparison (left = actual, right = expected). It never records a message, captured output, or traceback. It uses `--continue-on-collection-errors`.
+  - `release/verifier.py`:
+    - `run_hidden_scenarios(...)` copies the runner to `verifier/<run>/scenarios/runner/` and runs it in `factory-verifier`. `scenario_docker_args` mounts only the tests (read-only), the runner (read-only), and the results folder, and passes `--env STAGING_URL` by name.
+    - `scenario_results` decides each HS: it passes only if every mapped test passed. A missing test is `not run`. A value that repeats scenario words is `WITHHELD`. `ScenarioResult.failure()` = `{hs_id, expected, actual}`.
+    - `reopen_stories`: HS → ACs (from the map) → stories whose tasks cite those ACs → `needs_rebuild`. An escalated story is skipped. The test lock is untouched. One `story_reopened` event per story.
+    - `verify_hidden_scenarios(...)`: with no `verifier.staging_url` it raises `STUCK-PERMISSION` and runs nothing. It writes `runs/<run>/reports/hidden-scenarios/<label>.json` (IDs, expected, actual, passed, reopened stories), which is reused on rerun.
+    - Docker exit 125, a timeout, or no `outcomes.json` → `ScenarioUnavailableError` (`STUCK-PERMISSION`), never a failed scenario.
+  - `StoryStatus.NEEDS_REBUILD` and migration 0007 (`stories.status` widened to `VARCHAR(13)`, the CHECK constraint replaced; the downgrade sets those rows to `ready`).
+  - Config `verifier.staging_url`, `verifier.network`, `verifier.timeout_seconds` (default 900).
+  - Verifier image mount points `/verifier/runner` and `/verifier/results`.
+  - The writer's prompt now asks for `assert actual == expected`.
+- Checks:
+  - `uv run pytest tests/unit/test_verifier.py` → 20 passed. This includes the runner against a local HTTP stand-in for staging, and failure reports holding only `{hs_id, expected, actual}` with no scenario text or test names.
+  - Rebuilt `factory-builder` and `factory-verifier`. `FACTORY_TEST_VERIFIER_IMAGE=factory-verifier uv run pytest tests/integration/test_verifier_container.py` → 3 passed. In the real image, HS-02 reported expected `-459.6` and actual `-459.7`, a network call gave `failed: <ExceptionClass>`, and nothing was written into the read-only tests folder.
+  - `uv run --env-file .env pytest tests/integration/test_migrations.py` → 6 passed on PostgreSQL, including the new 0007 test. The dev database was upgraded to 0007; `alembic check` → "No new upgrade operations detected."
+  - Related unit files (verifier, config, db models, graph state, holdout writer, import-plan node, staging deploy, stop codes) → 402 passed. `tests/integration/test_smoke_full_build.py` and `test_e2e_smoke.py` → 14 passed, 2 skipped (opt-in).
+  - ruff, format, and strict mypy on `src/` are clean, and strict mypy on `tests/unit/test_verifier.py` is clean.
+  - `factory check` → `READY`.
+  - **The whole suite was not run.** Only 0.9 GB of memory was free, and last session's full run was stopped by Claude Code at 2.3 GB.
+- Issues found: one broken test file stopped pytest from running the rest, so the runner now uses `--continue-on-collection-errors`. The migration test pinned the head at 0006.
+- Files changed: src/factory/release/verifier.py, src/factory/release/holdout_pytest.py, src/factory/agents/verifier_image.py, src/factory/agents/prompts/holdout_test_writer.md, containers/verifier/Dockerfile, src/factory/config.py, src/factory/db/models.py, src/factory/db/migrations/versions/0007_story_needs_rebuild.py, src/factory/graph/state.py, factory.yaml.example, tests/unit/test_verifier.py, tests/integration/test_verifier_container.py, tests/integration/test_migrations.py, docs/decisions/0088-hidden-scenario-runner-and-reopening.md, docs/build-plan.md, docs/user-manual.md, CLAUDE.md, docs/build-progress.md.
+- Open questions: the "flag if wrong" items in decision 0088 (expected/actual = the sides of the failed comparison; only tests/runner/results mounted; escalated stories not reopened; the report under `runs/.../reports/`; label reuse).
+- Notes for the next task (E4-S2-T3, FT-11):
+  - Call `verify_hidden_scenarios(config, run_id, pack_sha, plan, session_factory, label=...)` after `run_holdout_writer`. Pass a test `executor` (the `LocalExecutor` pattern in `tests/unit/test_verifier.py` runs the runner on the host) unless you are using the real image.
+  - The smoke app needs `verifier.staging_url` set, and something at that address for the tests to call.
+  - Nothing rebuilds a `needs_rebuild` story yet, and `RunState.stories[...].status` is not updated: that belongs to stage 7's node. "Release paused" in FT-11 has to be asserted from the report or events until E4-S4 exists.
+  - Run the full `uv run pytest` with more free memory; it was not run in this session.
 
 ## 2026-11-26 · E4-S2-T1 · Verifier container and holdout test writer · Done
 

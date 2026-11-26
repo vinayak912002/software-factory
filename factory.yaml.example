@@ -89,6 +89,9 @@ staging:                           # stage 7, decision 0085; steps live here, no
   health_retry_seconds: 10         # ...this far apart; still failing = STUCK-PERMISSION
 verifier:                          # isolated holdout test writer (section 7.9, decision 0087)
   api_contract: []                 # build-input/ files or "<file>#<heading>" sections it reads besides holdout/, e.g. "06-technical-design.md#Module layout"
+  # staging_url: http://staging.example:8080  # the tests read it as STAGING_URL (decision 0088); unset = STUCK-PERMISSION before the hidden scenarios run
+  # network: staging-net           # docker network the hidden-scenario run joins; left out = staging.network; never builder-net
+  timeout_seconds: 900             # one hidden-scenario test run
 escalation:
   owner: <github-username>
   release_approver: <github-username>

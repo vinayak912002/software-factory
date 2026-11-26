@@ -45,7 +45,7 @@ STAGES: tuple[Stage, ...] = (
 )
 
 RunStatusValue = Literal["pending", "running", "stopped", "done", "failed"]
-StoryStatusValue = Literal["pending", "ready", "in_progress", "escalated", "done"]
+StoryStatusValue = Literal["pending", "ready", "in_progress", "escalated", "done", "needs_rebuild"]
 TestsStatusValue = Literal["approved", "locked", "escalated"]
 ReviewStatusValue = Literal["clean", "changes_requested", "escalated"]
 FixStatusValue = Literal["committed", "escalated"]

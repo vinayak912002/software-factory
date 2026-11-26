@@ -203,3 +203,70 @@ def test_the_image_runs_as_the_verifier_user_with_no_worktree_folder() -> None:
     )
     assert done.returncode == 0, done.stderr
     assert done.stdout.split() == ["verifier", "10002", "ok"]
+
+
+# --- running the holdout tests (E4-S2-T2, decision 0088) ----------------------------------
+
+HOLDOUT_TESTS = {
+    "test_values.py": (
+        "import os\n\n\n"
+        "def test_hs_01_reads_the_address() -> None:\n"
+        "    assert os.environ['STAGING_URL'] == 'http://staging.invalid'\n\n\n"
+        "def test_hs_02_compares() -> None:\n"
+        "    actual = round(-273.15 * 9 / 5 + 32, 1)\n"
+        "    assert actual == -459.6\n"
+    ),
+    "test_net.py": (
+        "import urllib.request\n\n\n"
+        "def test_hs_03_no_route() -> None:\n"
+        "    urllib.request.urlopen('http://staging.invalid/', timeout=3)\n"
+    ),
+}
+
+
+def test_the_holdout_tests_run_in_the_image_and_report_ids_expected_actual(
+    tmp_path: Path,
+) -> None:
+    from factory.release.verifier import (
+        MAP_FORMAT,
+        DockerScenarioExecutor,
+        ScenarioResult,
+        run_hidden_scenarios,
+    )
+
+    assert IMAGE is not None
+    root = tmp_path / "verifier" / RUN
+    tests = root / "tests"
+    tests.mkdir(parents=True)
+    for name, text in HOLDOUT_TESTS.items():
+        (tests / name).write_text(text, encoding="utf-8", newline="\n")
+    scenarios = {
+        "HS-01": ("test_values.py", "test_hs_01_reads_the_address"),
+        "HS-02": ("test_values.py", "test_hs_02_compares"),
+        "HS-03": ("test_net.py", "test_hs_03_no_route"),
+    }
+    hs_map = {
+        "format": MAP_FORMAT,
+        "scenarios": {
+            hs: {"acs": ["AC-001"], "tests": [{"file": f, "name": n}]}
+            for hs, (f, n) in scenarios.items()
+        },
+    }
+    (root / "hs_to_ac_map.json").write_text(json.dumps(hs_map), encoding="utf-8")
+    results = run_hidden_scenarios(
+        tests,
+        root / "hs_to_ac_map.json",
+        results_dir=root / "scenarios" / "itest",
+        staging_url="http://staging.invalid",
+        network="none",
+        executor=DockerScenarioExecutor(),
+        image=IMAGE,
+        timeout_seconds=300,
+    )
+    assert results[0] == ScenarioResult("HS-01", "passed", "passed", True)
+    assert results[1] == ScenarioResult("HS-02", "-459.6", "-459.7", False)
+    assert results[2].passed is False
+    assert results[2].expected == "passed"
+    assert results[2].actual.startswith("failed: ")
+    # The tests folder was read-only: no bytecode or cache was written into it.
+    assert sorted(p.name for p in tests.iterdir()) == sorted(HOLDOUT_TESTS)

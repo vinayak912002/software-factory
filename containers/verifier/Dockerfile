@@ -13,9 +13,13 @@
 #   /api-contract   <workspace_root>/verifier/<run-id>/api-contract/, read-only
 #   /verifier/tests <workspace_root>/verifier/<run-id>/tests/, read-write (the holdout writer)
 #   /bundle         the session's bundle and guard policy, read-only
-# There is no /workspace mount: the verifier never sees a worktree. It calls staging over
-# the network (E4-S2-T2); the holdout writer's session runs on builder-net, which reaches
-# only the LLM proxy.
+# Running the holdout tests (E4-S2-T2, decision 0088) mounts instead:
+#   /verifier/tests   the written tests, read-only
+#   /verifier/runner  the factory's pytest runner (holdout_pytest.py), read-only
+#   /verifier/results <workspace_root>/verifier/<run-id>/scenarios/<label>/, read-write
+# There is no /workspace mount: the verifier never sees a worktree. The test run calls
+# staging over verifier.network (default staging.network); the holdout writer's session
+# runs on builder-net, which reaches only the LLM proxy.
 
 ARG BUILDER_IMAGE=factory-builder
 FROM ${BUILDER_IMAGE}
@@ -26,7 +30,7 @@ USER root
 # are root-owned mount points, mounted read-only.
 RUN set -eux; \
     useradd --create-home --uid 10002 --user-group --shell /bin/bash verifier; \
-    install -d -m 0755 /holdout /api-contract /verifier; \
+    install -d -m 0755 /holdout /api-contract /verifier /verifier/runner /verifier/results; \
     install -d -m 0755 -o verifier -g verifier /verifier/tests
 
 USER verifier

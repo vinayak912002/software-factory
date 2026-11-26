@@ -16,7 +16,7 @@ import pytest
 from alembic import command
 from alembic.config import Config
 from sqlalchemy import Engine, create_engine, inspect, text
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import DataError, IntegrityError
 
 from factory.db import metadata
 
@@ -54,7 +54,7 @@ def test_upgrade_creates_all_tables_and_downgrade_drops_them(engine: Engine) -> 
     command.upgrade(cfg, "head")
     try:
         assert _factory_tables(engine) == set(metadata.tables)
-        assert _version(engine) == "0006"
+        assert _version(engine) == "0007"
         with engine.connect() as conn:
             rows = conn.execute(
                 text(
@@ -102,6 +102,9 @@ def test_upgrade_creates_all_tables_and_downgrade_drops_them(engine: Engine) -> 
             {"name": u["name"], "column_names": u["column_names"]}
             for u in inspect(engine).get_unique_constraints("decisions")
         ]
+
+        command.downgrade(cfg, "-1")
+        assert _version(engine) == "0006"
 
         command.downgrade(cfg, "-1")
         assert _version(engine) == "0005"
@@ -321,6 +324,48 @@ def test_upgrade_keys_existing_costs_by_their_own_id(engine: Engine) -> None:
     finally:
         with engine.begin() as conn:
             conn.execute(text("DELETE FROM costs"))
+            conn.execute(text("DELETE FROM runs"))
+        command.downgrade(cfg, "base")
+    assert _factory_tables(engine) == set()
+
+
+def test_upgrade_allows_needs_rebuild_and_downgrade_reverts_it(engine: Engine) -> None:
+    """0007 adds ``needs_rebuild`` to ``stories.status``; its downgrade makes them ``ready``
+    (decision 0088)."""
+    cfg = Config(str(ALEMBIC_INI))
+    command.upgrade(cfg, "0006")
+    story = "57000000-0000-4000-8000-000000000001"
+    insert = (
+        "INSERT INTO stories (id, run_id, jira_key, title, status)"
+        " VALUES (:id, :run, :key, 't', :status)"
+    )
+    try:
+        with engine.begin() as conn:
+            conn.execute(
+                text("INSERT INTO runs (id, status) VALUES (:id, 'running')"), {"id": RUN_ID}
+            )
+        with pytest.raises((DataError, IntegrityError)), engine.begin() as conn:
+            conn.execute(
+                text(insert),
+                {"id": story, "run": RUN_ID, "key": "S-1", "status": "needs_rebuild"},
+            )
+        command.upgrade(cfg, "head")
+        with engine.begin() as conn:
+            conn.execute(
+                text(insert),
+                {"id": story, "run": RUN_ID, "key": "S-1", "status": "needs_rebuild"},
+            )
+        with pytest.raises(IntegrityError), engine.begin() as conn:
+            conn.execute(
+                text(insert),
+                {"id": str(uuid.uuid4()), "run": RUN_ID, "key": "S-2", "status": "reopened"},
+            )
+        command.downgrade(cfg, "0006")
+        with engine.connect() as conn:
+            assert conn.execute(text("SELECT status FROM stories")).scalar() == "ready"
+    finally:
+        with engine.begin() as conn:
+            conn.execute(text("DELETE FROM stories"))
             conn.execute(text("DELETE FROM runs"))
         command.downgrade(cfg, "base")
     assert _factory_tables(engine) == set()

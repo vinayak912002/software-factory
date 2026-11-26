@@ -73,6 +73,8 @@ class StoryStatus(enum.StrEnum):
     IN_PROGRESS = "in_progress"
     ESCALATED = "escalated"
     DONE = "done"
+    #: A hidden scenario linked to the story failed at staging (brief §7.9, decision 0088).
+    NEEDS_REBUILD = "needs_rebuild"
 
 
 class TaskStatus(enum.StrEnum):

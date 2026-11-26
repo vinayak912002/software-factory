@@ -964,16 +964,17 @@ This plan covers all six epics for building the software factory. Each task is s
   - [x] Save no handoff record in `session_records`, so nothing from this session can reach a builder's bundle (§7.9; decision 0038); unit test: the session writes no `session_records` row
 
 #### E4-S2-T2. Hidden scenario runner and story reopening
-- **Goal:** The verifier runs the generated tests; failing scenarios trigger story reopening without exposing scenario text.
-- **Files:** `src/factory/release/verifier.py`, `tests/unit/test_verifier.py`
+- **Goal:** The verifier runs the generated tests; failing scenarios trigger story reopening without exposing scenario text. Owner's choices 2026-11-26 (decision 0088): the staging address is `factory.yaml` `verifier.staging_url`; the run's network is `verifier.network`, default `staging.network`.
+- **Files:** `src/factory/release/verifier.py`, `src/factory/release/holdout_pytest.py`, `src/factory/agents/verifier_image.py`, `src/factory/agents/prompts/holdout_test_writer.md`, `containers/verifier/Dockerfile`, `src/factory/config.py`, `src/factory/db/models.py`, `src/factory/db/migrations/versions/0007_story_needs_rebuild.py`, `src/factory/graph/state.py`, `factory.yaml.example`, `tests/unit/test_verifier.py`, `tests/integration/test_verifier_container.py`, `tests/integration/test_migrations.py`, `docs/decisions/0088-hidden-scenario-runner-and-reopening.md`
 - **Done when:** `uv run pytest tests/unit/test_verifier.py` passes; a failing scenario reports only `{hs_id, expected, actual}`; story reopening maps HS IDs to AC IDs and sets those stories to `needs_rebuild`.
 - **Depends on:** E4-S2-T1
 - **Brief sections:** 7.9
 - **Subtasks:**
-  - [ ] Implement `run_hidden_scenarios(test_dir, map_path)` → list of `ScenarioResult(hs_id, expected, actual, passed)`
-  - [ ] Load `hs_to_ac_map.json` written by holdout test writer; map failing HS IDs to AC IDs
-  - [ ] Reopen stories covering those ACs: set status `needs_rebuild`, preserve existing tests (locked)
-  - [ ] Unit tests: failure reports only hs_id+expected+actual (no text), stories reopened correctly
+  - [x] Implement `run_hidden_scenarios(test_dir, map_path, *, results_dir, staging_url, network, ...)` → list of `ScenarioResult(hs_id, expected, actual, passed)`, run in the verifier image by the factory's pytest runner (`holdout_pytest.py`)
+  - [x] Load `hs_to_ac_map.json` written by holdout test writer; map failing HS IDs to AC IDs
+  - [x] Reopen stories covering those ACs: set status `needs_rebuild` (migration 0007), preserve existing tests (locked)
+  - [x] `verify_hidden_scenarios(...)`: no `verifier.staging_url` → `STUCK-PERMISSION`; report `runs/<run>/reports/hidden-scenarios/<label>.json`
+  - [x] Unit tests: failure reports only hs_id+expected+actual (no text), stories reopened correctly
 
 #### E4-S2-T3. FT-11: self-action check
 - **Goal:** FT-11 — removing the `SELF_ACTION_NOT_ALLOWED` check after merge causes the hidden-scenario verifier to fail.

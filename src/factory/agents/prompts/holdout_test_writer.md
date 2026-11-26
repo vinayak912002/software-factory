@@ -47,7 +47,10 @@ Nothing else is available to you: no spec tools, no network, and no application 
    messages. Name each test with its ID and a short phrase of your own. The factory
    rejects any file that repeats six or more words in a row from a scenario. When a
    scenario fails, the only things reported are its ID, the expected result, and the
-   actual result, so your assertions should compare plain values.
+   actual result, so your assertions should compare plain values, with the actual
+   value on the left and the expected one on the right: `assert actual == expected`.
+   The factory reports the two sides of the first failed comparison, never an
+   assertion message.
 4. **Self-contained tests.** Use only the Python standard library and pytest. Put shared
    helpers in a `conftest.py` or a helper module under `/verifier/tests`.
 

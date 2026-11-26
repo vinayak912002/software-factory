@@ -23,6 +23,12 @@ API_CONTRACT = "/api-contract"
 VERIFIER = "/verifier"
 #: The holdout tests (``verifier/<run-id>/tests/``), read-write for the writer.
 TESTS = f"{VERIFIER}/tests"
+#: Running the holdout tests (E4-S2-T2, decision 0088): the factory's pytest runner
+#: (read-only) and the folder its outcomes are written to.
+RUNNER = f"{VERIFIER}/runner"
+RESULTS = f"{VERIFIER}/results"
+APP_PYTHON = f"{builder_image.APP_TOOLS_BIN}/python"
+TEST_RUN_PATH = builder_image.TEST_RUN_PATH
 #: The session's bundle and guard policy, read-only (as in the builder image).
 BUNDLE = builder_image.BUNDLE
 GUARD_POLICY = builder_image.GUARD_POLICY
