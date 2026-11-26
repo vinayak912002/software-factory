@@ -267,10 +267,11 @@ class SmokeExecutor:
                 self.runs -= 1
                 raise RuntimeError("orchestrator killed mid test run")
         self.commands.append(command)
-        test_prefix = "PYTHONPATH=src python -m pytest -k "
-        if not command.script.startswith(test_prefix):
+        # ``PYTHONPATH=src python -m pytest <tagged files> -k <name>`` (decision 0084)
+        test_prefix = "PYTHONPATH=src python -m pytest "
+        if not command.script.startswith(test_prefix) or " -k " not in command.script:
             return ContainerOutput(0, "ok\n")
-        name = command.script.removeprefix(test_prefix)
+        name = command.script.rsplit(" -k ", 1)[1]
         worktree = next(m.source for m in command.mounts if m.target == "/workspace")
         if (worktree / AC_CODE[name]).is_file():
             return ContainerOutput(0, "1 passed in 0.01s\n")

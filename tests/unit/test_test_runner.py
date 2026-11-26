@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -487,3 +488,65 @@ def test_config_defaults(tmp_path: Path) -> None:
     assert runner is not None
     assert runner.timeout_seconds == 900 and runner.network == "none"
     assert runner.tests_ran_regex is None
+
+
+# --- {files}: only the tagged test files (decision 0084) -------------------------------
+
+FILES_RUNNER: dict[str, Any] = {**RUNNER, "test_command": "pytest {files} -k {name}"}
+
+
+def _git_worktree(worktree: Path, files: dict[str, str]) -> None:
+    subprocess.run(["git", "init", "-q", str(worktree)], check=True)
+    for rel, text in files.items():
+        path = worktree / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(text.encode("utf-8"))
+
+
+def test_files_placeholder_gets_only_the_tagged_test_files(tmp_path: Path) -> None:
+    config = make_config(tmp_path, FILES_RUNNER)
+    worktree = config.worktrees_dir(RUN) / "PROJ-2"
+    snapshot = config.workspace_root / "pack" / ("a" * 64)
+    (snapshot / "build-input").mkdir(parents=True)
+    _git_worktree(
+        worktree,
+        {
+            "tests/test_convert.py": "# @AC-007:unit\nfrom app import convert\n",
+            "tests/test_cache.py": "# @AC-007\n# @AC-033:unit\n",
+            "tests/test_audit.py": "# @AC-070\nfrom app.audit import log\n",  # a later task
+            "src/app.py": "# @AC-007 is not a test file\n",
+        },
+    )
+    executor = FakeExecutor()
+    result = run(config, (worktree, snapshot), executor)
+    assert [c.script for c in executor.commands][len(CHECKS) :] == [
+        "pytest tests/test_convert.py -k ac_007__unit__",
+        "pytest tests/test_cache.py -k ac_033__unit__",
+        "pytest tests/test_cache.py tests/test_convert.py -k ac_007__",
+    ]
+    assert result.passed
+
+
+def test_files_placeholder_with_no_tagged_file_fails_without_a_container(
+    tmp_path: Path,
+) -> None:
+    config = make_config(tmp_path, FILES_RUNNER)
+    worktree = config.worktrees_dir(RUN) / "PROJ-2"
+    snapshot = config.workspace_root / "pack" / ("a" * 64)
+    (snapshot / "build-input").mkdir(parents=True)
+    _git_worktree(worktree, {"tests/test_other.py": "# @AC-0071\n"})
+    executor = FakeExecutor()
+    result = run(config, (worktree, snapshot), executor, task=make_task(TestId("AC-007")))
+    assert len(executor.commands) == len(CHECKS)
+    assert result.tests == {"@AC-007": "fail"}
+    assert "no test file under the test paths holds the tag @AC-007" in result.failure_summary()
+    assert "no tagged test file" in result.log_path.read_text(encoding="utf-8")
+
+
+def test_render_test_command_quotes_files() -> None:
+    files = ["tests/a b.py", "tests/c.py"]
+    assert render_test_command("pytest {files} -k {name}", TestId("AC-1"), files) == (
+        "pytest 'tests/a b.py' tests/c.py -k ac_1__"
+    )
+    with pytest.raises(TestRunError):
+        render_test_command("pytest {files}", TestId("AC-1"))

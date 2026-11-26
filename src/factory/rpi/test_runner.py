@@ -7,6 +7,10 @@ worktree at ``/workspace`` and the pack snapshot read-only at ``/pack``. It gets
 bundle, because no session runs in it. Its root filesystem is read-only, with tmpfs for
 ``HOME`` and ``/tmp``, and it never gets secrets or the Docker socket (§9).
 
+A command with ``{files}`` gets only the test files that hold the test ID's tag
+(decision 0084), so a test module for a later task, whose code does not exist yet, is
+never collected. A test ID whose tag is in no test file fails without starting a container.
+
 The full output goes to one log under ``config.logs_dir(run_id)``. The result holds
 pass/fail per test ID and per check, plus a short failure summary for the next bundle.
 Each failure is fingerprinted through a :data:`Fingerprinter` (the §7.10 interface);
@@ -23,12 +27,13 @@ import shlex
 import subprocess
 import time
 import uuid
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal, Protocol
 
 from factory.agents import builder_image
+from factory.agents.guard_checks import DEFAULT_TEST_PATHS, matches_entries
 from factory.checks.fingerprints import error_fingerprint
 from factory.config import FactoryConfig, TestRunnerConfig
 from factory.jira.plan_loader import Task, TestId
@@ -66,8 +71,58 @@ def filter_name(test_id: TestId) -> str:
     return name
 
 
-def render_test_command(template: str, test_id: TestId) -> str:
-    """``template`` with ``{name}`` and ``{tag}`` replaced by shell-quoted values."""
+def tag_pattern(test_id: TestId) -> re.Pattern[str]:
+    """The regex for ``test_id``'s tag in a test file's text.
+
+    ``@AC-001`` also matches ``@AC-001:unit``; ``@AC-001:unit`` never ``@AC-001:unit_io``.
+    """
+    end = r"(?!\d)" if test_id.slice is None else r"(?![\w-])"
+    return re.compile(re.escape(str(test_id)) + end)
+
+
+def _git_lines(worktree: Path, *args: str) -> list[str]:
+    done = subprocess.run(
+        ["git", *args],
+        cwd=worktree,
+        check=True,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+    return [line for line in done.stdout.split("\0") if line]
+
+
+def list_test_files(worktree: Path, test_paths: Sequence[str] = DEFAULT_TEST_PATHS) -> list[str]:
+    """Every file in the worktree (tracked, or untracked and not ignored) under the test paths."""
+    listed = _git_lines(worktree, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
+    return sorted(
+        rel
+        for rel in dict.fromkeys(listed)
+        if matches_entries(rel, test_paths) and (worktree / rel).is_file()
+    )
+
+
+def tagged_test_files(
+    worktree: Path, test_id: TestId, test_paths: Sequence[str] = DEFAULT_TEST_PATHS
+) -> list[str]:
+    """The test files (worktree-relative, sorted) whose text holds ``test_id``'s tag."""
+    tag = tag_pattern(test_id)
+    return [
+        rel
+        for rel in list_test_files(worktree, test_paths)
+        if tag.search((worktree / rel).read_text(encoding="utf-8", errors="replace"))
+    ]
+
+
+def render_test_command(template: str, test_id: TestId, files: Sequence[str] = ()) -> str:
+    """``template`` with ``{name}``, ``{tag}``, and ``{files}`` replaced by shell-quoted values.
+
+    ``{files}`` becomes ``files``, each quoted, joined by spaces; it needs at least one.
+    """
+    if "{files}" in template:
+        if not files:
+            raise TestRunError(f"{{files}} for {test_id} needs at least one test file")
+        template = template.replace("{files}", " ".join(shlex.quote(f) for f in files))
     return template.replace("{name}", shlex.quote(filter_name(test_id))).replace(
         "{tag}", shlex.quote(str(test_id))
     )
@@ -262,12 +317,14 @@ def run_task_tests(
     label: str,
     executor: ContainerExecutor | None = None,
     fingerprinter: Fingerprinter = error_fingerprint,
+    test_paths: Sequence[str] = DEFAULT_TEST_PATHS,
 ) -> TestRunResult:
     """Run ``task``'s checks and locked tests in the builder container and save the log.
 
     ``worktree`` is the story's worktree (from ``create_worktree``) and ``pack_snapshot``
     the folder ``snapshot_pack`` returned. ``label`` names the run within the task, such
-    as ``baseline`` or ``attempt-2``; the same label rewrites the same log.
+    as ``baseline`` or ``attempt-2``; the same label rewrites the same log. With
+    ``{files}`` in the command, the tagged test files are looked for under ``test_paths``.
     """
     if config.runtime.orchestrator != "host":
         raise TestRunError(
@@ -317,8 +374,16 @@ def run_task_tests(
 
     for check in CHECKS:
         checks[check] = run_one("check", check, getattr(runner.checks, check))
+    wants_files = "{files}" in runner.test_command
     for test_id in _unique(task.test_ids):
-        command = render_test_command(runner.test_command, test_id)
+        files = tagged_test_files(worktree, test_id, test_paths) if wants_files else []
+        if wants_files and not files:
+            excerpt = f"no test file under the test paths holds the tag {test_id}\n"
+            log.append(f"\n=== test {test_id}: fail (no tagged test file)\n{excerpt}")
+            failures.append(Failure("test", str(test_id), excerpt, fingerprinter(excerpt)))
+            tests[str(test_id)] = "fail"
+            continue
+        command = render_test_command(runner.test_command, test_id, files)
         tests[str(test_id)] = run_one("test", str(test_id), command)
 
     _write_atomic(path, "".join(log))

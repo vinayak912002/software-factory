@@ -116,6 +116,8 @@ def make_config(
     data["pack_path"] = str(SMOKE)
     data["jira"]["recording_dir"] = str(SMOKE / "jira")
     data["workspace_root"] = str(tmp_path / "ws")
+    # No stage 4 here, so no tagged test files: select by name only (decision 0084).
+    data["test_runner"]["test_command"] = "PYTHONPATH=src python -m pytest -k {name}"
     data["app_repo"] = str(source)
     data.update(extra)
     path = tmp_path / "factory.yaml"
@@ -680,8 +682,11 @@ class FailingTests:
 
     def run(self, command: ContainerCommand) -> ContainerOutput:
         self.commands.append(command)
-        if command.script.startswith("PYTHONPATH=src python -m pytest -k "):
-            name = command.script.removeprefix("PYTHONPATH=src python -m pytest -k ")
+        # ``PYTHONPATH=src python -m pytest <tagged files> -k <name>`` (decision 0084)
+        if command.script.startswith("PYTHONPATH=src python -m pytest ") and (
+            " -k " in command.script
+        ):
+            name = command.script.rsplit(" -k ", 1)[1]
             return ContainerOutput(1, f"FAILED tests/test_tempconv.py::test_{name} - ImportError\n")
         return ContainerOutput(0, "ok\n")
 

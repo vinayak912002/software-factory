@@ -180,7 +180,7 @@ The script is stricter than the factory on one point: notes in the wrong shape f
 | `bundles.design_docs` | Pack files whose sections go into task bundles |
 | `bundles.engineering_rules` | `<file>#<heading>` sections given to the critic and code reviewer |
 | `guards.package_registries` | Hosts builder containers may reach besides the proxy |
-| `test_runner.*` | The app's test command (`{name}` placeholder), lint/typecheck/build commands, timeout |
+| `test_runner.*` | The app's test command (`{name}` or `{tag}` placeholder; optional `{files}` = only the test files holding the tag, decision 0084), lint/typecheck/build commands, timeout |
 | `escalation.owner` | Your GitHub login: the only person whose answers count |
 | `escalation.release_approver` | GitHub login for the go or no-go |
 | `escalation.poll_seconds`, `reminder_hours` | How often answers are checked; how often you are reminded |

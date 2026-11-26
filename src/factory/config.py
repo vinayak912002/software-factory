@@ -245,7 +245,8 @@ class GuardsConfig(_Section):
         return self
 
 
-#: Placeholders a ``test_runner.test_command`` may use (decision 0033).
+#: Placeholders that select the test ID in a ``test_runner.test_command`` (decision 0033).
+#: The command may also use ``{files}``, the test files holding the tag (decision 0084).
 TEST_COMMAND_PLACEHOLDERS: tuple[str, ...] = ("{name}", "{tag}")
 
 
@@ -262,8 +263,10 @@ class TestRunnerConfig(_Section):
 
     ``test_command`` runs once per test ID in the builder container under ``sh -c``, with
     ``{name}`` (``@AC-007:unit`` → ``ac_007__unit__``) or ``{tag}`` (``@AC-007:unit``)
-    replaced by the shell-quoted value. A test ID passes when the command exits 0 and, if
-    ``tests_ran_regex`` is set, the output matches it (so a filter matching no test fails).
+    replaced by the shell-quoted value. ``{files}`` becomes the test files that hold the
+    test ID's tag, so other test modules are not collected (decision 0084). A test ID
+    passes when the command exits 0 and, if ``tests_ran_regex`` is set, the output matches
+    it (so a filter matching no test fails).
     """
 
     __test__ = False  # not a pytest test class

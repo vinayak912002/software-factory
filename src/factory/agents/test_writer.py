@@ -32,7 +32,6 @@ from __future__ import annotations
 
 import json
 import re
-import subprocess
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -55,7 +54,7 @@ from factory.records.sink import (
     git_changes,
     snapshot_worktree,
 )
-from factory.rpi.test_runner import filter_name
+from factory.rpi.test_runner import filter_name, list_test_files, tag_pattern
 from factory.spec.bundles import BUNDLE_SCHEMA, BundleBuilder, BundleError, quote_entry
 from factory.spec.index import SpecIndex, SpecLookupError
 
@@ -218,34 +217,6 @@ def bundle_path(config: FactoryConfig, run_id: str, story_key: str) -> Path:
 # --- checking what the session wrote -----------------------------------------------------
 
 
-def _git_lines(worktree: Path, *args: str) -> list[str]:
-    done = subprocess.run(
-        ["git", *args],
-        cwd=worktree,
-        check=True,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-    )
-    return [line for line in done.stdout.split("\0") if line]
-
-
-def list_test_files(worktree: Path, test_paths: Sequence[str] = DEFAULT_TEST_PATHS) -> list[str]:
-    """Every file in the worktree (tracked, or untracked and not ignored) under the test paths."""
-    listed = _git_lines(worktree, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
-    return sorted(
-        rel
-        for rel in dict.fromkeys(listed)
-        if matches_entries(rel, test_paths) and (worktree / rel).is_file()
-    )
-
-
-def _tag_pattern(test_id: TestId) -> re.Pattern[str]:
-    # ``@AC-001`` also matches ``@AC-001:unit``; ``@AC-001:unit`` never ``@AC-001:unit_io``.
-    end = r"(?!\d)" if test_id.slice is None else r"(?![\w-])"
-    return re.compile(re.escape(str(test_id)) + end)
-
-
 def check_story_tests(
     worktree: Path,
     spec: StoryTestSpec,
@@ -272,7 +243,7 @@ def check_story_tests(
         for rel in list_test_files(worktree, test_paths)
     ]
     for test_id in spec.required:
-        tag = _tag_pattern(test_id)
+        tag = tag_pattern(test_id)
         if not any(tag.search(text) for text in texts):
             problems.append(
                 f"{test_id}: no test file contains the exact text {test_id}; the leading @ is"

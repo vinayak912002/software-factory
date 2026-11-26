@@ -128,6 +128,8 @@ def config(tmp_path: Path) -> FactoryConfig:
     data["pack_path"] = str(SMOKE)
     data["jira"]["recording_dir"] = str(SMOKE / "jira")
     data["workspace_root"] = str(tmp_path / "ws")
+    # No stage 4 here, so no tagged test files: select by name only (decision 0084).
+    data["test_runner"]["test_command"] = "PYTHONPATH=src python -m pytest -k {name}"
     data["app_repo"] = str(source)
     path = tmp_path / "factory.yaml"
     path.write_text(yaml.safe_dump(data), encoding="utf-8")
@@ -586,13 +588,16 @@ class SmokeTests:
 
     def run(self, command: ContainerCommand) -> ContainerOutput:
         self.commands.append(command)
-        if not command.script.startswith("PYTHONPATH=src python -m pytest -k "):
+        # ``PYTHONPATH=src python -m pytest <tagged files> -k <name>`` (decision 0084)
+        if not command.script.startswith("PYTHONPATH=src python -m pytest ") or (
+            " -k " not in command.script
+        ):
             return ContainerOutput(0, "ok\n")
         workspace = next(m.source for m in command.mounts if m.target == "/workspace")
         init = workspace / "src" / "tempconv" / "__init__.py"
         if init.is_file() and "fixed" in init.read_text(encoding="utf-8"):
             return ContainerOutput(0, "1 passed\n")
-        name = command.script.removeprefix("PYTHONPATH=src python -m pytest -k ")
+        name = command.script.rsplit(" -k ", 1)[1]
         return ContainerOutput(1, f"FAILED tests/test_tempconv.py::test_{name} - ImportError\n")
 
 
