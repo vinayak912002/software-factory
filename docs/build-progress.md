@@ -74,7 +74,8 @@ Next task: E4-S4-T2
   4. `06-technical-design.md` gives `fetch_page -> Result<Vec<u8>>` but says "404 → `Ok(None)`".
 - GitHub: PR #3 is merged. Issues #1, #2 (abandoned runs) and #7 are open; #4–#6 are answered. Actions are red on `main`, all from TLDR-4's unformatted `src/platform.rs` (`cargo fmt --check`). `format_code` stops new cases, and TLDR-8 reformats that file.
 - Checks:
-  - Unit, smoke, full-build, and fault suites pass after each fix. The last full `uv run pytest` result is under "Final checks" below.
+  - Unit, smoke, full-build, and fault suites pass after each fix.
+  - **Full `uv run pytest` → 2073 passed, 33 skipped (opt-in), 1 failed, 816 s.** The failure was `test_spec_index_pack.py::test_index_has_every_declared_br_and_ac`, whose own ID regex predated decision 0095's `D` prefix. Its regex now takes `D` too: 3 passed.
   - `ruff check src/`, `ruff format --check src/`, and strict `mypy src/` are clean.
   - `factory check` → `READY`.
   - The opt-in builder, session, and verifier container tests pass on the Rust image (17).
