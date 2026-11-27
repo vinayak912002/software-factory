@@ -147,6 +147,20 @@ docker build -t factory-verifier containers/verifier/
 
 It is the only image that ever sees the hidden scenarios (`holdout/`).
 
+A pack in another language needs a **pack image** with its toolchain (decision 0092). For the tldr Rust pack, build it after the builder image, and select it with `builder.image: factory-builder-rust` in `factory.yaml`:
+
+```bash
+docker build -t factory-builder-rust containers/builder-rust/
+```
+
+It holds Rust 1.90.0 and an offline copy of the crates in `containers/builder-rust/deps/Cargo.toml` (the pack's dependency list). Agents and tests have no network, so a crate outside that list fails to build. Add it there and rebuild the image.
+
+Staging and the hidden-scenario run use their own network, which you create once:
+
+```bash
+docker network create staging-net
+```
+
 ### 3.7 Check the model before a real build
 
 ```bash
@@ -193,6 +207,12 @@ The script is stricter than the factory on one point: notes in the wrong shape f
 | `verifier.api_contract` | What the isolated holdout test writer may read besides `holdout/` (decision 0087): pack files or `<file>#<heading>` sections, such as the section that describes the app's interface. The factory adds every AC's ID and text, so the writer can map each hidden scenario to ACs. Default `[]` |
 | `verifier.staging_url` | The address of the app at staging. The holdout tests read it as `STAGING_URL` (decision 0088). Not set → the hidden-scenario check stops with `STUCK-PERMISSION` before any test runs. Default unset |
 | `verifier.network` | The Docker network the hidden-scenario test run joins. It must reach staging. Left out = `staging.network`; `builder-net` is refused |
+| `verifier.staging_notes` | Your own text on how the holdout tests reach the app, given to the holdout writer as `staging.md` next to the spec (decision 0092). For a command-line app: download `$STAGING_URL/<binary>` and run it. Default unset |
+| `staging.serve` | One long-running service started after the steps pass (decision 0092): `name` (container and host name on `staging.network`), `command` (the checkout is read-only at `/workspace`), `ready_command` (tried like a health check; never ready = the deploy failed), optional `image`. Needs a `staging.network` other than `none`. Removed at the run's end |
+| `builder.image` | The image agent sessions and test runs use (decision 0092). Default `factory-builder`; `factory-builder-rust` for the tldr pack |
+| `builder.git_exclude` | Ignore patterns for the app clone's `.git/info/exclude`, such as `target/`, so build output in a story branch is never seen as a change. Default none |
+| `test_runner.format_tests` / `format_code` | Formatter commands with `{files}` (for Rust, `rustfmt --edition 2021 {files}`). The factory runs them itself on the test writer's files before review and lock (decision 0094), and on an implementer or fix session's changed files before the commit (decision 0100). A file the formatter was not given is put back, so formatting never takes a task outside its plan. Default unset (no formatting) |
+| `test_runner.format_globs` | Which files the two formatters get, for example `["*.rs"]`. Default all |
 | `verifier.timeout_seconds` | Longest one hidden-scenario test run may take; longer = `STUCK-PERMISSION`. Default `900` |
 | `escalation.owner` | Your GitHub login: the only person whose answers count |
 | `escalation.release_approver` | GitHub login for the go or no-go |
@@ -239,6 +259,7 @@ Requirements:
 
 - `00-manifest.md` lists every document in `build-input/`, declares `project_type` (`new_development`, `migration`, …), and declares at least one **codebase root** (where the app's files may live).
 - At least one document with business rules (`BR-xx`) and one with acceptance criteria (`AC-xxx`), plus a test plan, a release plan, and an autonomy policy.
+- Allowed deviations written as table rows `| D-07 | … |` are spec IDs too (decision 0095): plans and reviews may cite them, and they need no tests of their own.
 - Migration packs also describe the source stack, equivalence criteria, and the existing codebase.
 
 `tests/fixtures/smoke-pack/` is a complete, tiny example: 3 BRs, 4 ACs, 2 hidden scenarios.
@@ -352,6 +373,19 @@ FACTORY_TEST_REAL_AGENTS=1 uv run --env-file .env pytest \
 - It prints the run ID and workspace (under the pytest temp folder) and, at the end, a cost report, also written to `runs/<run>/reports/cost.json`.
 - High-risk plan approvals are pre-answered by the harness, so it needs no input from you.
 
+**FT-01 on the input pack** (decisions 0092, 0093) builds the configured pack with real agents up to the go or no-go gate. It takes hours and costs money. Before you start: all of the above, plus the pack image and the verifier image rebuilt, and `staging-net` created.
+
+```bash
+FACTORY_TEST_FT01_INPUT=1 uv run --env-file .env pytest \
+  tests/fault_injection/test_ft01_input_pack.py -s
+```
+
+- Each run has its own workspace, `<workspace_root>/ft01/<run>/`. To rerun a run after a crash, set `FACTORY_FT01_RUN_ID=<run>`: saved sessions are reused, not paid for again.
+- No new session starts once the run has spent `FACTORY_FT01_SPEND_CAP_USD` (default 5). `limits.budget_usd` must stay equal to the pack's autonomy policy, or readiness stops the run.
+- When a high-risk task's plan needs your approval, the test prints the issue file. Answer in it as in section 9.3 (`"answer": {"author": "<you>", "body": "pass"}` and `"state": "closed"`). The test sees the answer within 30 seconds and goes on.
+- It never answers the release issue. Go or no-go is yours.
+- The cost report is `runs/<run>/reports/cost.json`.
+
 ### 7.3 Fault tests
 
 Each one breaks a copy of the smoke pack and checks the factory reacts correctly (never changes the committed pack):
@@ -365,6 +399,10 @@ uv run pytest tests/fault_injection
 ---
 
 ## 8. What happens during a run
+
+### 8.0 One story at a time
+
+Stories go through stages 4, 5, and 6 one at a time, in plan order (decision 0093). A story starts only when every task outside it that its tasks wait on is done, which means that story was merged. Its branch then starts from a `main` that has that code. When a task waits for you (a plan approval or an escalation), the run pauses after stage 6 and goes on from stage 5 once you have answered. Staging starts only when every story is merged.
 
 ### 8.1 Tests first (stage 4, per story)
 
@@ -488,6 +526,7 @@ To answer, edit the file: set `answer` to `{"author": "<your login>", "body": "A
 ### 9.4 What happens after you answer
 
 - **Escalation:** the answer is saved as `docs/decisions/<escalation-id>.md` in the story's branch and in the `decisions` table, added to later bundles for that story, the task's attempt count is reset, and the task resumes from its checkpoint at the right step (e.g. back to `implement` after a test-run retry limit, back to `plan` after a critic block).
+- **Escalation of a story's tests (stage 4, decision 0103):** the answer is saved as `runs/<run>/tests/<story>/answer-<n>.json`, the escalation is resolved, and the story goes back to `ready`. If the reviewer gave no usable verdict, a fresh reviewer reviews the same tests; otherwise the test writer rewrites them with your answer as the finding. Both see every answer you gave for the story (`owner_answers`) and follow it. Answering cannot change tests that are already locked: a locked test that is itself wrong (for example, one that does not compile) has no way back to the writer yet.
 - **Plan approval:** `pass` lets implementation start; `revise: <feedback>` sends the plan back to the planner with your feedback; `block: <reason>` escalates the task.
 - **Release (decision 0091):**
   - `go`: the run goes on to production, which deploys the evidence pack's commit and image digest (never a newer `main`).

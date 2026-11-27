@@ -23,6 +23,7 @@ from factory.graph.state import (
     StoryState,
     TaskState,
 )
+from factory.graph.story_order import active_story
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -312,9 +313,12 @@ class _StorySetup:
         if run_plan is None:
             raise RuntimeError(f"run {run_id} has no plan.json; stage 3 writes it")
         ensure_app_clone(self.config)
+        # One story at a time (decision 0093): only the active story, so its worktree
+        # branches from a default branch that has the stories it depends on.
+        active = active_story(state)
         for story in run_plan.plan.stories:
             current = state["stories"].get(story.key)
-            if current is None or current["status"] in _NO_TESTS:
+            if current is None or current["status"] in _NO_TESTS or story.key != active:
                 continue
             spec = StoryTestSpec.from_plan(run_plan.plan, story.key, self.spec_index())
             if not spec.required:

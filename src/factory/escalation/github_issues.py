@@ -195,7 +195,7 @@ class IssueSpec(_Spec):
             stop_code=request.code,
             run_id=request.run_id,
             story_id=request.story_key,
-            task_id=request.task_key,
+            task_id=request.task_key or None,  # a story-level (stage-4) escalation has none
             step=request.step,
             detector=request.detector,
             what_was_tried=list(what_was_tried),

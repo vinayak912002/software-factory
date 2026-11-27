@@ -803,6 +803,35 @@ class _Chain:
             "next_step": step,
         }
 
+    def format_code(self, state: RpiState, n: int, files: Sequence[str]) -> None:
+        """Run ``test_runner.format_code`` on implement session ``n``'s files (decision
+        0100), before the commit and the test run. A formatter failure (code it cannot
+        parse) is only an event: the test run's build check reports such code anyway."""
+        from factory.checks.formatting import FORMATTED_EVENT, format_files
+
+        runner = self.ctx.config.test_runner
+        command = runner.format_code if runner is not None else None
+        done = format_files(
+            self.ctx.config, self.ctx.worktree, files, command, executor=self.ctx.executor
+        )
+        if not done.ran:
+            return
+        message = (
+            f"{state['task_key']}: implement session {n}: formatter failed"
+            if done.problems
+            else f"{state['task_key']}: implement session {n}: {len(done.files)} file(s) formatted"
+        )
+        self.emit(
+            FORMATTED_EVENT,
+            message,
+            {
+                "session": n,
+                "files": list(done.files),
+                "restored": list(done.restored),
+                "problems": list(done.problems),
+            },
+        )
+
     def changed_files(self, record: Path, result: SessionResult) -> list[str]:
         """The files session ``record`` changed: git's diff when the worktree was
         snapshotted, and whatever the runner reported."""
@@ -1122,8 +1151,11 @@ class _Chain:
             None,
             lambda: self.bundles(state).implement(self.spec(state), plan, findings),
         )
-        outside = out_of_plan(plan["files"], self.changed_files(record, result))
+        changed = self.changed_files(record, result)
+        outside = out_of_plan(plan["files"], changed)
         stop = self.checked(state, "implement", n, result, needs_output=False, written=outside)
+        if stop is None:
+            self.format_code(state, n, [f for f in changed if f in set(plan["files"])])
         if stop is None and self.commits(Role.IMPLEMENTER):
             stop = self.committed(state, n, record, plan)
         if stop is not None:

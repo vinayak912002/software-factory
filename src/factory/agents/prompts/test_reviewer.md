@@ -27,9 +27,15 @@ Your context bundle (the JSON file named below) holds:
 - `test_paths`: where tests may live.
 - `tests`: every test file of the story, each with its `path` and full `text`. These are
   the files you review.
+- `owner_answers` (only after the owner answered an escalation of this story): the
+  owner's decisions. They settle the points they answer; follow them.
 
-You can also call the spec tools: `get_rule`, `get_criteria`, `get_section`,
-`search_spec`, and `raise_question`.
+**Read the bundle first: it holds everything the review needs.** The spec text, the test
+plan, and every test file are already in it, so do not fetch them again. Call the spec
+tools (`get_rule`, `get_criteria`, `get_section`, `search_spec`) only for an ID the
+bundle does not quote. Your session has a limited context: each repeated lookup uses it
+up, and a session that runs out gives no verdict. Use `raise_question` only for a point
+the bundle and `owner_answers` do not settle.
 
 ## What to check
 

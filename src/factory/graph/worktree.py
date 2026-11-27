@@ -124,6 +124,7 @@ def ensure_app_clone(config: FactoryConfig) -> Path:
                 f"{app} is a clone of {origin or 'nothing'!r}, not app_repo {source!r}"
             )
         _finish_clone(app, branch)
+        write_git_exclude(app, config.builder.git_exclude)
         return app
 
     partial = app.with_name(app.name + ".partial")
@@ -133,7 +134,33 @@ def ensure_app_clone(config: FactoryConfig) -> Path:
     _git("clone", "--quiet", source, str(partial))
     _finish_clone(partial, branch)
     partial.rename(app)
+    write_git_exclude(app, config.builder.git_exclude)
     return app
+
+
+def write_git_exclude(repo: Path, patterns: list[str]) -> bool:
+    """Add each missing pattern to ``repo``'s ``.git/info/exclude``; ``True`` if changed.
+
+    The exclude file is in the clone's common git folder, so every worktree made from the
+    clone ignores the patterns too (decision 0092). Nothing in the repository changes.
+    """
+    if not patterns:
+        return False
+    rel = _git("rev-parse", "--git-common-dir", cwd=repo).stdout.strip()
+    common = Path(rel) if Path(rel).is_absolute() else repo / rel
+    path = common / "info" / "exclude"
+    text = path.read_bytes().decode("utf-8") if path.exists() else ""
+    present = {line.strip() for line in text.splitlines()}
+    missing = [p for p in patterns if p.strip() not in present]
+    if not missing:
+        return False
+    if text and not text.endswith("\n"):
+        text += "\n"
+    text += "# factory.yaml builder.git_exclude (decision 0092)\n"
+    text += "".join(f"{p}\n" for p in missing)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(text.encode("utf-8"))
+    return True
 
 
 # --- pack snapshot ---------------------------------------------------------------------

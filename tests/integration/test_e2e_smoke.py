@@ -62,7 +62,16 @@ from factory.checks.test_lock import TESTS_LOCKED_EVENT, lock_changes, lock_chec
 from factory.cli import app
 from factory.config import FactoryConfig, load_config
 from factory.db import metadata
-from factory.db.models import Cost, Event, PlanReview, Risk, Role, RunStatus, SessionStatus
+from factory.db.models import (
+    Cost,
+    Event,
+    PlanReview,
+    Risk,
+    Role,
+    RunStatus,
+    SessionStatus,
+    TaskStatus,
+)
 from factory.db.models import Run as RunRow
 from factory.db.models import SessionRecord as SessionRecordRow
 from factory.db.models import Story as StoryRow
@@ -78,6 +87,7 @@ from factory.graph.state import (
     new_run_state,
     validate_run_state,
 )
+from factory.graph.story_order import active_story
 from factory.graph.worktree import create_worktree, ensure_app_clone, snapshot_pack
 from factory.jira.importer import read_run_plan
 from factory.jira.plan_loader import Task, load_plan_from_recording
@@ -86,6 +96,7 @@ from factory.observability.events import EventContext, EventObserver, database_e
 from factory.observability.tracing import Tracing, traced_stage_nodes
 from factory.records.schema import session_name
 from factory.records.sink import database_handoff_lookup, database_record_sink
+from factory.rpi.implement import database_commit_sink
 from factory.rpi.nodes import (
     OwnerApproval,
     RpiContext,
@@ -94,8 +105,7 @@ from factory.rpi.nodes import (
     new_rpi_state,
     validate_rpi_state,
 )
-from factory.rpi.implement import database_commit_sink
-from factory.rpi.reviews import database_verdict_sink
+from factory.rpi.reviews import database_task_status_sink, database_verdict_sink
 from factory.rpi.test_runner import ContainerCommand, ContainerOutput
 from factory.spec import SpecIndex, build_spec_index
 
@@ -406,7 +416,10 @@ class SmokeFactory:
         tasks: dict[str, TaskState] = {}
         ensure_app_clone(self.config)
         snapshot = snapshot_pack(self.config.pack_path, self.config)
+        active = active_story(state)  # one story at a time (decision 0093)
         for story_key, story in state["stories"].items():
+            if story_key != active:
+                continue
             summary = next(s.summary for s in _plan_stories(self.config) if s.key == story_key)
             worktree = create_worktree(state["run_id"], story_key, self.config, summary=summary)
             runner = self.make_runner(story_key, worktree)
@@ -414,10 +427,18 @@ class SmokeFactory:
             with self.story_span(state["run_id"], story_key):
                 for key in _dependency_order(current):
                     task_state = current[key]
-                    if task_state["status"] == "done" or key in drifted:
+                    if key in drifted:
                         continue  # a drifted task waits for a corrected plan (FT-05)
-                    if any(current[d]["status"] != "done" for d in task_state["depends_on"]):
-                        continue
+                    if task_state["status"] == "done" and task_state["attempts"] > 0:
+                        continue  # already known in this run state
+                    # A task done in the database but new to this state (a rerun, whose
+                    # stage 3 reads the rows, decision 0102) is replayed from its saved
+                    # sessions: no session runs, and its test-run count comes back.
+                    if any(
+                        current.get(d, state["tasks"].get(d, task_state))["status"] != "done"
+                        for d in task_state["depends_on"]
+                    ):
+                        continue  # a blocker in another story is done once it merged
                     final = self.run_task(state, plan[key], runner, worktree, snapshot)
                     status = _TASK_STATUS[final["status"]]
                     current[key] = {
@@ -508,7 +529,9 @@ class SmokeFactory:
                 lock_check(self.config, state["run_id"], task.story_key, worktree),
             ),
             on_cost=database_cost_sink(self.session_factory, run_uuid),
-            on_task_end=limits.task_ended,
+            on_task_end=_both(
+                limits.task_ended, database_task_status_sink(self.session_factory, ids)
+            ),
             commit_tasks=True,
             on_commit=database_commit_sink(self.session_factory),
             **extras,
@@ -533,6 +556,16 @@ _TASK_STATUS: dict[str, Any] = {
     "awaiting_approval": "awaiting_approval",
     "escalated": "escalated",
 }
+
+
+def _both(*hooks: Callable[[Any], None]) -> Callable[[Any], None]:
+    """One ``on_task_end`` that calls each hook in turn."""
+
+    def call(state: Any) -> None:
+        for hook in hooks:
+            hook(state)
+
+    return call
 
 
 def _stage_node(stage: Stage, body: Callable[[RunState], dict[str, Any]]) -> Any:
@@ -1137,3 +1170,19 @@ def test_smoke_run_on_the_postgres_checkpointer(
     assert state["stage"] == LAST_STAGE
     assert {t["status"] for t in state["tasks"].values()} == {"done"}
     assert ran == EXPECTED_SESSIONS
+
+
+def test_finished_tasks_are_done_in_the_database(
+    config: FactoryConfig, engine: Engine, no_network: None, no_model_calls: None
+) -> None:
+    """Decision 0102: stage 3 rebuilds the run state from the task rows on a rerun."""
+    factory = make_factory(config, engine, InMemorySaver())
+    run_id = str(uuid.uuid4())
+    state = run_to_end(factory, run_id)
+    assert {k: t["status"] for k, t in state["tasks"].items()} == {
+        CONVERT: "done",
+        AUDIT: "done",
+    }
+    with Session(engine) as session:
+        rows = {t.jira_key: t.status for t in session.scalars(select(TaskRow))}
+    assert rows == {CONVERT: TaskStatus.DONE, AUDIT: TaskStatus.DONE}

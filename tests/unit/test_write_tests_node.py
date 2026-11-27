@@ -568,7 +568,9 @@ def test_stage_graph_runs_import_then_the_test_writer(
         "tests": writer.node(config, session_factory, index),
     }
     final = compile_graph(nodes=nodes).invoke({**new_run_state(run_id), "status": "running"})
-    assert final["stage"] == "close"
+    # Stub stages 5 and 6 leave the story unbuilt, so the run waits after stage 6
+    # (one story at a time, decision 0093).
+    assert final["stage"] == "verify_merge"
     assert final["stories"][STORY]["test_files"] == [TEST_FILE]
     assert final["stories"][STORY]["task_keys"] == [CONVERT, AUDIT]  # kept by the reducer
 

@@ -159,7 +159,16 @@ class ProxyAdminClient:
             "duration": f"{ttl_minutes}m",
             "metadata": {"factory_session": session, **(metadata or {})},
         }
-        response = self._request("POST", "/key/generate", body)
+        try:
+            response = self._request("POST", "/key/generate", body)
+        except ProxyError as error:
+            if "already exists" not in str(error) or "key_alias" not in str(error):
+                raise
+            # A session killed before it revoked its key left the alias behind (decision
+            # 0097). Session names are unique, so that key's session is gone: delete it
+            # and issue again, once.
+            self._request("POST", "/key/delete", {"key_aliases": [session]})
+            response = self._request("POST", "/key/generate", body)
         key = response.body.get("key") if isinstance(response.body, dict) else None
         if not isinstance(key, str) or not key:
             raise ProxyError("POST /key/generate returned no key")

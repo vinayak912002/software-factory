@@ -505,6 +505,28 @@ class _Session:
     problems: tuple[str, ...]
 
 
+def _format_code(
+    config: FactoryConfig, worktree: Path, files: Sequence[str], emit: EventSink
+) -> None:
+    """``test_runner.format_code`` on the fix session's files before its commit (decision
+    0100); a failure is only an event, as the merge gate's test runs build the code."""
+    from factory.checks.formatting import FORMATTED_EVENT, format_files
+
+    runner = config.test_runner
+    done = format_files(config, worktree, files, runner.format_code if runner else None)
+    if done.ran:
+        emit(
+            FORMATTED_EVENT,
+            f"fix session formatted {len(done.files)} file(s)"
+            + (": formatter failed" if done.problems else ""),
+            {
+                "files": list(done.files),
+                "restored": list(done.restored),
+                "problems": list(done.problems),
+            },
+        )
+
+
 def fix_story_code(
     spec: StoryTestSpec,
     review: CodeReviewRound,
@@ -734,6 +756,7 @@ def _fix_session(
             commit = None if data["commit"] is None else str(data["commit"])
             committed = tuple(str(f) for f in data["files"])
         else:
+            _format_code(config, worktree, [f for f in changed if f in set(files)], emit)
             try:
                 made = commit_task(
                     worktree,

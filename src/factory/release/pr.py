@@ -236,9 +236,12 @@ Pusher = Callable[[Path, str], None]
 """Push ``branch`` from a worktree to ``origin`` (live mode)."""
 
 
-def token_push(config: FactoryConfig) -> Pusher:
+def token_push(config: FactoryConfig, source: str = "HEAD") -> Pusher:
     """Push with ``GITHUB_TOKEN`` as an HTTP header given through git's environment
-    config (``GIT_CONFIG_*``), so the token is never on a command line or in a file."""
+    config (``GIT_CONFIG_*``), so the token is never on a command line or in a file.
+
+    ``source`` is what is pushed to ``refs/heads/<branch>``: the worktree's ``HEAD`` (a
+    story branch), or a local ref such as ``refs/heads/main`` (decision 0096)."""
 
     def push(worktree: Path, branch: str) -> None:
         token = config.env.github_token
@@ -250,11 +253,22 @@ def token_push(config: FactoryConfig) -> Pusher:
             "GIT_CONFIG_KEY_0": "http.https://github.com/.extraheader",
             "GIT_CONFIG_VALUE_0": f"AUTHORIZATION: basic {basic}",
         }
-        result = _git(worktree, "push", "--quiet", "origin", f"HEAD:refs/heads/{branch}", env=env)
+        refspec = f"{source}:refs/heads/{branch}"
+        result = _git(worktree, "push", "--quiet", "origin", refspec, env=env)
         if result.returncode != 0:
             raise GithubUnavailableError(f"git push of {branch} failed (exit {result.returncode})")
 
     return push
+
+
+def _has_branch(repo: Repository, branch: str) -> bool:
+    try:
+        repo.get_branch(branch)
+    except GithubException as exc:
+        if exc.status == 404:
+            return False
+        raise
+    return True
 
 
 # --- create ----------------------------------------------------------------------------
@@ -276,11 +290,17 @@ def create_story_pr(
     now: datetime | None = None,
     repo: Repository | None = None,
     push: Pusher | None = None,
+    push_base: Pusher | None = None,
 ) -> tuple[Path, bool]:
     """Open the story's pull request; returns its file and whether this call opened it.
 
     An existing file is returned as it is. ``repo`` and ``push`` replace
     :func:`~factory.escalation.github_issues.open_repo` and :func:`token_push` (tests).
+
+    Live, on a repository that has no ``base`` branch yet (a new, empty one), the local
+    ``base`` branch is pushed first (``push_base``, default ``token_push`` of
+    ``refs/heads/<base>``), so the pull request has a branch to target (decision 0096).
+    An existing remote ``base`` is never pushed to: merges reach it only through the API.
     """
     path = pr_path(config, spec.run_id, spec.story_key)
     if path.exists():
@@ -305,6 +325,12 @@ def create_story_pr(
     }
     if not config.github.dry_run:
         live = repo if repo is not None else open_repo(config)
+        try:
+            missing_base = not _has_branch(live, spec.base)
+        except (GithubException, OSError) as exc:
+            raise _unavailable(live, exc) from exc
+        if missing_base:
+            (push_base or token_push(config, f"refs/heads/{spec.base}"))(worktree, spec.base)
         (push or token_push(config))(worktree, spec.branch)
         try:
             found = _find_pull(live, spec.branch, spec.base)

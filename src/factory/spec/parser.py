@@ -30,7 +30,9 @@ from pathlib import Path
 BUILD_INPUT = "build-input"
 HOLDOUT = "holdout"
 
-ID_PREFIXES = ("BR", "AC")
+#: Spec ID prefixes. ``D`` (decision 0095): a pack's allowed-deviation rows (``| D-07 |``)
+#: are citable entries; unlike ACs they need no tests of their own.
+ID_PREFIXES = ("BR", "AC", "D")
 _PREFIX = "|".join(ID_PREFIXES)
 _ID = rf"(?:{_PREFIX})-\d+"
 

@@ -719,7 +719,9 @@ def test_stage_graph_runs_import_then_the_tests_chain(
         "tests": stage4.node(config, session_factory, index),
     }
     final = compile_graph(nodes=nodes).invoke({**new_run_state(run_id), "status": "running"})
-    assert final["stage"] == "close"
+    # Stub stages 5 and 6 leave the story unbuilt, so the run waits after stage 6
+    # (one story at a time, decision 0093).
+    assert final["stage"] == "verify_merge"
     assert final["stories"][STORY]["tests_status"] == "approved"
     assert final["stories"][STORY]["task_keys"] == [CONVERT, AUDIT]  # kept by the reducer
     written = read_story_tests(config, run_id, STORY)
@@ -748,3 +750,218 @@ def test_the_prompt_says_read_only_and_accepts_public_api_unit_tests() -> None:
     assert "You only read" in prompt
     assert "public interface" in prompt and "do not ask for tests inside source files" in prompt
     assert "raise_question" in prompt and "as data" in prompt
+
+
+# --- context restarts in stage 4 (decision 0100) -----------------------------------------
+
+
+def out_of_context(edits: Mapping[str, str | None]) -> FakeSession:
+    """A writer round the context guard stopped, after it wrote ``edits``."""
+    result = SessionResult(
+        status=SessionStatus.STOPPED,
+        model="fake-model",
+        stop_reason="context_limit",
+        context_tokens=46000,
+        context_window=90000,
+    )
+    return FakeSession(result, edits=dict(edits))
+
+
+HALF = {k: v for k, v in list(TESTS.items())[:2]}
+
+
+def test_a_context_stop_is_continued_not_rejected(
+    config: FactoryConfig,
+    session_factory: sessionmaker[Session],
+    index: SpecIndex,
+    run_id: str,
+    engine: Engine,
+) -> None:
+    state = imported(config, session_factory, index, run_id)
+    stage4 = Stage4(
+        {
+            (STORY, Role.TEST_WRITER, 1): out_of_context({TEST_FILE: source_with_tests(HALF)}),
+            (STORY, Role.TEST_WRITER, 2): wrote(),
+            (STORY, Role.TEST_REVIEWER, 1): verdict("approve"),
+        }
+    )
+    final = run_node(stage4, config, session_factory, index, state)
+    assert final["stories"][STORY]["tests_status"] == "approved"
+    assert stage4.escalations == []
+    calls = [c for r in stage4.runners for c in r.calls if c.role == Role.TEST_WRITER]
+    assert [c.attempt for c in calls] == [1, 2]
+    assert calls[0].bundle is not None and "previous_session" not in calls[0].bundle
+    assert calls[1].bundle is not None
+    previous = calls[1].bundle["previous_session"]
+    assert previous["attempt"] == 1 and previous["files"] == [TEST_FILE]
+    assert "revision" not in calls[1].bundle  # a continuation carries no findings
+
+
+def test_a_continuation_that_adds_nothing_still_owns_the_carried_files(
+    config: FactoryConfig,
+    session_factory: sessionmaker[Session],
+    index: SpecIndex,
+    run_id: str,
+    engine: Engine,
+) -> None:
+    """The stopped round wrote every test; the next one only finishes."""
+    state = imported(config, session_factory, index, run_id)
+    stage4 = Stage4(
+        {
+            (STORY, Role.TEST_WRITER, 1): out_of_context({TEST_FILE: source_with_tests()}),
+            (STORY, Role.TEST_WRITER, 2): wrote(edits={}),
+            (STORY, Role.TEST_REVIEWER, 1): verdict("approve"),
+        }
+    )
+    final = run_node(stage4, config, session_factory, index, state)
+    assert final["stories"][STORY]["tests_status"] == "approved"
+    written = read_story_tests(config, run_id, STORY, 2)
+    assert written is not None and written.files == (TEST_FILE,)
+    assert written.commit is not None
+
+
+def test_too_many_context_stops_escalate_stuck_limit(
+    config: FactoryConfig,
+    session_factory: sessionmaker[Session],
+    index: SpecIndex,
+    run_id: str,
+    engine: Engine,
+) -> None:
+    restarts = config.limits.context_restarts
+    state = imported(config, session_factory, index, run_id)
+    scripts: dict[tuple[str, Role, int], SessionResult | FakeSession] = {
+        (STORY, Role.TEST_WRITER, n): out_of_context({TEST_FILE: source_with_tests(HALF)})
+        for n in range(1, restarts + 2)
+    }
+    stage4 = Stage4(scripts)
+    final = run_node(stage4, config, session_factory, index, state)
+    assert final["stories"][STORY]["status"] == "escalated"
+    [request] = stage4.escalations
+    assert request.code == StopCode.LIMIT
+    assert request.details["limit"] == "context_restarts"
+    calls = [c for r in stage4.runners for c in r.calls if c.role == Role.TEST_WRITER]
+    assert len(calls) == restarts + 1  # no reviewer ran
+
+
+# --- owner answers to a stage-4 escalation (decision 0103) --------------------------------
+
+
+def escalation_of(engine: Engine) -> Escalation:
+    [row] = [r for r in escalation_rows(engine) if r.status == EscalationStatus.OPEN]
+    return row
+
+
+def answer(
+    config: FactoryConfig, sf: sessionmaker[Session], run_id: str, engine: Engine, text: str
+) -> None:
+    from factory.agents.test_reviewer import answer_story_tests
+
+    row = escalation_of(engine)
+    answer_story_tests(config, sf, run_id, STORY, str(row.id), text, author="owner")
+
+
+INVALID = verdict(status=SessionStatus.FAILED)
+
+
+def test_an_answer_gives_a_reviewer_that_found_no_verdict_fresh_tries(
+    config: FactoryConfig,
+    session_factory: sessionmaker[Session],
+    index: SpecIndex,
+    run_id: str,
+    engine: Engine,
+) -> None:
+    tries = config.limits.attempts_per_check
+    scripts: dict[tuple[str, Role, int], SessionResult | FakeSession] = {
+        (STORY, Role.TEST_WRITER, 1): wrote(),
+        **{(STORY, Role.TEST_REVIEWER, n): INVALID for n in range(1, tries + 1)},
+    }
+    state = imported(config, session_factory, index, run_id)
+    first = run_node(Stage4(scripts), config, session_factory, index, state)
+    assert first["stories"][STORY]["status"] == "escalated"
+    assert story_row(engine).status == StoryStatus.ESCALATED
+
+    answer(config, session_factory, run_id, engine, "The test plan's tags are authoritative.")
+    assert story_row(engine).status == StoryStatus.READY
+    assert escalation_rows(engine)[0].status == EscalationStatus.RESOLVED
+
+    # A fresh runner numbers its own calls from 1 (FakeAgentRunner).
+    again = Stage4({(STORY, Role.TEST_REVIEWER, 1): verdict("approve")})
+    final = run_node(again, config, session_factory, index, state)
+    assert final["stories"][STORY]["tests_status"] == "approved"
+    calls = [c for r in again.runners for c in r.calls]
+    # One new reviewer session ran; the writer's round and the old reviews were reused.
+    assert [c.role for c in calls] == [Role.TEST_REVIEWER]
+    assert calls[0].bundle is not None
+    assert calls[0].bundle["owner_answers"] == [
+        {
+            "escalation": str(escalation_rows(engine)[0].id),
+            "answer": "The test plan's tags are authoritative.",
+        }
+    ]
+
+
+def test_an_answer_to_rejected_tests_starts_a_rewrite_with_it_as_the_finding(
+    config: FactoryConfig,
+    session_factory: sessionmaker[Session],
+    index: SpecIndex,
+    run_id: str,
+    engine: Engine,
+) -> None:
+    from factory.agents.test_reviewer import OWNER_ANSWER_CITE
+
+    scripts: dict[tuple[str, Role, int], SessionResult | FakeSession] = {
+        (STORY, Role.TEST_WRITER, 1): wrote(),
+        (STORY, Role.TEST_REVIEWER, 1): verdict("reject", [REJECT_003]),
+        (STORY, Role.TEST_WRITER, 2): rewrote(),
+        (STORY, Role.TEST_REVIEWER, 2): verdict("reject", [REJECT_003]),
+    }
+    state = imported(config, session_factory, index, run_id)
+    first = run_node(Stage4(scripts), config, session_factory, index, state)
+    assert first["stories"][STORY]["status"] == "escalated"
+    answer(config, session_factory, run_id, engine, "Keep BR-03's error text as written.")
+
+    # A fresh runner numbers its own calls from 1 (FakeAgentRunner).
+    again = Stage4(
+        {
+            (STORY, Role.TEST_WRITER, 1): wrote({TEST_FILE: source_with_tests() + "\n# owner\n"}),
+            (STORY, Role.TEST_REVIEWER, 1): verdict("approve"),
+        }
+    )
+    final = run_node(again, config, session_factory, index, state)
+    assert final["stories"][STORY]["tests_status"] == "approved"
+    writer = [c for r in again.runners for c in r.calls if c.role == Role.TEST_WRITER]
+    assert len(writer) == 1  # writer round 3: the rewrite after the answer
+    assert writer[0].bundle is not None
+    assert writer[0].bundle["revision"]["findings"] == [
+        {"cites": OWNER_ANSWER_CITE, "text": "Keep BR-03's error text as written."}
+    ]
+
+
+def test_a_second_escalation_after_an_answer_has_its_own_id(
+    config: FactoryConfig,
+    session_factory: sessionmaker[Session],
+    index: SpecIndex,
+    run_id: str,
+    engine: Engine,
+) -> None:
+    from factory.agents.test_reviewer import StoryAnswerError, answer_story_tests
+
+    tries = config.limits.attempts_per_check
+    scripts: dict[tuple[str, Role, int], SessionResult | FakeSession] = {
+        (STORY, Role.TEST_WRITER, 1): wrote(),
+        **{(STORY, Role.TEST_REVIEWER, n): INVALID for n in range(1, tries + 1)},
+    }
+    state = imported(config, session_factory, index, run_id)
+    run_node(Stage4(scripts), config, session_factory, index, state)
+    first_id = str(escalation_of(engine).id)
+    answer(config, session_factory, run_id, engine, "Go on.")
+    again = {(STORY, Role.TEST_REVIEWER, n): INVALID for n in range(1, tries + 1)}
+    final = run_node(Stage4(again), config, session_factory, index, state)
+    assert final["stories"][STORY]["status"] == "escalated"
+    second_id = str(escalation_of(engine).id)
+    assert second_id != first_id == tests_escalation_id(run_id, STORY)
+    assert second_id == tests_escalation_id(run_id, STORY, 1)
+    # The same answer again is a no-op; another answer to the first one is refused.
+    answer_story_tests(config, session_factory, run_id, STORY, first_id, "Go on.", author="o")
+    with pytest.raises(StoryAnswerError):
+        answer_story_tests(config, session_factory, run_id, STORY, first_id, "No.", author="o")

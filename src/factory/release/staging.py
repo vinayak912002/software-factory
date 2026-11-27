@@ -47,7 +47,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, Protocol
 
 from factory.agents import builder_image
 from factory.checks.limits import Now, utc_now
@@ -62,17 +62,24 @@ from factory.rpi.test_runner import (
     ContainerOutput,
     DockerExecutor,
     Mount,
+    docker_run_args,
 )
 
 SCHEMA = "factory-staging-deploy/1"
 #: The name the digest command is logged under; no step may use it.
 DIGEST_STEP = "digest"
+#: The records of starting ``staging.serve`` and of its ready check, after the steps
+#: (decision 0092); no step may use these names either.
+SERVE_STEP = "serve"
+READY_STEP = "ready"
 CURRENT_FILE = "current.json"
 
 STAGING_DEPLOYED_EVENT = "staging_deployed"
 STAGING_FAILED_EVENT = "staging_failed"
 STAGING_SKIPPED_EVENT = "staging_skipped"
 STAGING_UNAVAILABLE_EVENT = "staging_unavailable"
+STAGING_SERVICE_STARTED_EVENT = "staging_service_started"
+STAGING_SERVICE_STOPPED_EVENT = "staging_service_stopped"
 
 StepResult = Literal["pass", "fail", "skipped"]
 Status = Literal["deployed", "failed", "unavailable"]
@@ -238,6 +245,55 @@ class StagingResult:
         }
 
 
+class ServiceRunner(Protocol):
+    """Starts, finds, and removes the detached ``staging.serve`` container (decision 0092)."""
+
+    def start(self, command: ContainerCommand, name: str) -> ContainerOutput: ...
+
+    def running(self, name: str) -> bool: ...
+
+    def remove(self, name: str) -> None: ...
+
+
+class DockerServices:
+    """:class:`ServiceRunner` on the local Docker engine.
+
+    ``start`` is :func:`docker_run_args` (read-only root, non-root user, the command's
+    mounts and ``--env`` names) with ``-d``: the container runs on after ``docker run``
+    returns, and ``--rm`` removes it once it stops.
+    """
+
+    def start(self, command: ContainerCommand, name: str) -> ContainerOutput:
+        args = docker_run_args(command, name)
+        args.insert(2, "-d")
+        return self._docker(args, timeout=command.timeout_seconds)
+
+    def running(self, name: str) -> bool:
+        out = self._docker(
+            ["docker", "container", "inspect", "--format", "{{.State.Running}}", name],
+            timeout=60,
+        )
+        return out.exit_code == 0 and out.output.strip() == "true"
+
+    def remove(self, name: str) -> None:
+        self._docker(["docker", "rm", "-f", name], timeout=60)
+
+    @staticmethod
+    def _docker(args: list[str], *, timeout: float) -> ContainerOutput:
+        try:
+            done = subprocess.run(
+                args,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                timeout=timeout,
+                check=False,
+                env={**os.environ, "MSYS_NO_PATHCONV": "1"},
+            )
+        except subprocess.TimeoutExpired:
+            return ContainerOutput(exit_code=None, output="", timed_out=True)
+        return ContainerOutput(done.returncode, done.stdout.decode("utf-8", "replace"))
+
+
 def staging_checkout_dir(config: FactoryConfig, run_id: str) -> Path:
     """The run's staging checkout, mounted at ``/workspace`` in every staging container."""
     return config.runs_dir(run_id) / "staging" / "checkout"
@@ -291,8 +347,15 @@ def deploy_to_staging(
     on_event: EventSink | None = None,
     now: Now = utc_now,
     sleep: Sleep = time.sleep,
+    services: ServiceRunner | None = None,
 ) -> StagingResult:
     """Deploy the merged app to staging unless this digest is already there.
+
+    With ``staging.serve`` (decision 0092), the service container is removed before the
+    checkout is cleaned, started after every step passed, and its ready check retried like
+    a health check; both are recorded as the steps ``serve`` and ``ready``. A reused
+    deploy whose service is gone (a restarted engine) starts it again, or raises
+    :class:`StagingError`. ``services`` runs the containers (default :class:`DockerServices`).
 
     ``commit`` defaults to the app clone's ``app_default_branch``. ``environ`` is where
     the ``staging.env`` values come from (default ``os.environ``). It is used only to
@@ -359,8 +422,65 @@ def deploy_to_staging(
                 f"{scrubber.text(_last_line(out.output) or 'no output')}"
             )
 
+    serve = staging.serve
+    if serve is not None and services is None:
+        services = DockerServices()
+
+    def start_service() -> tuple[StepRecord, StepRecord]:
+        assert serve is not None and services is not None
+        command = ContainerCommand(
+            image=serve.image or staging.image,
+            mounts=(Mount(checkout, builder_image.WORKSPACE, read_only=True),),
+            script=serve.command,
+            network=staging.network,
+            timeout_seconds=staging.timeout_seconds,
+            env_names=tuple(staging.env),
+        )
+        services.remove(serve.name)
+        began = time.monotonic()
+        out = services.start(command, serve.name)
+        seconds = time.monotonic() - began
+        log.append(_log_block(SERVE_STEP, serve.command, out, seconds, scrubber))
+        ok = not out.timed_out and out.exit_code == 0
+        started = StepRecord(
+            SERVE_STEP,
+            serve.command,
+            "pass" if ok else "fail",
+            exit_code=None if out.timed_out else out.exit_code,
+            seconds=seconds,
+            timed_out=out.timed_out,
+        )
+        if not ok:
+            return started, StepRecord(READY_STEP, serve.ready_command, "skipped")
+        check = StagingStep(name=READY_STEP, command=serve.ready_command)
+        ready = _health_check(check, staging, run, sleep, log, scrubber)
+        last = ready.tries[-1]
+        return started, StepRecord(
+            READY_STEP,
+            serve.ready_command,
+            ready.result,
+            exit_code=last.exit_code,
+            seconds=sum(t.seconds for t in ready.tries),
+            timed_out=last.timed_out,
+        )
+
     current = current_deploy(config, run_id)
     if current is not None and current.digest == digest:
+        if serve is not None and services is not None and not services.running(serve.name):
+            started, ready = start_service()
+            if ready.result != "pass":
+                services.remove(serve.name)
+                raise StagingError(
+                    f"staging service {serve.name} did not start again for deploy "
+                    f"{current.deploy}: {SERVE_STEP} {started.result}, {READY_STEP} "
+                    f"{ready.result}"
+                )
+            if on_event is not None:
+                on_event(
+                    STAGING_SERVICE_STARTED_EVENT,
+                    f"staging service {serve.name} started again (deploy {current.deploy})",
+                    {"service": serve.name, "deploy": current.deploy, "digest": digest},
+                )
         if on_event is not None:
             on_event(
                 STAGING_SKIPPED_EVENT,
@@ -370,6 +490,9 @@ def deploy_to_staging(
         return replace(current, reused=True)
 
     deploy = _next_deploy(config, run_id)
+    if serve is not None and services is not None:
+        # The service reads the checkout; it must not run while the checkout is cleaned.
+        services.remove(serve.name)
     checkout_commit(app, checkout, commit, clean=True)
     health = _health_checks(staging, run, sleep, log, scrubber)
     unavailable = any(check.result == "fail" for check in health)
@@ -395,6 +518,22 @@ def deploy_to_staging(
             )
         )
         halted = not ok
+    if serve is not None:
+        if halted:
+            for name, script in ((SERVE_STEP, serve.command), (READY_STEP, serve.ready_command)):
+                steps.append(StepRecord(name, script, "skipped"))
+        else:
+            started, ready = start_service()
+            steps += [started, ready]
+            halted = ready.result != "pass"
+            if halted and services is not None:
+                services.remove(serve.name)
+            elif on_event is not None:
+                on_event(
+                    STAGING_SERVICE_STARTED_EVENT,
+                    f"staging service {serve.name} started (deploy {deploy})",
+                    {"service": serve.name, "deploy": deploy, "digest": digest},
+                )
 
     record = deploy_record_path(config, run_id, deploy)
     result = StagingResult(
@@ -441,6 +580,27 @@ def deploy_to_staging(
     if unavailable:
         raise StagingUnavailableError(f"staging deploy {deploy} {what}", result=result)
     return result
+
+
+def stop_staging_service(
+    config: FactoryConfig,
+    *,
+    services: ServiceRunner | None = None,
+    on_event: EventSink | None = None,
+) -> bool:
+    """Remove the ``staging.serve`` container at the run's end; ``True`` if one ran."""
+    staging = _staging(config)
+    if staging.serve is None:
+        return False
+    services = services or DockerServices()
+    name = staging.serve.name
+    was_running = services.running(name)
+    services.remove(name)
+    if was_running and on_event is not None:
+        on_event(
+            STAGING_SERVICE_STOPPED_EVENT, f"staging service {name} stopped", {"service": name}
+        )
+    return was_running
 
 
 # --- helpers ---------------------------------------------------------------------------

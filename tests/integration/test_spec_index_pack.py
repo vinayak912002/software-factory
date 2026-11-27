@@ -35,11 +35,12 @@ ENV = {
 }
 
 # A definition: the ID starts a line in bold, starts a heading, or fills a table row's
-# first cell. Written independently of factory.spec.parser on purpose.
+# first cell. Written independently of factory.spec.parser on purpose. IDs are BR, AC, and
+# (decision 0095) D, the allowed-deviation rows.
 _DEFINITION = re.compile(
-    r"^(?:\*\*((?:BR|AC)-\d+)\*\*"
-    r"|#{1,6}\s+(?:\*\*)?((?:BR|AC)-\d+)\b"
-    r"|\|\s*(?:\*\*)?((?:BR|AC)-\d+)(?:\*\*)?\s*\|)"
+    r"^(?:\*\*((?:BR|AC|D)-\d+)\*\*"
+    r"|#{1,6}\s+(?:\*\*)?((?:BR|AC|D)-\d+)\b"
+    r"|\|\s*(?:\*\*)?((?:BR|AC|D)-\d+)(?:\*\*)?\s*\|)"
 )
 
 

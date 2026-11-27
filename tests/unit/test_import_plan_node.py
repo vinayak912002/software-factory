@@ -610,7 +610,8 @@ def test_the_stage_graph_runs_the_import_and_stops_on_failure(
 ) -> None:
     graph = compile_graph(nodes={**NODES, "jira_import": _node(config, session_factory)})
     final = graph.invoke({**new_run_state(run_id), "status": "running"})
-    assert final["stage"] == "close"
+    # Stub stages 4 to 6 build nothing, so the run waits after stage 6 (decision 0093).
+    assert final["stage"] == "verify_merge"
     assert set(final["tasks"]) == {CONVERT, AUDIT}
     assert final["stories"][STORY]["task_keys"] == [CONVERT, AUDIT]
 

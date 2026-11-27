@@ -67,6 +67,9 @@ guards:                            # section 7.7, decision 0032
     - crates.io
     - index.crates.io
     - static.crates.io
+builder:                           # decision 0092
+  image: factory-builder           # image of agent sessions and test runs; a pack image such as factory-builder-rust (containers/builder-rust/) adds a toolchain
+  git_exclude: []                  # lines for the app clone's .git/info/exclude, e.g. [target/]: build output is never a changed file
 test_runner:                       # section 7.15, decision 0033
   test_command: "<test command> {name}"   # runs once per test ID; {name} = ac_007__unit__, {tag} = @AC-007:unit; {files} = the test files holding the tag (decision 0084); e.g. cargo test -- {name}, or pytest {files} -k {name}
   tests_ran_regex: null            # optional: a passing test ID's output must match, e.g. 'test result: ok\. [1-9]' (cargo) or '[1-9]\d* passed' (pytest)
@@ -76,6 +79,9 @@ test_runner:                       # section 7.15, decision 0033
     build: "<build command>"       # e.g. cargo build
   timeout_seconds: 900             # per command
   network: none                    # docker network for test containers
+  # format_tests: "rustfmt --edition 2021 {files}"   # decision 0094: formats a stage-4 round's test files before review, commit, and lock
+  # format_code: "rustfmt --edition 2021 {files}"    # decision 0100: formats an implementer or fix session's files before the commit
+  # format_globs: ["*.rs"]                           # which files both formatters get (default: all)
 staging:                           # stage 7, decision 0085; steps live here, not in the pack
   digest_command: "git rev-parse HEAD"   # last output line names the build; same digest = no redeploy
   steps:                           # run in order, one container each, on the merged app; a failure halts the rest
@@ -88,11 +94,17 @@ staging:                           # stage 7, decision 0085; steps live here, no
   health: []                       # checks before the steps (decision 0086), e.g. - { name: database, command: "pg_isready -h staging-db" }
   health_retries: 3                # a failing check is tried again this many times...
   health_retry_seconds: 10         # ...this far apart; still failing = STUCK-PERMISSION
+  # serve:                         # decision 0092: one detached service started after the steps (needs a network other than none)
+  #   name: app-staging            # container and host name on staging.network
+  #   command: "python3 -m http.server 8000 --directory /workspace/target/release"   # checkout mounted read-only at /workspace
+  #   ready_command: "<probe>"     # run like a health check until it exits 0; never ready = the deploy failed
+  #   image: <image>               # left out = staging.image
 verifier:                          # isolated holdout test writer (section 7.9, decision 0087)
   api_contract: []                 # build-input/ files or "<file>#<heading>" sections it reads besides holdout/, e.g. "06-technical-design.md#Module layout"
   # staging_url: http://staging.example:8080  # the tests read it as STAGING_URL (decision 0088); unset = STUCK-PERMISSION before the hidden scenarios run
   # network: staging-net           # docker network the hidden-scenario run joins; left out = staging.network; never builder-net
   timeout_seconds: 900             # one hidden-scenario test run
+  # staging_notes: |               # decision 0092: the operator's text on reaching the app (for a CLI: download $STAGING_URL/<binary> and run it); goes into the API contract as staging.md
 escalation:
   owner: <github-username>
   release_approver: <github-username>

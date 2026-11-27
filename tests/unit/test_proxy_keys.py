@@ -321,3 +321,26 @@ def test_each_attempt_gets_a_new_key(proxy: tuple[str, FakeProxyState], prompts:
     aliases = [c.body["key_alias"] for c in state.calls("/key/generate")]
     assert aliases == ["factory/run1/T1/implementer/1", "factory/run1/T1/implementer/2"]
     assert state.deleted_keys == ["sk-session-1", "sk-session-2"]
+
+
+def test_a_stale_alias_from_a_killed_session_is_deleted_and_reissued(
+    proxy: tuple[str, FakeProxyState],
+) -> None:
+    """Decision 0097: a session killed before it revoked its key left the alias behind."""
+    url, state = proxy
+    client = _client(url)
+    alias = "factory/run-1/S-1/T-1/critic/1"
+    stale = client.issue_session_key(alias, 1.0, ["claude-haiku-5-5"], 30)
+    fresh = client.issue_session_key(alias, 1.0, ["claude-haiku-5-5"], 30)
+    assert fresh.key.get_secret_value() != stale.key.get_secret_value()
+    assert state.deleted_keys == [stale.key.get_secret_value()]
+    [delete] = state.calls("/key/delete")
+    assert delete.body == {"key_aliases": [alias]}
+    assert list(state.live_keys) == [fresh.key.get_secret_value()]
+
+
+def test_other_client_errors_still_raise(proxy: tuple[str, FakeProxyState]) -> None:
+    url, _state = proxy
+    bad = ProxyAdminClient(url, SecretStr("sk-wrong"), attempts=1)
+    with pytest.raises(ProxyError, match="401"):
+        bad.issue_session_key("factory/x", 1.0, ["claude-haiku-5-5"], 30)

@@ -5,7 +5,7 @@ from __future__ import annotations
 import enum
 import itertools
 import logging
-from typing import Any, get_args
+from typing import Any, cast, get_args
 
 import pytest
 from langgraph.errors import GraphRecursionError
@@ -38,6 +38,7 @@ from factory.graph.state import (
     new_run_state,
     validate_run_state,
 )
+from factory.graph.story_order import active_story, story_blockers, story_ready
 
 RUN_ID = "0b6c9a52-6f0e-4d7e-9d38-6a1f3f0c2d11"
 
@@ -259,11 +260,89 @@ def test_running_run_visits_every_stage_in_order() -> None:
 def test_invoke_returns_state_at_close_with_plan_untouched() -> None:
     start = _populated()
     start["status"] = "running"
+    start["stories"]["TLDR-2"]["status"] = "done"
     out = compile_graph().invoke(start)
     assert out["stage"] == "close"
     assert out["tasks"] == start["tasks"]
     assert out["escalations"] == start["escalations"]
     validate_run_state(out)
+
+
+def test_a_story_not_done_pauses_the_run_after_verify_merge() -> None:
+    """Decision 0093: half-built stories never reach staging; the run waits."""
+    start = _populated()
+    start["status"] = "running"
+    out = compile_graph().invoke(start)
+    assert out["stage"] == "verify_merge"
+    assert out["status"] == "running"
+    validate_run_state(out)
+
+
+# --- One story at a time (decision 0093) ---------------------------------------------
+
+
+def _chain(**statuses: str) -> RunState:
+    """Stories S-1 → S-2 → S-3, one task each, each task blocked by the one before."""
+    state = _with(status="running")
+    keys = ["S-1", "S-2", "S-3"]
+    for i, key in enumerate(keys):
+        task = f"T-{i + 1}"
+        story: dict[str, Any] = {"jira_key": key, "status": "pending", "task_keys": [task]}
+        status = statuses.get(key.replace("-", ""), "pending")
+        if status != "pending":
+            story["status"] = status
+            story["tests_status"] = "locked"
+        state["stories"][key] = cast(Any, story)
+        state["tasks"][task] = {
+            "jira_key": task,
+            "story_key": key,
+            "status": "done" if status == "done" else "pending",
+            "risk": "low",
+            "depends_on": [f"T-{i}"] if i else [],
+            "attempts": 0,
+        }
+    return state
+
+
+def test_first_ready_story_is_active_and_its_dependents_wait() -> None:
+    state = _chain()
+    assert active_story(state) == "S-1"
+    assert story_blockers(state, "S-2") == ["T-1"]
+    assert not story_ready(state, "S-2")
+
+
+def test_a_done_story_lets_the_next_one_start_at_stage_4() -> None:
+    state = _chain(S1="done")
+    assert active_story(state) == "S-2"
+    assert next_stage("verify_merge", state) == "tests"
+
+
+def test_a_started_story_stays_active_and_pauses_the_run() -> None:
+    state = _chain(S1="done", S2="in_progress")
+    assert active_story(state) == "S-2"
+    assert next_stage("verify_merge", state) == END
+
+
+def test_all_done_moves_on_to_staging() -> None:
+    state = _chain(S1="done", S2="done", S3="done")
+    assert active_story(state) is None
+    assert next_stage("verify_merge", state) == "staging"
+
+
+def test_stories_blocked_by_an_escalated_one_end_the_graph() -> None:
+    state = _chain(S1="escalated")
+    assert active_story(state) is None
+    assert next_stage("verify_merge", state) == END
+
+
+def test_no_story_finished_never_loops_back_to_stage_4() -> None:
+    state = _chain()
+    assert next_stage("verify_merge", state) == END
+
+
+def test_verify_merge_can_route_back_to_tests() -> None:
+    edges = {(e.source, e.target) for e in compile_graph().get_graph().edges}
+    assert ("verify_merge", "tests") in edges
 
 
 def test_stopped_run_ends_after_first_node() -> None:

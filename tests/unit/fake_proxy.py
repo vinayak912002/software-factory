@@ -91,15 +91,26 @@ def _handler(state: FakeProxyState) -> type[BaseHTTPRequestHandler]:
                 self._reply(401, {"error": "bad admin key"})
                 return
             if (method, parts.path) == ("POST", "/key/generate"):
+                alias = body.get("key_alias")
+                if alias and any(b.get("key_alias") == alias for b in state.live_keys.values()):
+                    # LiteLLM's unique-alias rule (decision 0097).
+                    message = f"Key with alias '{alias}' already exists."
+                    self._reply(
+                        400, {"error": {"message": message, "param": "key_alias", "code": "400"}}
+                    )
+                    return
                 state.issued += 1
                 key = f"sk-session-{state.issued}"
                 state.live_keys[key] = body
-                self._reply(200, {"key": key, "key_alias": body.get("key_alias")})
+                self._reply(200, {"key": key, "key_alias": alias})
             elif (method, parts.path) == ("POST", "/key/delete"):
-                for key in body.get("keys", []):
+                gone = list(body.get("keys", []))
+                for alias in body.get("key_aliases", []):
+                    gone += [k for k, b in state.live_keys.items() if b.get("key_alias") == alias]
+                for key in gone:
                     state.live_keys.pop(key, None)
                     state.deleted_keys.append(key)
-                self._reply(200, {"deleted_keys": body.get("keys", [])})
+                self._reply(200, {"deleted_keys": gone})
             elif (method, parts.path) == ("GET", "/key/info"):
                 wanted = parse_qs(parts.query).get("key", [""])[0]
                 for key, spend in state.spend.items():

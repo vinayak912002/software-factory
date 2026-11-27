@@ -480,7 +480,10 @@ def test_node_renders_records_opens_the_pr_merges_and_cleans_up(
     subject_files = _git(
         app, "log", "-1", "--format=%s", "--name-only", "main^2", "--", story_progress_path(STORY)
     )
-    assert [line for line in subject_files.splitlines() if line] == [f"{STORY}: handoff records", story_progress_path(STORY)]
+    assert [line for line in subject_files.splitlines() if line] == [
+        f"{STORY}: handoff records",
+        story_progress_path(STORY),
+    ]
     data = read_pr(config, run_id, STORY)
     assert data is not None and data["merged"] is True
     assert merger.test_calls == [data["head_sha"]]
@@ -747,3 +750,76 @@ def test_live_merge_merges_on_github_and_fast_forwards_the_clone(
     )
     assert again.status == "merged"
     assert len(github.calls("PUT", f"/repos/{REPO}/pulls/1/merge")) == 1
+
+
+def test_live_pr_on_an_empty_repo_pushes_the_base_branch_first(
+    config: FactoryConfig,
+    session_factory: sessionmaker[Session],
+    index: SpecIndex,
+    run_id: str,
+    github: FakeGithubState,
+) -> None:
+    """Decision 0096: a new repository has no main yet; the local one is pushed once."""
+    reviewed(config, session_factory, index, run_id)
+    cfg = live(config)
+    worktree = worktree_of(cfg, run_id)
+    spec = spec_for(cfg, run_id, worktree)
+    github.branches.clear()
+    order: list[str] = []
+    bases: list[str] = []
+
+    def push_base(tree: Path, branch: str) -> None:
+        order.append("base")
+        bases.append(branch)
+
+    class Story(Pushes):
+        def __call__(self, tree: Path, branch: str) -> None:
+            order.append("story")
+            super().__call__(tree, branch)
+
+    create_story_pr(
+        spec, cfg, worktree=worktree, repo=fake_repo(github), push=Story(), push_base=push_base
+    )
+    assert order == ["base", "story"] and bases == ["main"]
+
+
+def test_live_pr_never_pushes_an_existing_base(
+    config: FactoryConfig,
+    session_factory: sessionmaker[Session],
+    index: SpecIndex,
+    run_id: str,
+    github: FakeGithubState,
+) -> None:
+    reviewed(config, session_factory, index, run_id)
+    cfg = live(config)
+    worktree = worktree_of(cfg, run_id)
+    spec = spec_for(cfg, run_id, worktree)
+
+    def push_base(tree: Path, branch: str) -> None:
+        raise AssertionError("main exists on GitHub; it must not be pushed")
+
+    create_story_pr(
+        spec, cfg, worktree=worktree, repo=fake_repo(github), push=Pushes(), push_base=push_base
+    )
+    assert github.calls("GET", f"/repos/{REPO}/branches/main")
+
+
+def test_token_push_pushes_the_given_source(
+    config: FactoryConfig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import factory.release.pr as pr_module
+
+    calls: list[list[str]] = []
+
+    def fake_git(tree: Path, *args: str, env: dict[str, str] | None = None) -> Any:
+        calls.append(list(args))
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    monkeypatch.setattr(pr_module, "_git", fake_git)
+    cfg = live(config)
+    pr_module.token_push(cfg, "refs/heads/main")(tmp_path, "main")
+    pr_module.token_push(cfg)(tmp_path, "story/x")
+    assert calls == [
+        ["push", "--quiet", "origin", "refs/heads/main:refs/heads/main"],
+        ["push", "--quiet", "origin", "HEAD:refs/heads/story/x"],
+    ]

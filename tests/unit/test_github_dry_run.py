@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -429,3 +430,15 @@ def test_the_three_flows_use_separate_folders(config: FactoryConfig) -> None:
         github / "plan-approvals",
         github / "releases",
     ]
+
+
+def test_a_story_level_escalation_has_no_task(config: FactoryConfig) -> None:
+    """A stage-4 escalation's request has an empty task key (decision 0103)."""
+    signal = retry_limit(3, 3, "3 test reviewer session(s) gave no usable verdict")
+    assert signal is not None
+    request = replace(make_request(signal), task_key="", step="review_tests")
+    spec = IssueSpec.from_escalation(request, diagnosis=DIAGNOSIS)
+    assert spec.task_id is None
+    path = create_escalation_issue(spec, config)
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert data["title"].startswith(f"[{signal.code.value}] {STORY}: escalation ")

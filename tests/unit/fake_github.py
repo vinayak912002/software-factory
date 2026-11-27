@@ -47,6 +47,8 @@ class FakeGithubState:
     pulls: list[dict[str, Any]] = field(default_factory=list)
     #: Called with the pull request on a merge; returns the merge commit's SHA.
     on_merge: Callable[[dict[str, Any]], str] | None = None
+    #: Branch names ``GET /branches/<name>`` finds (decision 0096); empty = a new repo.
+    branches: set[str] = field(default_factory=lambda: {"main"})
 
     def calls(self, method: str, suffix: str) -> list[Request]:
         return [r for r in self.requests if r.method == method and r.path.endswith(suffix)]
@@ -217,6 +219,12 @@ def fake_github() -> Iterator[FakeGithubState]:
             issue["body"] = body.get("body", "")
             issue["assignees"] = [{"login": a} for a in body.get("assignees", [])]
             _reply(handler, 201, issue)
+        elif method == "GET" and path.startswith(f"{base}/branches/"):
+            name = path.removeprefix(f"{base}/branches/")
+            if name in state.branches:
+                _reply(handler, 200, {"name": name, "commit": {"sha": "0" * 40}})
+            else:
+                _reply(handler, 404, {"message": "Branch not found"})
         elif (method, path) == ("GET", f"{base}/pulls"):
             wanted_state = request.query.get("state", ["open"])[0]
             head = request.query.get("head", [""])[0]

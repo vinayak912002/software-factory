@@ -38,10 +38,12 @@ import json
 import uuid
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from sqlalchemy.orm import Session, sessionmaker
 
 from factory.agents.guard_checks import DEFAULT_TEST_PATHS
 from factory.agents.runner import AgentRunner, ModelSpec, SessionResult
@@ -49,6 +51,8 @@ from factory.agents.test_writer import (
     StoryTests,
     StoryTestSpec,
     list_test_files,
+    owner_answer_path,
+    read_owner_answers,
     story_bundle,
     write_story_tests,
 )
@@ -81,6 +85,8 @@ RESULT_SCHEMA = "factory-test-review/1"
 MAX_REWRITES = 1
 #: What a code-check failure of the writer's round cites as its finding.
 CODE_CHECK_CITE = "code-check"
+#: What a rewrite after an owner answer cites (decision 0103).
+OWNER_ANSWER_CITE = "owner-answer"
 
 #: Where the chain goes next.
 NEXT_LOCK = "lock_tests"
@@ -461,12 +467,67 @@ def _run(
 # --- the chain ---------------------------------------------------------------------------
 
 
-def tests_escalation_id(run_id: str, story_key: str) -> str:
-    """The ID of a story's stage-4 escalation; a story's test chain escalates at most once."""
-    return str(uuid.uuid5(ESCALATION_NAMESPACE, f"{run_id}/{story_key}/{STEP}"))
+def tests_escalation_id(run_id: str, story_key: str, answered: int = 0) -> str:
+    """The ID of a story's stage-4 escalation.
+
+    ``answered`` is how many earlier escalations of the story the owner answered
+    (decision 0103): the first keeps the original ID, each later one gets its own."""
+    suffix = f"#{answered}" if answered else ""
+    return str(uuid.uuid5(ESCALATION_NAMESPACE, f"{run_id}/{story_key}/{STEP}{suffix}"))
 
 
 tests_escalation_id.__test__ = False  # type: ignore[attr-defined]  # not a pytest test
+
+
+class StoryAnswerError(Exception):
+    """The answer does not match an open stage-4 escalation of the story."""
+
+
+def answer_story_tests(
+    config: FactoryConfig,
+    session_factory: sessionmaker[Session],
+    run_id: str,
+    story_key: str,
+    escalation_id: str,
+    answer_text: str,
+    *,
+    author: str,
+) -> Path:
+    """Record the owner's answer to a story's stage-4 escalation (decision 0103).
+
+    The escalation row is resolved with the answer, the story row goes from ``escalated``
+    back to ``ready``, and ``answer-<n>.json`` is written in the story's tests folder.
+    The stage-4 walk reads it at that escalation point and goes on instead of escalating;
+    both bundles carry it as ``owner_answers``. Repeat-safe: the same answer to the same
+    escalation returns its file; a different answer raises :class:`StoryAnswerError`.
+    """
+    from factory.db.models import Escalation, EscalationStatus, StoryStatus
+    from factory.db.models import Story as StoryRow
+
+    text = answer_text.strip()
+    if not text:
+        raise StoryAnswerError("the answer is empty")
+    existing = read_owner_answers(config, run_id, story_key)
+    for number, data in enumerate(existing, start=1):
+        if data["escalation_id"] == escalation_id:
+            if data["answer"] != text:
+                raise StoryAnswerError(f"escalation {escalation_id} already has another answer")
+            return owner_answer_path(config, run_id, story_key, number)
+    with session_factory() as session, session.begin():
+        row = session.get(Escalation, uuid.UUID(escalation_id))
+        if row is None or row.task_id is not None:
+            raise StoryAnswerError(f"no story-level escalation {escalation_id}")
+        row.status = EscalationStatus.RESOLVED
+        row.answer = text
+        row.resolved_at = datetime.now(UTC)
+        story = session.get(StoryRow, row.story_id) if row.story_id is not None else None
+        if story is not None and story.status == StoryStatus.ESCALATED:
+            story.status = StoryStatus.READY
+    path = owner_answer_path(config, run_id, story_key, len(existing) + 1)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    record = {"escalation_id": escalation_id, "answer": text, "author": author}
+    path.write_bytes((json.dumps(record, indent=2) + "\n").encode("utf-8"))
+    return path
 
 
 @dataclass(frozen=True)
@@ -502,6 +563,18 @@ def _writer_stop(config: FactoryConfig, written: StoryTests) -> StopSignal | Non
     """A guard block in the writer's session stops the chain (decision 0044)."""
     record = json.loads((config.workspace_root / written.record).read_text(encoding="utf-8"))
     return from_guard_blocks(SessionResult.model_validate(record["result"]).guard_blocks)
+
+
+def context_stopped(config: FactoryConfig, run_id: str, story_key: str, attempt: int) -> bool:
+    """Whether writer round ``attempt``'s session stopped at the context guard."""
+    from factory.agents.runner import STOP_CONTEXT_LIMIT
+    from factory.agents.test_writer import session_path
+
+    path = session_path(config, run_id, story_key, attempt)
+    if not path.is_file():
+        return False
+    result = json.loads(path.read_text(encoding="utf-8")).get("result") or {}
+    return result.get("status") == "stopped" and result.get("stop_reason") == STOP_CONTEXT_LIMIT
 
 
 def run_story_tests(
@@ -541,11 +614,49 @@ def run_story_tests(
     findings: list[dict[str, str]] = []
     rejections = 0
     writer_attempt = 0
+    restarts = 0
+    carry: list[str] = []
+    previous: dict[str, Any] | None = None
+    answers = read_owner_answers(config, run_id, spec.key)
+    used = 0  # owner answers consumed so far (decision 0103)
+    review_only = False
+    written: StoryTests | None = None
     while True:
-        writer_attempt += 1
-        written = write_story_tests(spec, attempt=writer_attempt, findings=findings, **common)
-        stop = _writer_stop(config, written)
+        stop: StopSignal | None = None
+        if not review_only or written is None:
+            writer_attempt += 1
+            written = write_story_tests(
+                spec,
+                attempt=writer_attempt,
+                findings=findings,
+                carry_files=carry,
+                previous_session=previous,
+                **common,
+            )
+            stop = _writer_stop(config, written)
+        review_only = False
+        if stop is None and context_stopped(config, run_id, spec.key, writer_attempt):
+            # Decision 0100: a round that ran out of context is continued by a fresh
+            # session, from the files already in the worktree; it is not a rejection.
+            restarts += 1
+            if restarts <= config.limits.context_restarts:
+                carry = sorted({*carry, *written.files})
+                previous = {
+                    "attempt": writer_attempt,
+                    "files": carry,
+                    "reason": "the session ran out of context before it finished",
+                }
+                continue
+            stop = StopSignal(
+                StopCode.LIMIT,
+                f"the test writer ran out of context {restarts} time(s); at most "
+                f"{config.limits.context_restarts} restart(s) are allowed",
+                "limit",
+                {"limit": "context_restarts", "restarts": restarts},
+            )
+        carry, previous = [], None
         review: TestReviewResult | None = None
+        reviewer_side = False
         if stop is None and written.status == "written":
             for _ in range(tries):
                 review = review_story_tests(
@@ -555,6 +666,7 @@ def run_story_tests(
                 if review.status != "invalid":
                     break
             assert review is not None
+            reviewer_side = review.status in ("invalid", "stopped")
             if review.status == "invalid":
                 stop = StopSignal(
                     StopCode.RETRY_LIMIT,
@@ -587,8 +699,20 @@ def run_story_tests(
                 "retry_limit",
                 {"limit": "test_rewrites", "findings": findings},
             )
+        if used < len(answers) and stop.code != StopCode.SAFETY:
+            # Decision 0103: the owner answered this escalation. A reviewer that gave no
+            # usable verdict gets fresh tries on the same tests; anything else is a new
+            # writer round with the answer as its finding. Both read ``owner_answers``.
+            answer = str(answers[used]["answer"])
+            used += 1
+            rejections, restarts = 0, 0
+            if reviewer_side:
+                review_only = True
+            else:
+                findings = [{"cites": OWNER_ANSWER_CITE, "text": answer}]
+            continue
         request = EscalationRequest(
-            escalation_id=tests_escalation_id(run_id, spec.key),
+            escalation_id=tests_escalation_id(run_id, spec.key, used),
             run_id=run_id,
             story_key=spec.key,
             task_key="",
@@ -608,6 +732,7 @@ __all__ = [
     "NEXT_ESCALATE",
     "NEXT_LOCK",
     "NEXT_WRITE",
+    "OWNER_ANSWER_CITE",
     "REVIEW_INVALID_EVENT",
     "SESSION_EVENT",
     "SESSION_STARTED_EVENT",
@@ -615,10 +740,12 @@ __all__ = [
     "TESTS_APPROVED_EVENT",
     "TESTS_ESCALATED_EVENT",
     "TESTS_REJECTED_EVENT",
+    "StoryAnswerError",
     "StoryTestsOutcome",
     "TestFinding",
     "TestReview",
     "TestReviewResult",
+    "answer_story_tests",
     "bundle_path",
     "check_review",
     "known_cites",

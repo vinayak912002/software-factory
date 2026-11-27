@@ -13,6 +13,83 @@ Next task: E4-S4-T2
 
 ---
 
+## 2026-11-27 · E4-S4-T2 · FT-01 on the input pack · In progress
+
+- Commit: see the "E4-S4-T2 in progress: Rust pack image, one story at a time, FT-01 run fixes" commit.
+- Owner's choices (decisions 0092–0103), in brief:
+  - Staging and verification:
+    - binary download from a served staging container on a new `staging-net`;
+    - real tldr pages online;
+    - a Rust pack image with crates vendored offline;
+    - all tiers on Haiku.
+  - Limits:
+    - 5 USD per run, enforced by the test harness, since `limits.budget_usd` must stay 150 to match the pack's autonomy policy;
+    - `story_minutes` 240.
+  - One story at a time as a graph loop.
+  - Live GitHub on the public `vinayak912002/factory-test`, from run 4 on. The token now has Contents, Pull requests, Workflows, and Issues read/write.
+  - Input defects: the Jira plan fixed for TLDR-5/AC-044, and the pack's other defects answered as owner rather than edited.
+  - Stage 4:
+    - a stage-4 context restart;
+    - orchestrator formatting of tests and code;
+    - owner answers to stage-4 escalations.
+  - Prompts: bundle-first lookup for the reviewer, researcher, planner, and critic.
+- Built (factory):
+  - `containers/builder-rust/` with Rust 1.90 and vendored crates (0092).
+  - `builder.image` / `git_exclude`, `staging.serve` (`DockerServices`), `verifier.staging_notes`, and an exec `/tmp` in scenario runs (0092).
+  - `graph/story_order.py` plus routing after `verify_merge` (0093).
+  - Prompt rules: terminal rules, no tool guesses (0094), bundle-first (0103).
+  - `test_runner.format_tests` / `format_code` / `format_globs` via `checks/formatting.py`, which restores files the formatter was not given (0094, 0100).
+  - `D` deviation IDs (0095).
+  - Live PRs push a missing base branch (0096).
+  - A stale proxy key alias is replaced (0097).
+  - The critic no longer revises for step order alone (0099).
+  - Stage-4 context restart (0100).
+  - Task rows record their end status (0102).
+  - Owner answers to stage-4 escalations: `answer_story_tests`, `owner_answers` (0103).
+  - `IssueSpec` takes story-level escalations.
+- Built (test-side): `tests/fault_injection/test_ft01_input_pack.py`, the opt-in real FT-01 harness (`FACTORY_TEST_FT01_INPUT=1`):
+  - a per-run workspace, and the 5 USD spend cap;
+  - the real escalation flow;
+  - live or dry-run answer waits for plan approvals, task escalations, and stage-4 escalations, with `*** ANSWER RECEIVED` printed the moment an answer is seen.
+- FT-01 runs (85 sessions, 0.71 USD in all; none reached the gate yet):
+
+  | Run | Sessions | USD | Stopped at |
+  |---|---|---|---|
+  | 1 `7a4bbbad` | 3 | 0.029 | `cd` loop in the writer used the rewrite (0094) |
+  | 2 `76984021` | 10 | 0.076 | planner's false fmt conflict (0094) |
+  | 3 `a86873e0` | 14 | 0.105 | D-07 not a spec ID (0095) |
+  | 4 `659086a5` | 20 | 0.154 | pack's ctrlc gap (answered), then AC-044 before the lookup exists (0098); issue #1 |
+  | 5 `86be18e7` | 9 | 0.073 | critic step-order loop (0099); issue #2 |
+  | 6 `b19a1ff6` | 29 | 0.273 | **open**: see below |
+
+- Run 6, the current one (workspace `.factory-workspace/ft01/b19a1ff6-…`):
+  - TLDR-2 is built, reviewed, and **merged as PR #3**.
+  - TLDR-6's tests were approved after the owner's answer on issue #4 (AC-037 tags).
+  - TLDR-7 was answered on issue #5 (`fetch_page` → `Result<Option<Vec<u8>>>`) and on issue #6 (retry research). Then it escalated `STUCK-CONFLICT`: **issue #7 is open and unanswered**.
+  - That escalation is a real factory gap: the locked `tests/lookup_cli.rs` does not compile (8 × E0596, mockito `Server` bound without `mut`), so TLDR-7's tests can never build.
+- Input defects found (for the pack author), all with the factory handling them as designed:
+  1. `ctrlc` named in the design but not listed as a dependency (autonomy rule 3);
+  2. the Jira plan put AC-044 before the page lookup exists (fixed in the recording, 0098);
+  3. `08-test-plan.md` tags `build_page_url` tests `@AC-037:unit`, although AC-037 is the User-Agent rule;
+  4. `06-technical-design.md` gives `fetch_page -> Result<Vec<u8>>` but says "404 → `Ok(None)`".
+- GitHub: PR #3 is merged. Issues #1, #2 (abandoned runs) and #7 are open; #4–#6 are answered. Actions are red on `main`, all from TLDR-4's unformatted `src/platform.rs` (`cargo fmt --check`). `format_code` stops new cases, and TLDR-8 reformats that file.
+- Checks:
+  - Unit, smoke, full-build, and fault suites pass after each fix. The last full `uv run pytest` result is under "Final checks" below.
+  - `ruff check src/`, `ruff format --check src/`, and strict `mypy src/` are clean.
+  - `factory check` → `READY`.
+  - The opt-in builder, session, and verifier container tests pass on the Rust image (17).
+- Open findings:
+  - **Stage 4 locks tests without compiling them.** A Rust test can't compile before its code exists, so a plain compile check can't tell a test bug from missing code. A locked test with its own bug has no path back to the writer. Next: design "reopen a story's tests on an owner answer" (unlock, writer round with the error as the finding, review, re-lock), plus a compile check that runs at the merge gate or after the story's first task.
+  - Decision 0104: a task's escalation ID changes when a resumed chain is replayed after a kill.
+  - A stage-4 `raise_question` still counts as an invalid verdict (owner: not now).
+  - 0094's "locked tests are formatted" holds only with `format_tests` set.
+- Notes for the next session (E4-S4-T2 continues):
+  - Rebuild the three images first, in order.
+  - Start Docker, `docker compose up -d langfuse llm-proxy`, and check `staging-net` exists.
+  - Resume run 6 with `FACTORY_FT01_RUN_ID=b19a1ff6-b34b-40ea-ada9-2beb27f25d01 FACTORY_TEST_FT01_INPUT=1 uv run --env-file .env pytest tests/fault_injection/test_ft01_input_pack.py -s` once the test-reopen path exists; issue #7 is then answered with it.
+  - The local `factory.yaml` is now `github.dry_run: false`, `story_minutes: 240`, the tldr `builder`/`staging`/`verifier`/`format_*` keys, and `budget_usd: 150`.
+  - High-risk tasks needing plan approval: TLDR-10, TLDR-29.
+
 ## 2026-11-27 · E4-S4-T1 · Release issue and go/no-go handling · Done
 
 - Commit: see the "E4-S4-T1 done: go or no-go gate and evidence summary session" commit

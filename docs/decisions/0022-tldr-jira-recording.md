@@ -91,3 +91,19 @@ These came up while reading `build-input/`. None of them fails `factory check`, 
 ## Check
 
 `uv run --env-file .env factory check examples/tldr-py-to-rust/tldr-py-to-rust --config factory.yaml --jira examples/tldr-py-to-rust-jira` prints `READY` (exit 0) with no drift findings. The local `factory.yaml` sets `pack_path`, `jira.recording_dir`, `jira.project_key: TLDR`, `source_repo`, and the five `plan_checks.allowed_root_files` from the manifest.
+
+## Plan change 2026-11-27 (owner, decision 0098)
+
+FT-01 run `659086a5-…` showed that TLDR-5 ("Keyboard interrupt handling") could never pass: AC-044 interrupts a page lookup, and the lookup only exists in the later "Look up a page and print it" task, which depended on TLDR-5. The owner chose to fix the Jira plan (the pack's `build-input/` is unchanged). In the generator, the keyboard-interrupt task is folded into the lookup task: its files (`src/main.rs`, `Cargo.toml`, `Cargo.lock`), AC-044 and its test, and its checklist (with the owner's approval of the `ctrlc` crate under autonomy rule 3) move there, and the lookup task now depends on the argument task instead. Keys after TLDR-4 shift down by one.
+
+The original generator reproduces the old recording byte for byte, so the new recording differs only by this change. `factory check` → `READY`.
+
+- 34 issues: 4 epics, 10 stories, 20 tasks, 24 `Blocks` links. Risk: 15 low, 3 medium, 2 high (TLDR-10, TLDR-29). AC-044 is now in story TLDR-6.
+- Generator SHA-256 `1e0033aeaff8b837ae6a821259a4ae221e407deb765aa47bab446338bdf9059c`.
+
+| File | SHA-256 |
+|---|---|
+| `recording.json` | `291b8d0d4b02378c241198ae35f6f83aa068c5bd7d76e245666959a8897bc2da` (unchanged) |
+| `field.json` | `030b183021187708ed5f1dfc0a94039a36de6aec4bd663d0b63f9e09e8f4bddc` (unchanged) |
+| `issueLinkType.json` | `3c79242f9cd54bd0d5366a7737087af1d48dafa780ff04c7685e40ba18eca126` (unchanged) |
+| `search-jql-page-1.json` | `64acd00d8103576293f9e2575b10fdf2cc1d585e4765a5bd3fc7abeb5ec6f6c4` |

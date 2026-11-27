@@ -1,0 +1,11 @@
+# /.cargo/config.toml in the Rust pack image (decision 0092). Cargo reads it for every
+# project under / (so /workspace and the staging checkout), whatever CARGO_HOME is: the
+# crates come only from the vendored copy, and Cargo never goes to the network.
+[source.crates-io]
+replace-with = "vendored-sources"
+
+[source.vendored-sources]
+directory = "/opt/cargo-vendor"
+
+[net]
+offline = true

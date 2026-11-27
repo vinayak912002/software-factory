@@ -1,0 +1,27 @@
+# The crates the tldr pack's 06-technical-design.md lists ("Dependencies (`Cargo.toml`)"),
+# plus `ctrlc`, which the same file's module layout names for main.rs (decision 0092).
+# Only used at image build time: `cargo vendor` copies these and their dependencies into
+# /opt/cargo-vendor, and the image builds offline from there. A crate not listed here is
+# not available to the agents; change this file and rebuild the image to add one.
+[package]
+name = "factory-vendor-set"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+clap         = { version = "4.5", features = ["derive"] }
+reqwest      = { version = "0.12", features = ["blocking", "rustls-tls"] }
+termcolor    = "1.4"
+zip          = "2.1"
+dirs         = "5.0"
+anyhow       = "1.0"
+regex        = "1.10"
+percent-encoding = "2.3"
+ctrlc        = "3.4"
+
+[dev-dependencies]
+assert_cmd   = "2.0"
+predicates   = "3.1"
+tempfile     = "3.10"
+mockito      = "1.4"

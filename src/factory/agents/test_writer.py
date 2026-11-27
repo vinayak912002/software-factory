@@ -54,7 +54,12 @@ from factory.records.sink import (
     git_changes,
     snapshot_worktree,
 )
-from factory.rpi.test_runner import filter_name, list_test_files, tag_pattern
+from factory.rpi.test_runner import (
+    ContainerExecutor,
+    filter_name,
+    list_test_files,
+    tag_pattern,
+)
 from factory.spec.bundles import BUNDLE_SCHEMA, BundleBuilder, BundleError, quote_entry
 from factory.spec.index import SpecIndex, SpecLookupError
 
@@ -162,8 +167,12 @@ def story_bundle(
     *,
     test_paths: Sequence[str] = DEFAULT_TEST_PATHS,
     findings: Sequence[Mapping[str, Any]] = (),
+    previous_session: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """The test writer's bundle for ``spec`` as a JSON object (see the module docstring)."""
+    """The test writer's bundle for ``spec`` as a JSON object (see the module docstring).
+
+    ``previous_session`` (decision 0100) names the round that ran out of context and the
+    test files it left in the worktree, so this session continues from them."""
     plan_file = find_test_plan(config.pack_path)
     files = tuple(dict.fromkeys(f for t in spec.tasks for f in t.files))
     try:
@@ -206,7 +215,32 @@ def story_bundle(
     }
     if findings:
         bundle["revision"] = {"findings": json.loads(json.dumps(list(findings)))}
+    if previous_session is not None:
+        bundle["previous_session"] = json.loads(json.dumps(dict(previous_session)))
+    answers = read_owner_answers(config, run_id, spec.key)
+    if answers:
+        bundle["owner_answers"] = [
+            {"escalation": a["escalation_id"], "answer": a["answer"]} for a in answers
+        ]
     return bundle
+
+
+def owner_answer_path(config: FactoryConfig, run_id: str, story_key: str, number: int) -> Path:
+    """The ``number``-th owner answer to the story's stage-4 escalation (decision 0103)."""
+    return config.story_tests_dir(run_id, story_key) / f"answer-{number}.json"
+
+
+def read_owner_answers(config: FactoryConfig, run_id: str, story_key: str) -> list[dict[str, Any]]:
+    """The story's stage-4 owner answers, oldest first (``answer-<n>.json``)."""
+    folder = config.story_tests_dir(run_id, story_key)
+    if not folder.is_dir():
+        return []
+    found: list[tuple[int, dict[str, Any]]] = []
+    for path in folder.glob("answer-*.json"):
+        suffix = path.stem.removeprefix("answer-")
+        if suffix.isdigit():
+            found.append((int(suffix), json.loads(path.read_text(encoding="utf-8"))))
+    return [data for _n, data in sorted(found, key=lambda item: item[0])]
 
 
 def bundle_path(config: FactoryConfig, run_id: str, story_key: str) -> Path:
@@ -344,6 +378,40 @@ def _no_event(kind: str, message: str, data: dict[str, Any]) -> None:
 # --- the session -------------------------------------------------------------------------
 
 
+#: Event when the orchestrator formatted a round's test files (decision 0094).
+TESTS_FORMATTED_EVENT = "tests_formatted"
+
+
+def format_tests(
+    config: FactoryConfig,
+    worktree: Path,
+    files: Sequence[str],
+    *,
+    executor: ContainerExecutor | None = None,
+    emit: EventSink | None = None,
+) -> list[str]:
+    """Run ``test_runner.format_tests`` on ``files``; the problems (none when it passed).
+
+    One container of ``builder.image`` with the worktree at ``/workspace``, on
+    ``test_runner.network``, ``{files}`` replaced by the shell-quoted paths. Nothing runs
+    when the key is not set. The tool rewrites the files in place; the caller commits.
+    """
+    from factory.checks.formatting import format_files
+
+    runner = config.test_runner
+    command = runner.format_tests if runner is not None else None
+    done = format_files(config, worktree, files, command, executor=executor)
+    if done.problems:
+        return [p.replace("formatter failed", "format_tests failed", 1) for p in done.problems]
+    if done.ran and emit is not None:
+        emit(
+            TESTS_FORMATTED_EVENT,
+            f"{len(done.files)} test file(s) formatted",
+            {"files": list(done.files)},
+        )
+    return []
+
+
 def write_story_tests(
     spec: StoryTestSpec,
     *,
@@ -355,16 +423,24 @@ def write_story_tests(
     attempt: int = 1,
     findings: Sequence[Mapping[str, Any]] = (),
     test_paths: Sequence[str] = DEFAULT_TEST_PATHS,
+    carry_files: Sequence[str] = (),
+    previous_session: Mapping[str, Any] | None = None,
     on_record: RecordSink | None = None,
     on_cost: CostSink | None = None,
     on_event: EventSink | None = None,
     tracing: Tracing | None = None,
     snapshot: Callable[[Path], WorktreeSnapshot] = snapshot_worktree,
+    executor: ContainerExecutor | None = None,
 ) -> StoryTests:
     """Run (or finish, or reuse) round ``attempt`` of ``spec``'s test writer.
 
     Safe to repeat: a saved result is returned without doing anything; a saved session is
     reused, and the commit, record, and cost it leads to are each written once.
+
+    With ``test_runner.format_tests`` set (decision 0094), a round that passes its code
+    checks has its test files formatted by that command before they are committed, so the
+    reviewer reads, and the lock records, formatter-clean tests. ``executor`` runs it
+    (default :class:`~factory.rpi.test_runner.DockerExecutor`).
     """
     saved = read_story_tests(config, run_id, spec.key, attempt)
     if saved is not None:
@@ -385,7 +461,15 @@ def write_story_tests(
         path = bundle_path(config, run_id, spec.key)
         _write_json(
             path,
-            story_bundle(config, index, run_id, spec, test_paths=test_paths, findings=findings),
+            story_bundle(
+                config,
+                index,
+                run_id,
+                spec,
+                test_paths=test_paths,
+                findings=findings,
+                previous_session=previous_session,
+            ),
         )
         before = snapshot(worktree)
         emit(
@@ -421,9 +505,13 @@ def write_story_tests(
     if on_cost is not None:
         on_cost(CostEntry.from_result(name, spec.key, None, ROLE, tier, result))
 
-    changed = [str(p) for p in changes["filesChanged"]]
+    # A continuation round (decision 0100) also owns the files the stopped rounds wrote.
+    carried = [f for f in carry_files if (worktree / f).is_file()]
+    changed = sorted({*carried, *(str(p) for p in changes["filesChanged"])})
     in_tests = [rel for rel in changed if matches_entries(rel, test_paths)]
     problems = check_story_tests(worktree, spec, result, changed, test_paths)
+    if not problems and result.status == SessionStatus.DONE and in_tests:
+        problems += format_tests(config, worktree, in_tests, executor=executor, emit=emit)
 
     commit: str | None = None
     if result.status == SessionStatus.DONE and in_tests:

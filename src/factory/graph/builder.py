@@ -11,6 +11,12 @@ Routing rules (decision 0023):
   ends the run; answering an escalation and resuming is E2's work.
 - After ``staging`` or ``evidence_gate``, stories listed in ``reopened`` send the run back
   to ``build`` (a failed hidden scenario, or a no-go that reopens stories).
+- After ``verify_merge``, one story at a time (decision 0093,
+  :mod:`factory.graph.story_order`): a ready story that has not had stage 4 yet sends the
+  run back to ``tests``; every story ``done`` (or none) moves on to ``staging``; otherwise
+  (the active story waits for the owner, or every other story is blocked by an
+  escalated one) the graph ends with the run still ``running``, and the run resumes
+  with ``Command(goto="build")`` once the owner has answered.
 - Otherwise the run moves to the next stage. ``close`` always ends the graph.
 
 The RPI chain of one task (§7.15) is its own graph, :func:`build_rpi_graph`: each node
@@ -32,6 +38,7 @@ from langgraph.types import Checkpointer
 from factory.escalation.stop_codes import should_escalate
 from factory.graph.nodes import NODES, Node
 from factory.graph.state import STAGES, RunState, Stage
+from factory.graph.story_order import active_story, all_stories_done, story_started
 from factory.rpi.nodes import RPI_NODES, RPI_STEPS, RpiNode, RpiState, RpiStep
 
 Route = Stage | Literal["__end__"]
@@ -46,7 +53,22 @@ def next_stage(after: Stage, state: RunState) -> Route:
         return cast(Route, END)
     if after in _REOPEN_FROM and state["reopened"]:
         return "build"
+    if after == "verify_merge":
+        return _after_merge(state)
     return STAGES[STAGES.index(after) + 1]
+
+
+def _after_merge(state: RunState) -> Route:
+    """The next story's stage 4, staging when all are done, or a pause (decision 0093)."""
+    story = active_story(state)
+    if story is None:
+        return "staging" if all_stories_done(state) else cast(Route, END)
+    # Back to stage 4 only after a story was finished: a stage 4 that did not start the
+    # active story would otherwise send the run round the loop for ever.
+    finished = any(s["status"] == "done" for s in state["stories"].values())
+    if finished and not story_started(state["stories"][story]):
+        return "tests"
+    return cast(Route, END)
 
 
 def _router(after: Stage) -> Any:
@@ -63,6 +85,8 @@ def _destinations(after: Stage) -> list[str]:
     targets: list[str] = [STAGES[STAGES.index(after) + 1], END]
     if after in _REOPEN_FROM:
         targets.append("build")
+    if after == "verify_merge":
+        targets.append("tests")
     return targets
 
 

@@ -107,6 +107,14 @@ LEAK_WORDS = 6
 #: The environment variable the holdout tests read the staging address from (E4-S2-T2
 #: sets it when it runs them).
 STAGING_ENV = "STAGING_URL"
+#: The factory's own note on reaching staging (``verifier.staging_notes``, decision 0092),
+#: in the API contract next to the pack's text.
+STAGING_NOTES_FILE = "staging.md"
+STAGING_NOTES_HEADER = (
+    "# How the tests reach the deployed application\n\n"
+    "Written by the factory's operator (factory.yaml verifier.staging_notes), not part of "
+    f"the spec. {STAGING_ENV} is the address named below.\n\n"
+)
 #: Events (``on_event`` kinds).
 WRITTEN_EVENT = "holdout_tests_written"
 FAILED_EVENT = "holdout_tests_failed"
@@ -242,6 +250,12 @@ def stage_api_contract(
         dest = target / file
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_text("\n".join(parts), encoding="utf-8", newline="\n")
+    notes = config.verifier.staging_notes
+    if notes is not None:
+        if STAGING_NOTES_FILE in texts:
+            raise HoldoutError(f"verifier.api_contract: {STAGING_NOTES_FILE} is the factory's")
+        text = STAGING_NOTES_HEADER + notes.strip() + "\n"
+        (target / STAGING_NOTES_FILE).write_bytes(text.encode("utf-8"))
     _write_json(target / AC_INDEX_FILE, {"acceptance_criteria": acceptance_criteria(index)})
     return target
 
@@ -897,11 +911,13 @@ def scenario_docker_args(run: ScenarioRun, name: str) -> list[str]:
         "--name",
         name,
         "--read-only",
+        # exec, as in the builder (decision 0092): a CLI app's tests download its binary
+        # from staging into /tmp and run it. Docker's tmpfs default is noexec.
         "--tmpfs",
-        f"{verifier_image.TMP}:rw,nosuid",
+        f"{verifier_image.TMP}:rw,exec,nosuid",
         "--tmpfs",
-        f"{verifier_image.HOME}:rw,nosuid,uid={verifier_image.UID},gid={verifier_image.GID},"
-        "mode=0700",
+        f"{verifier_image.HOME}:rw,exec,nosuid,uid={verifier_image.UID},"
+        f"gid={verifier_image.GID},mode=0700",
         "--network",
         run.network,
         "--user",

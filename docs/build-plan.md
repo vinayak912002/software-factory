@@ -1030,10 +1030,10 @@ This plan covers all six epics for building the software factory. Each task is s
 - **Depends on:** E4-S4-T1
 - **Brief sections:** 7.9, 7.10, 7.16
 - **Subtasks:**
-  - [ ] Agree the input pack's `staging` steps, health checks, and `verifier.staging_url` with the owner (their values; release plan prose is not used as commands)
-  - [ ] Agree the run's budget and model tiers with the owner before any real session
-  - [ ] Run the real-agent build to the gate; record cost and any escalations
-  - [ ] Fix what the run finds, each fix in its own decision record if it changes behavior
+  - [x] Agree the input pack's `staging` steps, health checks, and `verifier.staging_url` with the owner (their values; release plan prose is not used as commands). Decision 0092
+  - [x] Agree the run's budget and model tiers with the owner before any real session. Decision 0092: 5 USD per run (harness cap), all tiers on Haiku
+  - [ ] Run the real-agent build to the gate; record cost and any escalations (six runs so far, 0.71 USD; run 6 is open, see the progress log)
+  - [ ] Fix what the run finds, each fix in its own decision record if it changes behavior (decisions 0093–0104 so far; open: reopening a story's locked tests, a stage-4 compile check)
 
 ---
 

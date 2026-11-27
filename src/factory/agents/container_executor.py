@@ -543,7 +543,7 @@ class BuilderContainerExecutor:
         worktree: Path,
         pack_snapshot: Path,
         policy_for: PolicyFor,
-        image: str = builder_image.IMAGE,
+        image: str | None = None,
         network: str = builder_image.NETWORK,
         timeout_seconds: float | None = None,
         docker: DockerCli | None = None,
@@ -556,7 +556,8 @@ class BuilderContainerExecutor:
         self.worktree = worktree
         self.pack_snapshot = pack_snapshot
         self.policy_for = policy_for
-        self.image = image
+        # Left out: factory.yaml builder.image (decision 0092; default factory-builder).
+        self.image = image if image is not None else config.builder.image
         self.network = network
         ttl_seconds = config.llm_proxy.session_key_ttl_minutes * 60
         self.timeout_seconds = timeout_seconds if timeout_seconds is not None else ttl_seconds

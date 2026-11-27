@@ -246,6 +246,33 @@ class GuardsConfig(_Section):
         return self
 
 
+#: One git ignore pattern: not blank, not a comment, not a negation, one line.
+_EXCLUDE_LINE = re.compile(r"[^\s#!][^\n\r]*")
+
+
+class BuilderConfig(_Section):
+    """The image agent sessions and test runs use, and what git ignores (decision 0092).
+
+    ``image`` is the builder image tag: ``factory-builder`` (Python only) or a pack image
+    built on it, such as ``factory-builder-rust``. ``git_exclude`` lines go into the app
+    clone's ``.git/info/exclude``, shared by every story worktree, so build output such as
+    ``target/`` is never a changed file and never committed, without changing a file in
+    the app repository.
+    """
+
+    image: str = Field(default="factory-builder", min_length=1)
+    git_exclude: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _check_exclude(self) -> BuilderConfig:
+        bad = [line for line in self.git_exclude if not _EXCLUDE_LINE.fullmatch(line)]
+        if bad:
+            raise ValueError(
+                f"builder.git_exclude: each entry must be one git ignore pattern: {bad}"
+            )
+        return self
+
+
 #: Placeholders that select the test ID in a ``test_runner.test_command`` (decision 0033).
 #: The command may also use ``{files}``, the test files holding the tag (decision 0084).
 TEST_COMMAND_PLACEHOLDERS: tuple[str, ...] = ("{name}", "{tag}")
@@ -277,9 +304,21 @@ class TestRunnerConfig(_Section):
     checks: TestRunnerChecks
     timeout_seconds: int = Field(default=900, gt=0)
     network: str = Field(default="none", min_length=1)
+    #: Decision 0094: formats a stage-4 round's test files before they are committed and
+    #: locked (e.g. ``rustfmt --edition 2021 {files}``). Must contain ``{files}``.
+    format_tests: str | None = Field(default=None, min_length=1)
+    #: Decision 0100: formats an implementer or fix session's changed code before the
+    #: commit (e.g. ``rustfmt --edition 2021 {files}``). Must contain ``{files}``.
+    format_code: str | None = Field(default=None, min_length=1)
+    #: Which files the two formatters get (path or file-name globs, e.g. ``["*.rs"]``).
+    format_globs: list[str] = Field(default_factory=lambda: ["*"], min_length=1)
 
     @model_validator(mode="after")
     def _check_command(self) -> TestRunnerConfig:
+        for key in ("format_tests", "format_code"):
+            value = getattr(self, key)
+            if value is not None and "{files}" not in value:
+                raise ValueError(f"test_runner.{key} must contain {{files}}")
         if not any(p in self.test_command for p in TEST_COMMAND_PLACEHOLDERS):
             raise ValueError(
                 "test_runner.test_command must contain {name} or {tag}, "
@@ -316,6 +355,22 @@ class StagingStep(_Section):
     command: str = Field(min_length=1)
 
 
+class StagingServe(_Section):
+    """The long-running staging service the factory starts after the steps (decision 0092).
+
+    One detached container named ``name`` (also its host name on ``staging.network``) of
+    ``image`` (default ``staging.image``) runs ``command`` under ``sh -c`` with the staging
+    checkout mounted read-only at ``/workspace``. ``ready_command`` then runs like a health
+    check, in a one-off container on the same network, retried ``staging.health_retries``
+    times; a service that never gets ready fails the deploy.
+    """
+
+    name: str = Field(pattern=r"^[a-z0-9][a-z0-9-]*$")
+    command: str = Field(min_length=1)
+    ready_command: str = Field(min_length=1)
+    image: str | None = Field(default=None, min_length=1)
+
+
 class StagingConfig(_Section):
     """How the factory deploys the merged app to staging (stage 7, decision 0085).
 
@@ -342,6 +397,7 @@ class StagingConfig(_Section):
     health: list[StagingStep] = Field(default_factory=list)
     health_retries: int = Field(default=3, ge=0, le=20)
     health_retry_seconds: float = Field(default=10.0, ge=0, le=600)
+    serve: StagingServe | None = None
 
     @model_validator(mode="after")
     def _check(self) -> StagingConfig:
@@ -355,6 +411,11 @@ class StagingConfig(_Section):
             raise ValueError(f"staging.health: duplicate check names {duplicates}")
         if "digest" in names:
             raise ValueError("staging.steps: 'digest' is reserved for digest_command")
+        reserved = sorted({"serve", "ready"} & set(names))
+        if reserved:
+            raise ValueError(f"staging.steps: {reserved} are reserved for staging.serve")
+        if self.serve is not None and self.network == "none":
+            raise ValueError("staging.serve needs a staging.network the tests can reach")
         bad = [n for n in self.env if not _ENV_NAME.fullmatch(n)]
         if bad:
             raise ValueError(f"staging.env: not environment variable names: {bad}")
@@ -379,9 +440,14 @@ class VerifierConfig(_Section):
     any test runs); ``network`` is the Docker network the test container joins (left out
     = ``staging.network``; never ``builder-net``, which reaches only the LLM proxy);
     ``timeout_seconds`` bounds one test run.
+
+    ``staging_notes`` (decision 0092) is the factory's own text on how the tests reach the
+    deployed app (for a CLI: where to download the binary). It is not pack text; it goes
+    into the contract as :data:`~factory.release.verifier.STAGING_NOTES_FILE`.
     """
 
     api_contract: list[str] = Field(default_factory=list)
+    staging_notes: str | None = Field(default=None, min_length=1)
     staging_url: str | None = Field(default=None, min_length=1)
     network: str | None = Field(default=None, min_length=1)
     timeout_seconds: int = Field(default=900, gt=0)
@@ -450,6 +516,7 @@ class FactoryConfig(_Section):
     bundles: BundlesConfig = Field(default_factory=BundlesConfig)
     llm_proxy: LlmProxyConfig
     guards: GuardsConfig = Field(default_factory=GuardsConfig)
+    builder: BuilderConfig = Field(default_factory=BuilderConfig)
     test_runner: TestRunnerConfig | None = None
     staging: StagingConfig | None = None
     verifier: VerifierConfig = Field(default_factory=VerifierConfig)

@@ -360,7 +360,7 @@ def run_task_tests(
         started = time.monotonic()
         out = executor.run(
             ContainerCommand(
-                image=builder_image.IMAGE,
+                image=config.builder.image,
                 mounts=mounts,
                 script=script,
                 network=runner.network,
