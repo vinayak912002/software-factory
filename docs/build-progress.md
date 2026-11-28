@@ -69,6 +69,14 @@ Next task: E4-S4-T2
   - `ruff`, `ruff format --check`, and strict `mypy src/` are clean;
   - no CR LF in the changed files.
 - **Notes for the next session:**
+  - **Start run 8.** This is a fresh run on the empty `factory-test` (`main` = `29bf112`).
+    1. Start Docker Desktop (its disk is now on D:), then `docker compose up -d langfuse llm-proxy`. The images are current; no rebuild is needed.
+    2. Run `uv run --env-file .env factory check` and confirm it prints `READY`.
+    3. Then run, with no `FACTORY_FT01_RUN_ID`: `FACTORY_TEST_FT01_INPUT=1 uv run --env-file .env pytest tests/fault_injection/test_ft01_input_pack.py -s`
+  - **Target (decision 0117).**
+    - Bring each escalation to the owner, and post the answer on its issue only with the owner's OK. `gh` is not installed; PyGithub with `GITHUB_TOKEN` posts as the owner.
+    - Resume the same run. Do not restart it because it escalated.
+    - Expect TLDR-8 to fix TLDR-7's hyphen encoding (decision 0114).
   - **Known, not fixed:**
     - **Agent notes are dropped for nearly every session (owner's call: it is the brief's §7.8 check).**
       - The record check refuses notes that name any file outside `filesChanged`, or any test outside `tests`.
