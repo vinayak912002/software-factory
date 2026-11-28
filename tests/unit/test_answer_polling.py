@@ -204,7 +204,9 @@ def test_answer_without_the_prefix_is_ignored(cfg: FactoryConfig) -> None:
     result = check_issue(path, cfg, now=NOW)
 
     assert result.answer is None
-    assert [i.reason for i in result.ignored] == ["not in the form `Answer: <your answer>`"]
+    assert [i.reason for i in result.ignored] == [
+        "not in the form `Answer: <your answer>` or `reopen-tests: <what to fix>`"
+    ]
 
 
 def test_owner_login_is_compared_ignoring_case(cfg: FactoryConfig) -> None:

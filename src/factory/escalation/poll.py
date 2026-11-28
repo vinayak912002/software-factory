@@ -66,6 +66,8 @@ from factory.rpi.reviews import record_verdict
 
 #: The prefix of an escalation answer (§7.10 step 4).
 ANSWER_PREFIX = "Answer:"
+#: The prefix of an answer that reopens the story's locked tests (decision 0105).
+REOPEN_TESTS_PREFIX = "reopen-tests:"
 #: First line of every reminder the factory posts; such a comment is never an answer.
 REMINDER_MARKER = "<!-- factory-reminder -->"
 #: ``author`` of a reminder entry in a dry-run file.
@@ -83,12 +85,12 @@ NOTIFICATION_SKIPPED_EVENT = "notification_skipped"
 
 #: The answer forms, as the issue bodies and reminders state them.
 FORMS: Mapping[str, str] = {
-    "escalation": "`Answer: <your answer>`",
+    "escalation": "`Answer: <your answer>` or `reopen-tests: <what to fix>`",
     "plan_approval": "exactly one of `pass`, `revise: <feedback>`, or `block: <reason>`",
     "release": "`go` or `no-go: <reason>`",
 }
 
-AnswerVerdict = Literal["pass", "revise", "block", "go", "no-go"]
+AnswerVerdict = Literal["pass", "revise", "block", "go", "no-go", "reopen-tests"]
 
 
 class AnswerNotReceivedError(Exception):
@@ -130,7 +132,8 @@ class IssueView:
 @dataclass(frozen=True)
 class ParsedAnswer:
     verdict: AnswerVerdict | None
-    """``None`` for an escalation answer, which is free text."""
+    """``None`` for an escalation answer, which is free text; ``reopen-tests`` for an
+    escalation answer that reopens the story's locked tests (decision 0105)."""
     text: str
 
 
@@ -193,7 +196,9 @@ def parse_answer(kind: IssueKind, body: str) -> ParsedAnswer | None:
     """
     text = body.strip()
     if kind == "escalation":
-        return _after(text, ANSWER_PREFIX, None)
+        return _after(text, ANSWER_PREFIX, None) or _after(
+            text, REOPEN_TESTS_PREFIX, "reopen-tests"
+        )
     if kind == "plan_approval":
         if text == "pass":
             return ParsedAnswer("pass", "")
@@ -664,6 +669,7 @@ __all__ = [
     "REMINDED_KINDS",
     "REMINDER_EVENT",
     "REMINDER_MARKER",
+    "REOPEN_TESTS_PREFIX",
     "Answer",
     "AnswerNotReceivedError",
     "Comment",

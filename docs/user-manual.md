@@ -501,7 +501,7 @@ An answer counts only if **all three** hold:
 
    | Kind | Valid answers |
    |---|---|
-   | Escalation | `Answer: <your answer>` |
+   | Escalation | `Answer: <your answer>` · `reopen-tests: <what to fix>` (task escalations only, see 9.4) |
    | Plan approval | `pass` · `revise: <feedback>` · `block: <reason>` |
    | Release | `go` · `no-go: <reason>` |
 
@@ -521,12 +521,13 @@ Issues are JSON files under `<workspace_root>/runs/<run>/github/`:
 | `prs/<story>.json` | Pull requests |
 | `notifications/` | Notices sent |
 
-To answer, edit the file: set `answer` to `{"author": "<your login>", "body": "Answer: ..."}` (or `"pass"`, `"revise: ..."`, …), and set `"state": "closed"`. Leave everything else as it is.
+To answer, edit the file: set `answer` to `{"author": "<your login>", "body": "Answer: ..."}` (or `"reopen-tests: ..."`, `"pass"`, `"revise: ..."`, …), and set `"state": "closed"`. Leave everything else as it is.
 
 ### 9.4 What happens after you answer
 
 - **Escalation:** the answer is saved as `docs/decisions/<escalation-id>.md` in the story's branch and in the `decisions` table, added to later bundles for that story, the task's attempt count is reset, and the task resumes from its checkpoint at the right step (e.g. back to `implement` after a test-run retry limit, back to `plan` after a critic block).
-- **Escalation of a story's tests (stage 4, decision 0103):** the answer is saved as `runs/<run>/tests/<story>/answer-<n>.json`, the escalation is resolved, and the story goes back to `ready`. If the reviewer gave no usable verdict, a fresh reviewer reviews the same tests; otherwise the test writer rewrites them with your answer as the finding. Both see every answer you gave for the story (`owner_answers`) and follow it. Answering cannot change tests that are already locked: a locked test that is itself wrong (for example, one that does not compile) has no way back to the writer yet.
+- **Escalation of a story's tests (stage 4, decision 0103):** the answer is saved as `runs/<run>/tests/<story>/answer-<n>.json`, the escalation is resolved, and the story goes back to `ready`. If the reviewer gave no usable verdict, a fresh reviewer reviews the same tests; otherwise the test writer rewrites them with your answer as the finding. Both see every answer you gave for the story (`owner_answers`) and follow it.
+- **`reopen-tests: <what to fix>` on a task escalation (decision 0105):** use it when a locked test of the story is itself wrong, for example a test file that does not compile. Say exactly what to fix and what to leave alone. Your text is saved as the escalation's decision (`reopen-tests: ...`), and the old lock is kept as `runs/<run>/tests/<story>/lock-<n>.superseded.json`. The story's stage 4 then runs again: the test writer rewrites the tests with your text, the escalation's question, and the end of the task's last failing test log as its findings, and a fresh reviewer must approve before the tests are locked again. The usual limit applies: two rejections escalate the story's tests. The task then starts again at `research`. The answer does nothing on a story-level escalation, or before the story's tests are locked.
 - **Plan approval:** `pass` lets implementation start; `revise: <feedback>` sends the plan back to the planner with your feedback; `block: <reason>` escalates the task.
 - **Release (decision 0091):**
   - `go`: the run goes on to production, which deploys the evidence pack's commit and image digest (never a newer `main`).

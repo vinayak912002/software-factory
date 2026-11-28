@@ -53,6 +53,7 @@ from factory.agents.test_writer import (
     list_test_files,
     owner_answer_path,
     read_owner_answers,
+    read_reopens,
     story_bundle,
     write_story_tests,
 )
@@ -619,6 +620,8 @@ def run_story_tests(
     previous: dict[str, Any] | None = None
     answers = read_owner_answers(config, run_id, spec.key)
     used = 0  # owner answers consumed so far (decision 0103)
+    reopens = read_reopens(config, run_id, spec.key)
+    reopened = 0  # reopens consumed so far, one per approval (decision 0105)
     review_only = False
     written: StoryTests | None = None
     while True:
@@ -683,6 +686,13 @@ def run_story_tests(
                 )
         if stop is None:
             if review is not None and review.status == "approved":
+                if reopened < len(reopens):
+                    # Decision 0105: the owner reopened the tests this approval locked.
+                    # A new writer round with the reopen's findings, then a fresh review.
+                    findings = [dict(f) for f in reopens[reopened]["findings"]]
+                    reopened += 1
+                    rejections, restarts = 0, 0
+                    continue
                 return StoryTestsOutcome("approved", NEXT_LOCK, written, tuple(reviews), None)
             rejections += 1
             findings = (

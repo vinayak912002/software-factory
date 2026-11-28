@@ -217,7 +217,11 @@ def story_bundle(
         bundle["revision"] = {"findings": json.loads(json.dumps(list(findings)))}
     if previous_session is not None:
         bundle["previous_session"] = json.loads(json.dumps(dict(previous_session)))
-    answers = read_owner_answers(config, run_id, spec.key)
+    # Stage-4 answers (decision 0103), then reopens of the locked tests (decision 0105).
+    answers = [
+        *read_owner_answers(config, run_id, spec.key),
+        *read_reopens(config, run_id, spec.key),
+    ]
     if answers:
         bundle["owner_answers"] = [
             {"escalation": a["escalation_id"], "answer": a["answer"]} for a in answers
@@ -230,17 +234,35 @@ def owner_answer_path(config: FactoryConfig, run_id: str, story_key: str, number
     return config.story_tests_dir(run_id, story_key) / f"answer-{number}.json"
 
 
-def read_owner_answers(config: FactoryConfig, run_id: str, story_key: str) -> list[dict[str, Any]]:
-    """The story's stage-4 owner answers, oldest first (``answer-<n>.json``)."""
+def _numbered(config: FactoryConfig, run_id: str, story_key: str, prefix: str) -> list[Any]:
     folder = config.story_tests_dir(run_id, story_key)
     if not folder.is_dir():
         return []
     found: list[tuple[int, dict[str, Any]]] = []
-    for path in folder.glob("answer-*.json"):
-        suffix = path.stem.removeprefix("answer-")
+    for path in folder.glob(f"{prefix}-*.json"):
+        suffix = path.stem.removeprefix(f"{prefix}-")
         if suffix.isdigit():
             found.append((int(suffix), json.loads(path.read_text(encoding="utf-8"))))
     return [data for _n, data in sorted(found, key=lambda item: item[0])]
+
+
+def read_owner_answers(config: FactoryConfig, run_id: str, story_key: str) -> list[dict[str, Any]]:
+    """The story's stage-4 owner answers, oldest first (``answer-<n>.json``)."""
+    return _numbered(config, run_id, story_key, "answer")
+
+
+def reopen_path(config: FactoryConfig, run_id: str, story_key: str, number: int) -> Path:
+    """The ``number``-th reopen of the story's locked tests (decision 0105)."""
+    return config.story_tests_dir(run_id, story_key) / f"reopen-{number}.json"
+
+
+def read_reopens(config: FactoryConfig, run_id: str, story_key: str) -> list[dict[str, Any]]:
+    """The story's reopens of its locked tests, oldest first (``reopen-<n>.json``).
+
+    Each holds ``escalation_id``, ``task_key``, ``answer``, ``author``, ``findings`` (the
+    writer round's findings, fixed when the reopen was recorded), and ``superseded_lock``.
+    """
+    return _numbered(config, run_id, story_key, "reopen")
 
 
 def bundle_path(config: FactoryConfig, run_id: str, story_key: str) -> Path:

@@ -13,6 +13,37 @@ Next task: E4-S4-T2
 
 ---
 
+## 2026-11-28 · E4-S4-T2 · Reopening a story's locked tests · In progress
+
+- Commit: see the "E4-S4-T2 in progress: reopen a story's locked tests" commit.
+- Owner's choices:
+  - an owner-triggered `reopen-tests: <what to fix>` answer on a task escalation, which starts a writer round, a fresh review, and a re-lock, then resumes the task at research;
+  - the stage-4 compile check is dropped.
+
+  Both are in decision 0105.
+- Built:
+  - `escalation/reopen.py`: `reopen_story_tests`, `resume_reopened`, `find_reopen`, `relocked`;
+  - the answer form in `poll.parse_answer` (verdict `reopen-tests`);
+  - the task-escalation issue body names the form;
+  - `resume_task(..., at=)`;
+  - `run_story_tests` consumes one reopen per approval;
+  - reopens in the bundles' `owner_answers`;
+  - the FT-01 harness: a reopen goes to `tests`, and `InputPackFactory.run_task` resumes the task after its replay;
+  - user manual §9.2–9.4.
+- Tests:
+  - `tests/unit/test_reopen_tests.py` (5): rewrite, review, and re-lock, then a replay runs no session; the rewrite limit after a reopen; story-level refused; the form; the issue body;
+  - `test_escalation_resume.py` +2: the decision, the findings with the log tail, the lock moved aside, no resume before the re-lock, then a resume at research to `done`; no lock refused.
+- Checks:
+  - **Full `uv run pytest` → 2081 passed, 33 skipped (opt-in), 782 s.**
+  - `ruff check src/`, `ruff format --check src/`, and strict `mypy src/` are clean; strict mypy on the harness and the new test is clean too.
+  - `factory check` → `READY`.
+  - Not run: real FT-01. Docker was not running this session.
+- Notes for the next session:
+  - Start Docker and pgAdmin, rebuild the three images in order, run `docker compose up -d langfuse llm-proxy`, and check `staging-net`.
+  - Resume run 6: `FACTORY_FT01_RUN_ID=b19a1ff6-b34b-40ea-ada9-2beb27f25d01 FACTORY_TEST_FT01_INPUT=1 uv run --env-file .env pytest tests/fault_injection/test_ft01_input_pack.py -s`.
+  - Answer issue #7 with `reopen-tests: tests/lookup_cli.rs binds the mockito Server without mut (E0596 x8); add mut to those bindings and change nothing else.`, then close it.
+  - Watch for decision 0104: the replay must reach the same escalation ID `2d023af7-…` for the resume to apply.
+
 ## 2026-11-27 · E4-S4-T2 · FT-01 on the input pack · In progress
 
 - Commit: see the "E4-S4-T2 in progress: Rust pack image, one story at a time, FT-01 run fixes" commit.

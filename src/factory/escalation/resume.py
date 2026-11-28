@@ -471,8 +471,12 @@ def resume_task(
     author: str | None = None,
     on_event: EventSink | None = None,
     now: Callable[[], datetime] | None = None,
+    at: RpiStep | None = None,
 ) -> RpiState:
     """Record the answer, then resume the escalated task's chain from its checkpoint.
+
+    The chain resumes at :func:`resume_step`, or at ``at`` when given: a task whose
+    story's tests were reopened starts again at ``research`` (decision 0105).
 
     ``graph`` is the task's compiled RPI chain on its checkpointer; ``thread`` defaults
     to :func:`task_thread`. Returns the chain's state when it stops again (done,
@@ -514,7 +518,7 @@ def resume_task(
     )
 
     if state["status"] == "escalated":
-        step = resume_step(state, config.limits.attempts_per_check)
+        step = at if at is not None else resume_step(state, config.limits.attempts_per_check)
         _emit(
             on_event,
             TASK_RESUMED_EVENT,

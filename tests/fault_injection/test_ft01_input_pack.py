@@ -74,6 +74,7 @@ from factory.escalation.github_issues import (
 )
 from factory.escalation.poll import Answer, check_issue
 from factory.escalation.questions import QuestionContext, import_questions
+from factory.escalation.reopen import reopen_story_tests, resume_reopened
 from factory.escalation.resume import RecordedAnswers, database_decision_lookup, resume_task
 from factory.escalation.stop_codes import EscalationRequest, database_attempt_recorder
 from factory.graph.builder import build_graph
@@ -93,6 +94,7 @@ from factory.release.verifier import (
     run_holdout_writer,
     verify_hidden_scenarios,
 )
+from factory.rpi.nodes import RpiState
 from factory.rpi.test_runner import DockerExecutor
 from factory.spec.index import build_spec_index
 
@@ -174,6 +176,34 @@ class InputPackFactory(RealAgentFactory):
             "answers": RecordedAnswers(sf, context.run_id),
             "decision_lookup": database_decision_lookup(sf),
         }
+
+    def run_task(
+        self, state: RunState, task: Task, runner: Any, worktree: Path, snapshot: Path
+    ) -> RpiState:
+        """A task escalated with a ``reopen-tests:`` answer resumes at research once stage 4
+        locked its story's tests again (decision 0105); any other task as the smoke run.
+
+        The smoke run first replays the chain to its escalation (after a restart the
+        in-memory checkpoint is empty), then the reopened one is resumed."""
+        final = super().run_task(state, task, runner, worktree, snapshot)
+        if final["status"] == "escalated" and final["escalation_id"]:
+            graph = self.task_graph(state, task, runner, worktree, snapshot)
+            thread = task_config(state["run_id"], task.key)
+            after = resume_reopened(
+                graph,
+                self.config,
+                self.session_factory,
+                run_id=state["run_id"],
+                story_key=task.story_key,
+                escalation_id=final["escalation_id"],
+                thread=thread,
+                worktree=worktree,
+                on_event=self.run_sink(state["run_id"]),
+            )
+            if after is not None:
+                print(f"resumed {task.key} at research after its tests were reopened", flush=True)
+                return after
+        return final
 
     def proxy(self) -> ProxyAdminClient:
         return ProxyAdminClient(self.config.env.llm_proxy_url, self.config.env.llm_proxy_admin_key)
@@ -399,8 +429,8 @@ def drive(graph: Any, factory: InputPackFactory, run_id: str) -> RunState:
             escalated = open_task_escalations(factory, run_id)
             if not escalated:
                 return state  # blocked for a reason the test does not answer
-            update = answer_and_resume(factory, state, escalated)
-            graph.invoke(Command(goto="build", update={"status": "running", **update}), thread)
+            update, goto = answer_and_resume(factory, state, escalated)
+            graph.invoke(Command(goto=goto, update={"status": "running", **update}), thread)
 
 
 def answer_received(key: str, found: Answer) -> str:
@@ -495,11 +525,15 @@ def open_task_escalations(factory: InputPackFactory, run_id: str) -> list[tuple[
 
 def answer_and_resume(
     factory: InputPackFactory, state: RunState, escalated: list[tuple[str, str]]
-) -> dict[str, Any]:
+) -> tuple[dict[str, Any], str]:
     """Wait for the owner's answer on each escalation issue, then resume its task.
 
-    Returns the stage-state update that makes the resumed stories and tasks active again.
+    A ``reopen-tests:`` answer (decision 0105) reopens the story's locked tests instead:
+    the graph then goes to ``tests``, and the build resumes the task once they are
+    locked again. Returns the stage-state update that makes the resumed stories and tasks
+    active again, and the stage to go to.
     """
+    goto = "build"
     config, run_id = factory.config, state["run_id"]
     plan = {t.key: t for t in load_plan_from_recording(config.jira).tasks}
     snapshot = snapshot_pack(config.pack_path, config)
@@ -508,13 +542,29 @@ def answer_and_resume(
     for escalation_id, key in escalated:
         path = escalation_issue_path(config, run_id, escalation_id)
         issue = json.loads(path.read_text(encoding="utf-8"))
-        where = where_to_answer(config, path, "Answer: <your answer>")
+        how = "Answer: <your answer> (or reopen-tests: <what to fix>)"
+        where = where_to_answer(config, path, how)
         print(f"\n*** ESCALATION NEEDS AN ANSWER: {issue['title']}\n*** {where}\n", flush=True)
         while (found := check_issue(path, config).answer) is None:
             time.sleep(APPROVAL_POLL_SECONDS)
         print(answer_received(key, found), flush=True)
         task = plan[key]
         worktree = config.worktrees_dir(run_id) / task.story_key
+        if found.verdict == "reopen-tests":
+            reopen = reopen_story_tests(
+                config,
+                factory.session_factory,
+                escalation_id,
+                found.text,
+                author=found.author,
+                worktree=worktree,
+                on_event=factory.run_sink(run_id),
+            )
+            print(f"reopened {task.story_key}'s tests ({reopen.path.name}); to stage 4", flush=True)
+            goto = "tests"
+            stories[task.story_key] = {**state["stories"][task.story_key], "status": "in_progress"}
+            tasks[key] = {**state["tasks"][key], "status": "in_progress"}
+            continue
         runner = factory.make_runner(task.story_key, worktree)
         chain = factory.task_graph(state, task, runner, worktree, snapshot)
         after = resume_task(
@@ -531,7 +581,7 @@ def answer_and_resume(
         stories[task.story_key] = {**state["stories"][task.story_key], "status": "in_progress"}
         status = "done" if after["status"] == "done" else "in_progress"
         tasks[key] = {**state["tasks"][key], "status": status}
-    return {"stories": stories, "tasks": tasks}
+    return {"stories": stories, "tasks": tasks}, goto
 
 
 @pytest.mark.skipif(not ENABLED, reason="set FACTORY_TEST_FT01_INPUT=1 (real agents, spend)")

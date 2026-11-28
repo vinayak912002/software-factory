@@ -417,6 +417,13 @@ def escalation_body(spec: IssueSpec, owner: str) -> str:
         f"Comment `Answer: <your answer>` as {owner}, then close this issue."
         " Other comments are ignored.",
     ]
+    if spec.task_id is not None:
+        lines += [
+            "",
+            "If a locked test of the story is wrong, comment `reopen-tests: <what to fix>`"
+            " instead: the story's tests are rewritten with your text, reviewed, and locked"
+            " again, then the task starts again at research.",
+        ]
     return "\n".join(lines) + "\n"
 
 

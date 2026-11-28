@@ -986,3 +986,122 @@ def test_a_finished_resume_runs_nothing_again(
 
     assert chain.resume(ident) == final
     assert len(chain.runner.calls) == calls and chain.checkpoint_id() == checkpoint
+
+
+# --- reopening the story's locked tests (decision 0105) ------------------------------------
+
+
+def write_lock(config: FactoryConfig, text: str) -> Path:
+    from factory.checks.test_lock import lock_path
+
+    path = lock_path(config, RUN_ID, STORY)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(text.encode("utf-8"))
+    return path
+
+
+REOPEN_TEXT = "tests/test_tempconv.py imports the wrong module; fix the import only."
+
+
+def test_a_reopen_records_the_answer_unlocks_and_resumes_at_research_once_relocked(
+    config: FactoryConfig, make: sessionmaker[Session], plan: JiraPlan, worktree: Path
+) -> None:
+    from factory.agents.test_reviewer import OWNER_ANSWER_CITE
+    from factory.escalation.reopen import (
+        REOPEN_EVENT,
+        ReopenError,
+        find_reopen,
+        reopen_story_tests,
+        resume_reopened,
+    )
+
+    scripts = {
+        **STUCK,
+        (CONVERT, Role.RESEARCHER, 2): done(NOTE),
+        (CONVERT, Role.PLANNER, 3): done(PLAN),
+        (CONVERT, Role.CRITIC, 3): done(PASS),
+        (CONVERT, Role.IMPLEMENTER, 4): implementer(4, "# fixed\n"),
+    }
+    chain = Chain(config, make, plan, worktree, scripts)
+    stuck = chain.start()
+    ident = stuck["escalation_id"]
+    assert ident is not None and stuck["status"] == "escalated"
+    old_lock = write_lock(config, '{"old": true}\n')
+
+    reopen = reopen_story_tests(
+        config, make, ident, f"  {REOPEN_TEXT} ", author="smoke-owner", on_event=chain.events
+    )
+
+    # The answer is the escalation's decision, in its reopen-tests form.
+    assert reopen.number == 1 and reopen.task_key == CONVERT and reopen.story_key == STORY
+    with make() as db:
+        [row] = db.scalars(select(Decision)).all()
+        assert row.answer == f"reopen-tests: {REOPEN_TEXT}"
+        escalation = db.get(Escalation, uuid.UUID(ident))
+        assert escalation is not None and escalation.status == EscalationStatus.RESOLVED
+    assert (worktree / decision_doc_path(ident)).is_file()
+    # The findings: the owner's text, the question, then the end of the last failing log.
+    texts = [f["text"] for f in reopen.findings]
+    assert {f["cites"] for f in reopen.findings} == {OWNER_ANSWER_CITE}
+    assert texts[0] == REOPEN_TEXT and texts[1].startswith(f"{CONVERT} escalated with: ")
+    assert texts[-1].startswith(f"The end of {CONVERT}'s last failing test run (runs/")
+    assert "ImportError" in texts[-1]
+    # The old lock is kept aside; nothing is locked until stage 4 locks again.
+    assert not old_lock.exists()
+    assert reopen.superseded_lock.read_text(encoding="utf-8") == '{"old": true}\n'
+    assert chain.events.kinds().count(REOPEN_EVENT) == 1
+
+    # Repeat-safe; another text, or an escalation that is not a task's, is refused.
+    again = reopen_story_tests(config, make, ident, REOPEN_TEXT, author="smoke-owner")
+    assert again == reopen == find_reopen(config, RUN_ID, STORY, ident)
+    with pytest.raises(ReopenError, match="another text"):
+        reopen_story_tests(config, make, ident, "something else")
+    with pytest.raises(ReopenError, match="no escalation"):
+        reopen_story_tests(config, make, str(uuid.uuid4()), REOPEN_TEXT)
+
+    # Not relocked yet: nothing resumes.
+    calls = len(chain.runner.calls)
+    assert (
+        resume_reopened(
+            chain.graph, config, make, run_id=RUN_ID, story_key=STORY, escalation_id=ident
+        )
+        is None
+    )
+    assert len(chain.runner.calls) == calls
+
+    write_lock(config, '{"new": true}\n')  # stage 4 locked the rewritten tests
+    checkpoint = chain.checkpoint_id()
+    final = resume_reopened(
+        chain.graph,
+        config,
+        make,
+        run_id=RUN_ID,
+        story_key=STORY,
+        escalation_id=ident,
+        thread=chain.thread,
+        on_event=chain.events,
+    )
+
+    assert final is not None and final["status"] == "done"
+    assert chain.steps_since(checkpoint)[0] == "research"
+    assert roles(chain.runner, calls)[0] == (Role.RESEARCHER, 2)
+    resumed = next(d for k, _, d in chain.events.items if k == TASK_RESUMED_EVENT)
+    assert resumed["step"] == "research" and resumed["stopped_at"] == "test_run"
+    research = chain.runner.calls[calls].bundle
+    assert research is not None
+    [decision] = research["decisions"]
+    assert decision["answer"] == f"reopen-tests: {REOPEN_TEXT}"
+
+
+def test_a_reopen_needs_locked_tests(
+    config: FactoryConfig, make: sessionmaker[Session], plan: JiraPlan, worktree: Path
+) -> None:
+    from factory.escalation.reopen import ReopenError, reopen_story_tests
+
+    chain = Chain(config, make, plan, worktree, dict(STUCK))
+    ident = chain.start()["escalation_id"]
+    assert ident is not None
+    with pytest.raises(ReopenError, match="not locked"):
+        reopen_story_tests(config, make, ident, REOPEN_TEXT)
+    with make() as db:  # nothing recorded
+        assert db.scalars(select(Decision)).all() == []
