@@ -29,12 +29,12 @@ This plan covers all six epics for building the software factory. Each task is s
 | Smoke-pack FT-06 passes | E3-S7-T2 |
 | Smoke-pack FT-10 passes | E3-S3-T1 |
 | FT-01 on the smoke pack reaches go or no-go | E4-S4-T1 |
-| FT-01 on the input pack reaches go or no-go | E4-S4-T2 |
+| FT-01 on the input pack reaches go or no-go, its escalations resolved by people (decision 0117) | E4-S4-T2 |
 | FT-07 passes | E4-S1-T2 |
 | FT-11 passes | E4-S2-T3 |
 | FT-12 passes | E4-S5-T2 |
 | FT-13 passes | E4-S1-T2 |
-| FT-01 to FT-15 all pass | E5-S1-T2 |
+| FT-01 to FT-15 all pass (FT-01 as the pack defines it: no escalation; decision 0117) | E5-S1-T2 |
 | Scorecard generated | E5-S2-T1 |
 | The factory runs a cycle with no Claude session (`factory run`) | E5-S6-T1 (plan change, decision 0111) |
 | One versioned API serves every view and action a dashboard needs | E5-S6-T2, E5-S6-T3 (plan change, decision 0111) |
@@ -1026,16 +1026,21 @@ This plan covers all six epics for building the software factory. Each task is s
   - [x] FT-01 integration test: clean smoke pack, run to staging, assert release gate issue created at correct workspace path (plus an opt-in real summary session)
 
 #### E4-S4-T2. FT-01 on the input pack (plan change, decision 0091)
-- **Goal:** The factory runs on an unmodified copy of the input pack with real agents and reaches the go or no-go gate, as the pack's `factory-tests/FT-01.md` defines.
+- **Goal:** The factory runs on an unmodified copy of the input pack with real agents and makes it to the go or no-go gate, with every escalation on the way resolved by a person (plan change 2026-11-28, decision 0117; the pack's stricter `factory-tests/FT-01.md` stays the test of E5-S1-T2).
 - **Files:** `tests/fault_injection/test_ft01.py` (a real-agent variant for the configured pack), `factory.yaml.example` (documented `staging` and `verifier` examples, if they change)
-- **Done when:** `factory check` prints `READY`; the real-agent FT-01 run on the input pack reaches the gate with no escalation; all of the pack's ACs pass; none of `STUCK-CONFLICT`, `STUCK-MISSING-INFO`, `STUCK-RETRY-LIMIT` appears; the run's cost report is recorded.
+- **Done when:**
+  - `factory check` prints `READY`.
+  - One real-agent run on the input pack, from an app repo no other run has built in, reaches the go or no-go gate.
+  - Every escalation on the way is answered by the owner on its issue, and the run continues from that answer. It is not restarted, and the run must not be made to avoid escalations.
+  - All of the pack's ACs pass.
+  - Each escalation and its answer, and the run's cost report, are listed in the progress log.
 - **Depends on:** E4-S4-T1
 - **Brief sections:** 7.9, 7.10, 7.16
 - **Subtasks:**
   - [x] Agree the input pack's `staging` steps, health checks, and `verifier.staging_url` with the owner (their values; release plan prose is not used as commands). Decision 0092
   - [x] Agree the run's budget and model tiers with the owner before any real session. Decision 0092: 5 USD per run (harness cap), all tiers on Haiku
-  - [ ] Run the real-agent build to the gate; record cost and any escalations (six runs so far, 0.71 USD; run 6 is open, see the progress log)
-  - [ ] Fix what the run finds, each fix in its own decision record if it changes behavior (decisions 0093–0105 so far; reopening a story's locked tests built in 0105, the stage-4 compile check dropped by the owner)
+  - [ ] Run the real-agent build to the gate; record cost and any escalations (seven runs so far, about 0.89 USD; run 6 ended at a Jira plan defect, decision 0114; run 7 built on run 6's merged code and was ended, decision 0116; see the progress log)
+  - [ ] Fix what the run finds, each fix in its own decision record if it changes behavior (decisions 0093–0116 so far; reopening a story's locked tests built in 0105, the stage-4 compile check dropped by the owner)
 
 ---
 

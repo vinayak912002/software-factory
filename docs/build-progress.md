@@ -13,6 +13,75 @@ Next task: E4-S4-T2
 
 ---
 
+## 2026-11-28 · E4-S4-T2 · Runs 6 and 7 ended; replay, bundle, no-change, and app-repo fixes · In progress
+
+- **Commit:** see the "E4-S4-T2 in progress: replay, bundle, no-change, and app-repo fixes; plan change 0117" commit. The owner OK'd it.
+- **Plan change (owner, decision 0117).** E4-S4-T2's target is now a run that reaches the go or no-go gate, with every escalation answered by a person and the run continuing from it. It is no longer a run with no escalation. The pack's FT-01 is unchanged and stays E5-S1-T2's test.
+- **Checks at the start of the session:**
+  - the full unit suite passed, 2013 tests, including 0110's last fixes;
+  - `factory check` printed `READY`.
+- **Run 6** (`b19a1ff6-…`) **is ended.**
+  - **TLDR-7 is done.** `implement-2` took the #14 answer (`connect_timeout` + `timeout`), was committed as `bc98e81`, and passed its tests on the first try.
+  - **TLDR-8:**
+    - #15 (`STUCK-MISSING-INFO`): the planner could not verify the `ctrlc` approval that the checklist cites as decision 0098. The owner answered "approved", and Claude posted it with the owner's OK.
+    - #16 (`STUCK-CONFLICT`): a Jira plan defect, fixed by decision 0114. #16 stays open as the record.
+  - **Spend** (`costs` rows): 0.12 USD this session, 0.68 USD for run 6 in total, 69 sessions. Two killed sessions were billed by the proxy but are not in `costs`.
+- **Fixes, each with its decision:**
+  - **0112, replay.** A replayed RPI session stops where it first stopped.
+    - Each session's after-session check outcome is saved once as `<step>-<n>.checks.json` and reused.
+    - Before, an answered question let the replay pass the stop. The chain committed and tested the old `implement-1`, and `save_record` raised `RecordConflictError`.
+    - **Run 6 repair (owner OK'd):**
+      - the worktree was reset off the replay's commit, and two folded decision commits were made again;
+      - `commit-1`/`tests-attempt-1` were moved to `superseded/`, and `tasks.commit_sha` was set back to `NULL`;
+      - saved check files were written for the question sessions.
+    - **Claude's first repair was wrong.** It saved a stop for `plan-1`, but the earlier replay had passed it. One stray `research-7` ran before Claude stopped the run.
+  - **0113, bundles** (owner chose both trims; the key order is Claude's, flag if wrong):
+    - **Test log:** passing sections keep only their headers. Failing sections keep their last 30 lines, plus the cut part's `error`/`-->` lines.
+    - **Handoff records:** records with no notes, commit, or tests are left out.
+    - **Key order:** every bundle starts with `task`, `previous_session`, then the step's own input (`research_note`, `plan`, …). Reference text and logs come after.
+    - **Effect on TLDR-8:**
+      - The research bundle went from 108.9 KB to 32.1 KB.
+      - Before the trims, research ran into 5 context stops in a row; afterwards it finished in one session.
+      - The planner then looped on 4 context stops, because the research note was the bundle's last key. After the reordering, it found #16.
+  - **0114, Jira plan (owner's choice).** TLDR-8 gains `src/fetch.rs` and a checklist item: keep `-`, `.`, `_`, and `~` unencoded in `build_page_url`.
+    - TLDR-7's `NON_ALPHANUMERIC` encodes `-`, so AC-002 fetched `git%2Dcommit.md`.
+    - The pack's `07-source-stack.md:42` wrongly says `NON_ALPHANUMERIC` matches Python's `quote`. This is a pack observation for the owner.
+    - The new hashes are in decision 0022. `factory check` → `READY`.
+- **Decision 0110 is verified in a real run.** `research-7` stopped at 45 272 of 90 000 tokens and saved a 2 398-character `context_summary`.
+- **Machine:**
+  - C: filled to 0 GB. Docker's bootstrap then retried `mkfs` on its data disk.
+  - Claude stopped Docker and WSL, and backed the disk up to `D:\docker-backup\docker_data.vhdx` (69 GB; ask the owner before deleting it).
+  - Claude moved `docker_data.vhdx` to `D:\DockerData\disk\`, behind a junction at the old path. C: now has about 74 GB free, and every image and volume is intact.
+- **Run 7** (`c30fa030-…`) **is ended, and it was not a fresh run.**
+  - It cloned `factory-test`, whose `main` still held run 6's merged TLDR-2 story.
+  - TLDR-2's tests were locked on the first review. TLDR-3 was done in 4 sessions.
+  - TLDR-4's tests already passed at the baseline (run 6's code). Three no-change implementer sessions escalated `STUCK-RETRY-LIMIT` (#17).
+    - Claude first gave the owner the wrong cause ("TLDR-3's scaffold"). It was corrected in 0115.
+  - **0115 (owner's choice):** a no-change session runs the task's tests. Passing means done with no commit (`implement_no_change`, `task_already_satisfied`). #17 was answered with the owner's OK. On resume, TLDR-4 was done after one test run.
+  - Stage 6 then reused run 6's merged pull request, because the story branch had the same name. The cleanup raised `PrError: … HEAD 5814f5d… is not merged`.
+  - **0116 (owner chose the reset):**
+    - A run refuses an app repo with another run's plan commit (stage 3 ends `failed`).
+    - Pull request bodies carry `Run: <run-id>`, and only this run's pull request is reused.
+    - Claude reset `factory-test`: `main` went from `8f4e29f` to `29bf112`, the empty commit, and the story branch was deleted. Issues were kept.
+  - Run 7 spent 0.061 USD (`costs`, 13 sessions).
+- **Checks:**
+  - unit + fault suites: 2042 passed, 2 skipped, after 0116;
+  - `ruff`, `ruff format --check`, and strict `mypy src/` are clean;
+  - no CR LF in the changed files.
+- **Notes for the next session:**
+  - **Known, not fixed:**
+    - **Agent notes are dropped for nearly every session (owner's call: it is the brief's §7.8 check).**
+      - The record check refuses notes that name any file outside `filesChanged`, or any test outside `tests`.
+      - Researchers, planners, and critics change no files. So any note naming a file is dropped, and the record is saved `failed`.
+      - In run 7, `record_notes_dropped` fired for almost every session, so handoffs carry almost no notes.
+    - A rebuilt record does not replace one saved earlier. TLDR-4's `implementer/1` row still has no tests after the 0115 path.
+    - A committed implementer's record is checked against the session's own diff, not its commit. TLDR-7's `implementer/2` was saved `failed` because its notes named files only the commit had.
+    - The diagnosis bundle lists Windows host paths, which the container cannot open. #15's diagnosis said so.
+    - `get_section` on a top-level heading returns a whole document.
+    - `perl -pi` is not seen as an in-place edit by the guard.
+  - The TLDR-7 checklist line in the Jira plan still says `NON_ALPHANUMERIC`. Changing it is the owner's choice (decision 0114).
+  - The planner's research note includes about 12 KB of quoted section text, which repeats `spec` and `design_sections`. It is a candidate trim if the planner hits its context limit again.
+
 ## 2026-11-28 · E4-S4-T2 · FT-01 run 6 continued; plan change E5-S6 · In progress
 
 - **Commit:** see the "E4-S4-T2 in progress: FT-01 run 6 fixes, context summaries, plan story E5-S6" commit. The owner OK'd it.

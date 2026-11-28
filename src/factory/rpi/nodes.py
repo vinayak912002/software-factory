@@ -440,6 +440,10 @@ CONTEXT_RESTARTS_LIMIT = "context_restarts"
 CONTEXT_SUMMARY_KEY = "contextSummary"
 #: Event written when a resumed chain finds an implementation session that never ended.
 INTERRUPTED_EVENT = "implement_interrupted"
+#: Event written when an implementation session changes none of the plan's files (0115).
+NO_CHANGE_EVENT = "implement_no_change"
+#: Event written when such a task's tests pass: done with no commit (decision 0115).
+ALREADY_SATISFIED_EVENT = "task_already_satisfied"
 
 
 class RpiNode(Protocol):
@@ -755,6 +759,24 @@ class _Chain:
         chosen = safety or signals
         return chosen[0] if chosen else None
 
+    def session_checks(
+        self, state: RpiState, step: str, n: int, run: Callable[[], StopSignal | None]
+    ) -> StopSignal | None:
+        """Session ``n``'s after-session outcome, saved the first time (decision 0112).
+
+        Saved to ``<step>-<n>.checks.json``, so a replayed session stops as it did: a
+        question answered since would otherwise let the replay pass the stop it made, and
+        the chain would run on from a session the owner's answer was meant to replace.
+        A session saved before this file existed is checked again.
+        """
+        path = self.rpi_dir(state) / f"{step}-{n}.checks.json"
+        if path.is_file():
+            saved = _read_json(path).get("signal")
+            return None if saved is None else signal_from_json(saved)
+        signal = run()
+        _write_json(path, {"step": step, "session": n, "signal": signal_to_json(signal)})
+        return signal
+
     def retry(self, state: RpiState, step: RpiStep, n: int, reason: str, **extra: Any) -> RpiUpdate:
         """Count one failed try of ``step``; run it again, or escalate at the limit."""
         tries = state["step_tries"] + 1
@@ -860,7 +882,9 @@ class _Chain:
         written: StopSignal | None = None,
     ) -> RpiUpdate | None:
         """An update that stops or retries after a session, or ``None`` if it is usable."""
-        signal = self.after_session(state, result, written)
+        signal = self.session_checks(
+            state, step, n, lambda: self.after_session(state, result, written)
+        )
         if signal is not None:
             if signal.detector == "question":
                 signal = replace(
@@ -917,10 +941,12 @@ class _Chain:
     def committed(
         self, state: RpiState, n: int, record: Path, plan: Mapping[str, Any]
     ) -> RpiUpdate | None:
-        """Commit session ``n``; an update that stops or retries, or ``None`` when done.
+        """Commit session ``n``; an update that stops, or ``None`` to run the tests.
 
-        A rewritten branch stops the task with ``STUCK-POLICY``; no change to the plan's
-        files is a failed try of the step.
+        A rewritten branch stops the task with ``STUCK-POLICY``. A session that changed
+        none of the plan's files is not a failed try by itself (decision 0115, owner): the
+        task's tests run as usual. Passing, the task is done with no commit (the code an
+        earlier task wrote already satisfies it); failing, the test-run ladder retries.
         """
         try:
             sha = self.commit(state, n, record, plan)
@@ -928,8 +954,11 @@ class _Chain:
             sessions = {**state["sessions"], "implement": n}
             return self.stop(state, history_violation(error), sessions=sessions)
         if sha is None:
-            return self.retry(
-                state, "implement", n, "the session left no change to the plan's files"
+            self.emit(
+                NO_CHANGE_EVENT,
+                f"{state['task_key']}: implement session {n} changed none of the plan's "
+                "files; running the task's tests",
+                {"session": n},
             )
         return None
 
@@ -1234,6 +1263,14 @@ class _Chain:
         self.record(state, "implement", state["sessions"]["implement"], tests=data)
         done: RpiUpdate = {"test_runs": number, "latest_log": data["log"]}
         if data["passed"]:
+            n = state["sessions"]["implement"]
+            commit_file = self.rpi_dir(state) / f"commit-{n}.json"
+            if commit_file.is_file() and saved_commit(_read_json(commit_file)) is None:
+                self.emit(
+                    ALREADY_SATISFIED_EVENT,
+                    f"{state['task_key']}: its tests pass with no change; done with no commit",
+                    {"session": n, "tests": data.get("log")},
+                )
             return {**done, "status": "done", "next_step": "end"}
         counts = dict(state["fingerprint_counts"])
         seen = sorted({(_check_name(f), f["fingerprint"]) for f in data["failures"]})
@@ -1297,6 +1334,30 @@ class _Chain:
             "escalations": number,
             "next_step": "end",
         }
+
+
+def signal_to_json(signal: StopSignal | None) -> dict[str, Any] | None:
+    """``signal`` as plain JSON, for a session's ``.checks.json`` file."""
+    if signal is None:
+        return None
+    return {
+        "code": signal.code.value,
+        "reason": signal.reason,
+        "detector": signal.detector,
+        "details": dict(signal.details),
+        "question_id": signal.question_id,
+    }
+
+
+def signal_from_json(data: Mapping[str, Any]) -> StopSignal:
+    """The :class:`StopSignal` :func:`signal_to_json` wrote."""
+    return StopSignal(
+        StopCode(data["code"]),
+        str(data["reason"]),
+        str(data["detector"]),
+        dict(data.get("details") or {}),
+        question_id=data.get("question_id"),
+    )
 
 
 def started_path(record: Path) -> Path:

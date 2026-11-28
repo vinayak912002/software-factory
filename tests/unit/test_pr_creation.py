@@ -74,6 +74,7 @@ from factory.release.pr import (
     merge_pr,
     pr_path,
     read_pr,
+    run_line,
 )
 from factory.spec import SpecIndex
 
@@ -692,10 +693,31 @@ def test_live_pr_reuses_an_open_pull_request_for_the_branch(
     cfg = live(config)
     worktree = worktree_of(cfg, run_id)
     spec = spec_for(cfg, run_id, worktree)
-    github.add_pull(spec.title, head=spec.branch, base="main")
+    github.add_pull(spec.title, head=spec.branch, base="main", body=spec.body())
     path, _ = create_story_pr(spec, cfg, worktree=worktree, repo=fake_repo(github), push=Pushes())
     assert github.calls("POST", f"/repos/{REPO}/pulls") == []
     assert json.loads(path.read_text(encoding="utf-8"))["github"]["number"] == 1
+
+
+def test_live_pr_never_reuses_another_runs_pull_request(
+    config: FactoryConfig,
+    session_factory: sessionmaker[Session],
+    index: SpecIndex,
+    run_id: str,
+    github: FakeGithubState,
+) -> None:
+    """Decision 0116: run 7 took run 6's merged pull request on the same branch name."""
+    reviewed(config, session_factory, index, run_id)
+    cfg = live(config)
+    worktree = worktree_of(cfg, run_id)
+    spec = spec_for(cfg, run_id, worktree)
+    assert run_line(run_id) in spec.body().splitlines()
+    other = spec.body().replace(run_line(run_id), run_line("an-earlier-run"))
+    old = github.add_pull(spec.title, head=spec.branch, base="main", body=other, state="closed")
+    old["merged"] = True
+    path, _ = create_story_pr(spec, cfg, worktree=worktree, repo=fake_repo(github), push=Pushes())
+    assert len(github.calls("POST", f"/repos/{REPO}/pulls")) == 1
+    assert json.loads(path.read_text(encoding="utf-8"))["github"]["number"] != old["number"]
 
 
 def test_live_merge_merges_on_github_and_fast_forwards_the_clone(

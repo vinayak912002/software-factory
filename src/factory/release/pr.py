@@ -130,6 +130,7 @@ class PrSpec:
         acs = ", ".join(self.ac_ids) if self.ac_ids else "none"
         lines = [
             f"Story: {self.story_key}",
+            run_line(self.run_id),
             f"Acceptance criteria: {acs}",
             "",
             "Tasks:",
@@ -274,10 +275,21 @@ def _has_branch(repo: Repository, branch: str) -> bool:
 # --- create ----------------------------------------------------------------------------
 
 
-def _find_pull(repo: Repository, branch: str, base: str) -> tuple[int, str] | None:
+def run_line(run_id: str) -> str:
+    """The pull request body line that names the run that opened it (decision 0116)."""
+    return f"Run: {run_id}"
+
+
+def _find_pull(repo: Repository, branch: str, base: str, run_id: str) -> tuple[int, str] | None:
+    """This run's open or merged pull request for ``branch``, or ``None``.
+
+    Another run's pull request on the same branch name is never reused (decision 0116):
+    FT-01 run 7 took run 6's merged pull request as its own merge.
+    """
     owner = repo.full_name.split("/")[0]
     for pull in repo.get_pulls(state="all", head=f"{owner}:{branch}", base=base):
-        if pull.state == "open" or pull.merged:
+        ours = run_line(run_id) in (pull.body or "").splitlines()
+        if ours and (pull.state == "open" or pull.merged):
             return pull.number, pull.html_url
     return None
 
@@ -333,7 +345,7 @@ def create_story_pr(
             (push_base or token_push(config, f"refs/heads/{spec.base}"))(worktree, spec.base)
         (push or token_push(config))(worktree, spec.branch)
         try:
-            found = _find_pull(live, spec.branch, spec.base)
+            found = _find_pull(live, spec.branch, spec.base, spec.run_id)
             if found is None:
                 pull = live.create_pull(
                     base=spec.base, head=spec.branch, title=data["title"], body=data["body"]

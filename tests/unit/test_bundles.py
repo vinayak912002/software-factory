@@ -25,10 +25,13 @@ from factory.jira.plan_loader import ChecklistItem, Task, TestId
 from factory.spec import SpecIndex, build_spec_index
 from factory.spec.bundles import (
     BUNDLE_SCHEMA,
+    LOG_SECTION_TAIL,
     BundleBuilder,
     BundleError,
     BundleSpec,
     Step,
+    ordered_bundle,
+    trim_test_log,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -415,9 +418,58 @@ def test_non_json_inputs_rejected(builder: BundleBuilder) -> None:
 
 
 def test_handoff_records_included(builder: BundleBuilder) -> None:
-    record = {"session": "run-1/PROJ-2/PROJ-1/implementer/1", "status": "done"}
+    record = {
+        "session": "run-1/PROJ-2/PROJ-1/implementer/1",
+        "status": "done",
+        "verified": {"commit": "abc123", "tests": [], "filesChanged": ["src/a.py"]},
+        "agentNotes": {"summary": "", "decisions": [], "followUps": []},
+    }
     bundle = _load(builder.implement(_spec(handoff_records=[record]), PLAN))
     assert bundle["handoff_records"] == [record]
+
+
+def test_bundle_starts_with_what_the_step_works_from(builder: BundleBuilder) -> None:
+    """Decision 0113: the step's own input comes before reference text and logs."""
+    plan_keys = list(_load(builder.plan(_spec(), NOTE)))
+    assert plan_keys[:5] == ["schema", "step", "run_id", "task", "research_note"]
+    assert plan_keys.index("research_note") < plan_keys.index("spec")
+    assert plan_keys[-1] == "test_log"
+    critique_keys = list(_load(builder.critique(_spec(), PLAN)))
+    assert critique_keys.index("plan") < critique_keys.index("design_sections")
+    assert ordered_bundle({"zeta": 1, "test_log": None, "task": {}}) == {
+        "task": {},
+        "test_log": None,
+        "zeta": 1,
+    }
+    assert list(ordered_bundle({"zeta": 1, "test_log": None, "task": {}})) == [
+        "task",
+        "test_log",
+        "zeta",
+    ]
+
+
+def _record(session: str, status: str, **parts: Any) -> dict[str, Any]:
+    verified = {"commit": None, "tests": [], "filesChanged": [], "checks": {}, "costUsd": 0.0}
+    notes = {"summary": "", "decisions": [], "interfaces": [], "followUps": []}
+    return {
+        "session": session,
+        "status": status,
+        "verified": {**verified, **parts.get("verified", {})},
+        "agentNotes": {**notes, **parts.get("notes", {})},
+    }
+
+
+def test_empty_handoff_records_left_out(builder: BundleBuilder) -> None:
+    """Decision 0113: a record with no notes, commit, or tests hands nothing on."""
+    empty = _record("r/S/T/critic/1", "stopped", verified={"filesChanged": ["src/a.py"]})
+    noted = _record("r/S/T/critic/2", "done", notes={"followUps": ["check the cache"]})
+    committed = _record("r/S/T/implementer/1", "failed", verified={"commit": "abc"})
+    tested = _record("r/S/T/implementer/2", "done", verified={"tests": [{"id": "@AC-001"}]})
+    spec = _spec(handoff_records=[empty, noted, committed, tested])
+    bundle = _load(builder.research(spec))
+    assert bundle["handoff_records"] == [noted, committed, tested]
+    with pytest.raises(BundleError, match="handoff record 1 is not plain JSON"):
+        builder.research(_spec(handoff_records=[{"costUsd": float("nan")}]))
 
 
 # --- test log -----------------------------------------------------------------------
@@ -433,6 +485,58 @@ def test_test_log_included_when_given(builder: BundleBuilder, config: FactoryCon
             "text": "FAILED @AC-001 expected 7 days\n",
         }
     assert _load(builder.research(_spec()))["test_log"] is None
+
+
+def test_test_log_sections_are_cut(builder: BundleBuilder, config: FactoryConfig) -> None:
+    """Decision 0113: passing sections keep their headers, failing ones their tail."""
+    warnings = [f"warning: unused variable {n}" for n in range(40)]
+    text = "\n".join(
+        [
+            "# test run",
+            "",
+            "=== check lint: cargo clippy",
+            *warnings,
+            "=== check lint: pass (exit 0, 5.0s)",
+            "",
+            "=== test @AC-001: cargo test ac_001__",
+            "error[E0599]: no method named `read_timeout`",
+            "  --> src/fetch.rs:12:9",
+            *warnings,
+            "test ac_001__x ... FAILED",
+            "test result: FAILED. 0 passed; 1 failed",
+            "=== test @AC-001: fail (exit 101, 6.0s)",
+            "",
+        ]
+    )
+    log = config.runs_dir(RUN) / "logs" / "PROJ-3.baseline.log"
+    log.parent.mkdir(parents=True)
+    log.write_text(text, encoding="utf-8")
+
+    cut = _load(builder.research(_spec(test_log_path=log)))["test_log"]["text"]
+
+    assert cut == trim_test_log(text, LOG_SECTION_TAIL)
+    lines = cut.splitlines()
+    assert lines[:5] == [
+        "# test run",
+        "",
+        "=== check lint: cargo clippy",
+        "[40 output line(s) left out; the check passed]",
+        "=== check lint: pass (exit 0, 5.0s)",
+    ]
+    failing = lines[lines.index("=== test @AC-001: cargo test ac_001__") :]
+    assert failing[1:5] == [
+        "[error lines from the 14 lines cut below]",
+        "error[E0599]: no method named `read_timeout`",
+        "  --> src/fetch.rs:12:9",
+        "[14 output line(s) left out]",
+    ]
+    assert failing[-3:] == [
+        "test ac_001__x ... FAILED",
+        "test result: FAILED. 0 passed; 1 failed",
+        "=== test @AC-001: fail (exit 101, 6.0s)",
+    ]
+    assert len(failing) == 1 + 4 + LOG_SECTION_TAIL + 1
+    assert trim_test_log("no sections\n") == "no sections\n"
 
 
 def test_test_log_outside_workspace_rejected(builder: BundleBuilder, tmp_path: Path) -> None:

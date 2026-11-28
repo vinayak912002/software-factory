@@ -73,6 +73,8 @@ from factory.rpi.implement import (
     out_of_plan,
 )
 from factory.rpi.nodes import (
+    ALREADY_SATISFIED_EVENT,
+    NO_CHANGE_EVENT,
     RpiContext,
     RpiState,
     make_rpi_nodes,
@@ -644,27 +646,37 @@ def test_a_rewritten_branch_stops_with_policy(
     assert impl.commit_sha() is None
 
 
-def test_a_session_that_changes_nothing_is_retried(
+def test_no_change_with_passing_tests_is_done_with_no_commit(
     config: FactoryConfig, index: SpecIndex, dirs: tuple[Path, Path], db: sessionmaker[Session]
 ) -> None:
-    impl = Impl(config, index, dirs, script(done(), edit("// expiry\n")), db)
+    """Decision 0115: an earlier task's code already satisfies this one."""
+    impl = Impl(config, index, dirs, script(done()), db)
+    before = head_commit(impl.worktree)
     final = impl.start()
     assert final["status"] == "done", final["stop_reason"]
+    assert final["test_runs"] == 1
     saved = json.loads((impl.rpi_dir() / "commit-1.json").read_text(encoding="utf-8"))
     assert saved["commit"] is None and saved["files"] == []
-    assert impl.commit_sha() == head_commit(impl.worktree)
-    assert [c.session for c in impl.commits] == [2]
-    assert [r.verified.commit for r in impl.implement_records()] == [None, impl.commit_sha()]
+    assert head_commit(impl.worktree) == before
+    assert impl.commits == [] and impl.commit_sha() is None
+    assert [r.verified.commit for r in impl.implement_records()] == [None]
+    kinds = [kind for kind, _message, _data in impl.events]
+    assert kinds.index(NO_CHANGE_EVENT) < kinds.index(ALREADY_SATISFIED_EVENT)
 
 
-def test_sessions_that_change_nothing_escalate_at_the_limit(
+def test_no_change_with_failing_tests_goes_up_the_ladder(
     config: FactoryConfig, index: SpecIndex, dirs: tuple[Path, Path], db: sessionmaker[Session]
 ) -> None:
-    impl = Impl(config, index, dirs, script(done(), done(), done()), db)
+    """Decision 0115: the failing test run is the failed try; the next session gets it."""
+    outcomes = ["baseline", "fail", "pass"]
+    impl = Impl(config, index, dirs, script(done(), edit("// expiry\n")), db, outcomes=outcomes)
     final = impl.start()
-    assert final["status"] == "escalated" and final["stop_code"] == StopCode.RETRY_LIMIT.value
-    assert "left no change to the plan's files" in str(final["stop_reason"])
-    assert impl.commit_sha() is None
+    assert final["status"] == "done", final["stop_reason"]
+    assert final["test_runs"] == 2
+    assert [c.session for c in impl.commits] == [2]
+    assert [r.verified.commit for r in impl.implement_records()] == [None, impl.commit_sha()]
+    kinds = [kind for kind, _message, _data in impl.events]
+    assert NO_CHANGE_EVENT in kinds and ALREADY_SATISFIED_EVENT not in kinds
 
 
 def test_the_commit_is_repeat_safe(

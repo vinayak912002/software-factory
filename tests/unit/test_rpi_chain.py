@@ -30,6 +30,7 @@ from factory.db.models import Run as RunRow
 from factory.db.models import Story as StoryRow
 from factory.db.models import Task as TaskRow
 from factory.escalation.questions import Question, questions_dir, write_question_file
+from factory.escalation.stop_codes import StopSignal
 from factory.graph.builder import RPI_ROUTES, compile_rpi_graph, next_rpi_step
 from factory.jira.plan_loader import ChecklistItem, Task, TestId
 from factory.rpi.nodes import (
@@ -43,6 +44,8 @@ from factory.rpi.nodes import (
     is_high_risk,
     make_rpi_nodes,
     new_rpi_state,
+    signal_from_json,
+    signal_to_json,
     validate_rpi_state,
 )
 from factory.rpi.reviews import database_verdict_sink
@@ -736,6 +739,41 @@ def test_question_pauses_the_task_with_its_code(
     assert final["stop_code"] == "STUCK-CONFLICT"
     assert final["question_id"] == str(raised[0])
     assert h.roles() == [R, P]
+
+
+def test_replayed_session_stops_at_its_question_after_the_answer(
+    config: FactoryConfig, index: SpecIndex, dirs: tuple[Path, Path]
+) -> None:
+    """Decision 0112: a replay from the saved sessions stops where the first run did."""
+    raised: list[uuid.UUID] = []
+
+    def ask(role: Role, attempt: int) -> None:
+        if role == P and not raised:
+            folder = questions_dir(config.rpi_dir(RUN, STORY, KEY))
+            question = Question(StopCode.CONFLICT, ("BR-01", "AC-001"), "7 or 8 days?", ("7", "8"))
+            raised.append(write_question_file(folder, question).escalation_id)
+
+    h = Harness(config, index, dirs, scripts(), ["baseline", "pass"], before_session=ask)
+    first = h.start()
+    assert first["question_id"] == str(raised[0])
+    assert h.rpi("plan-1.checks.json").is_file()
+    calls = len(h.fake.calls)
+
+    # The owner answers; the chain is replayed from its saved sessions on a new thread.
+    h.ctx = RpiContext(**{**h.ctx.__dict__, "answers": {raised[0]: "7"}})
+    h.graph = compile_rpi_graph(make_rpi_nodes(h.ctx), checkpointer=InMemorySaver())
+    replayed = h.start()
+
+    assert replayed["status"] == "escalated"
+    assert replayed["question_id"] == str(raised[0])
+    assert replayed["stop_code"] == "STUCK-CONFLICT"
+    assert len(h.fake.calls) == calls  # the saved sessions were reused
+
+
+def test_session_checks_round_trip() -> None:
+    signal = StopSignal(StopCode.CONFLICT, "why", "question", {"ids": ["BR-01"]}, question_id="abc")
+    assert signal_from_json(signal_to_json(signal) or {}) == signal
+    assert signal_to_json(None) is None
 
 
 # --- repeat-safe nodes and resume ------------------------------------------------------

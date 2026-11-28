@@ -107,3 +107,19 @@ The original generator reproduces the old recording byte for byte, so the new re
 | `field.json` | `030b183021187708ed5f1dfc0a94039a36de6aec4bd663d0b63f9e09e8f4bddc` (unchanged) |
 | `issueLinkType.json` | `3c79242f9cd54bd0d5366a7737087af1d48dafa780ff04c7685e40ba18eca126` (unchanged) |
 | `search-jql-page-1.json` | `64acd00d8103576293f9e2575b10fdf2cc1d585e4765a5bd3fc7abeb5ec6f6c4` |
+
+## Plan change 2026-11-28 (owner, decision 0114)
+
+FT-01 run `b19a1ff6-…` showed that TLDR-8 ("Look up a page and print it") could not pass AC-002. TLDR-7's `build_page_url` encodes `-` (the `NON_ALPHANUMERIC` set), and `src/fetch.rs` was not one of TLDR-8's files. The owner chose to fix the Jira plan; the pack's `build-input/` is unchanged.
+
+In the generator, TLDR-8 gains `src/fetch.rs` and one checklist item: keep `-`, `.`, `_`, and `~` unencoded, as Python's `quote` does. Nothing else changes. The old generator reproduced the old recording byte for byte, and the new recording differs from it only in TLDR-8's files and checklist. `factory check` → `READY`.
+
+- Counts, keys, links, and risks are unchanged.
+- Generator SHA-256 `ca1677caa122523daf8d3a3be0071fd6d46be31cb3727d1c2cc67ff862a14163`.
+
+| File | SHA-256 |
+|---|---|
+| `recording.json` | `291b8d0d4b02378c241198ae35f6f83aa068c5bd7d76e245666959a8897bc2da` (unchanged) |
+| `field.json` | `030b183021187708ed5f1dfc0a94039a36de6aec4bd663d0b63f9e09e8f4bddc` (unchanged) |
+| `issueLinkType.json` | `3c79242f9cd54bd0d5366a7737087af1d48dafa780ff04c7685e40ba18eca126` (unchanged) |
+| `search-jql-page-1.json` | `261ae799b8e6b58f0a4f23e29b3ebcc370c185a4b39c90d456ec12deef4a4831` |

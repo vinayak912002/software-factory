@@ -478,6 +478,12 @@ def reset_to(worktree: Path, base: str) -> None:
     _git("clean", "--quiet", "--force", "-d", cwd=worktree)
 
 
+def commit_subjects(repo: Path, ref: str = "HEAD") -> list[str]:
+    """The subject line of every commit reachable from ``ref``, newest first."""
+    out = _git("log", "--format=%s", ref, cwd=repo).stdout
+    return [line for line in out.splitlines() if line]
+
+
 def head_message(worktree: Path) -> str:
     """The full message of ``HEAD``, without its trailing newline."""
     return _git("log", "-1", "--format=%B", cwd=worktree).stdout.strip()

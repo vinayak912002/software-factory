@@ -64,6 +64,12 @@ NOTE_SECTIONS_KEY = "sections"
 #: Top-level folders of ``workspace_root`` a bundle may never read from.
 _FORBIDDEN_WORKSPACE_DIRS = frozenset({"holdout", "verifier"})
 
+#: Output lines kept at the end of each failing test-log section (decision 0113).
+LOG_SECTION_TAIL = 30
+
+#: A test-log section header, as ``factory.rpi.test_runner`` writes it.
+_LOG_HEADER = "=== "
+
 _ID_MENTION = re.compile(rf"\b(?:{'|'.join(ID_PREFIXES)})-\d+\b")
 
 JsonObject = dict[str, Any]
@@ -173,6 +179,103 @@ def _app_path_problem(path: str) -> str | None:
     if parts[0] == "holdout":
         return f"task file {path!r} is under holdout/"
     return None
+
+
+#: The keys a bundle starts with, in this order (decision 0113): what the step works
+#: from comes first, then answers, then reference text and logs. Agents read a bundle
+#: from the top, and a planner that stopped at its context limit four times never
+#: reached a ``research_note`` written last. Keys not listed keep their order after these.
+BUNDLE_KEY_ORDER: tuple[str, ...] = (
+    "schema",
+    "step",
+    "run_id",
+    "task",
+    "previous_session",
+    "revision",
+    "critic_findings",
+    "previous_note_problems",
+    "research_note",
+    "plan",
+    "approved_plan",
+    "decisions",
+    "questions",
+    "spec",
+    "design_sections",
+    "engineering_rules",
+    "handoff_records",
+    "test_log",
+)
+
+
+def ordered_bundle(bundle: Mapping[str, Any]) -> JsonObject:
+    """``bundle`` with its keys in :data:`BUNDLE_KEY_ORDER`, the rest after them."""
+    first = {key: bundle[key] for key in BUNDLE_KEY_ORDER if key in bundle}
+    return {**first, **{k: v for k, v in bundle.items() if k not in first}}
+
+
+def has_handoff_content(record: Mapping[str, Any]) -> bool:
+    """True when a §7.8 record holds something to hand on (decision 0113).
+
+    A record with no agent notes, no commit, and no tests (a stopped or failed session
+    that left nothing) is left out of bundles: dozens of them filled a bundle without
+    telling the next session anything.
+    """
+    verified = record.get("verified") or {}
+    notes = record.get("agentNotes") or {}
+    return bool(
+        verified.get("commit")
+        or verified.get("tests")
+        or any(notes.values() if isinstance(notes, Mapping) else ())
+    )
+
+
+def trim_test_log(text: str, tail: int = LOG_SECTION_TAIL) -> str:
+    """The test log with each ``=== check/test`` section cut (decision 0113).
+
+    A section is its opening header, the command's output, and its closing header
+    (``=== <kind> <name>: <result> (...)``). A passing section keeps only its headers. A
+    failing one keeps its last ``tail`` output lines, where cargo and pytest put the
+    failures and the result, plus each ``error`` line of the cut part with the ``-->``
+    location after it (a compile error is printed near the top). Each cut is marked with
+    the number of lines left out. Lines outside sections are kept.
+    """
+    lines = text.splitlines()
+    out: list[str] = []
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        if not line.startswith(_LOG_HEADER):
+            out.append(line)
+            i += 1
+            continue
+        j = i + 1
+        while j < len(lines) and not lines[j].startswith(_LOG_HEADER):
+            j += 1
+        body = lines[i + 1 : j]
+        close = lines[j] if j < len(lines) else None
+        passed = close is not None and close.partition(": ")[2].startswith("pass")
+        keep_from = len(body) if passed else max(0, len(body) - tail)
+        cut = body[:keep_from]
+        errors: list[str] = []
+        if not passed:
+            for k, cut_line in enumerate(cut):
+                if cut_line.startswith("error"):
+                    errors.append(cut_line)
+                    after = cut[k + 1] if k + 1 < len(cut) else ""
+                    if after.lstrip().startswith("-->"):
+                        errors.append(after)
+        out.append(line)
+        if errors:
+            out.append(f"[error lines from the {len(cut)} lines cut below]")
+            out.extend(errors)
+        if cut:
+            note = "; the check passed" if passed else ""
+            out.append(f"[{len(cut)} output line(s) left out{note}]")
+        out.extend(body[keep_from:])
+        if close is not None:
+            out.append(close)
+        i = j + 1
+    return "\n".join(out) + ("\n" if text.endswith("\n") else "")
 
 
 def _json_copy(value: Any, what: str, problems: list[str]) -> Any:
@@ -312,10 +415,11 @@ class BundleBuilder:
             except SpecLookupError as exc:
                 problems.append(f"linked ID: {exc}")
 
-        records = [
+        copies = [
             _json_copy(r, f"handoff record {i}", problems)
             for i, r in enumerate(spec.handoff_records, 1)
         ]
+        records = [r for r in copies if isinstance(r, Mapping) and has_handoff_content(r)]
         previous = (
             _json_copy(spec.previous_session, "the previous session's record", problems)
             if spec.previous_session is not None
@@ -416,7 +520,7 @@ class BundleBuilder:
             problems.append(f"test log {path} does not exist")
             return None
         text = resolved.read_text(encoding="utf-8", errors="replace")
-        return {"path": relative.as_posix(), "text": text}
+        return {"path": relative.as_posix(), "text": trim_test_log(text)}
 
     # --- step additions -----------------------------------------------------------
 
@@ -522,7 +626,7 @@ class BundleBuilder:
     # --- writing ------------------------------------------------------------------
 
     def _write(self, spec: BundleSpec, step: Step, bundle: JsonObject) -> Path:
-        bundle = {"schema": bundle.pop("schema"), "step": step.value, **bundle}
+        bundle = ordered_bundle({**bundle, "step": step.value})
         target = self.bundle_path(spec, step)
         target.parent.mkdir(parents=True, exist_ok=True)
         temp = target.with_name(f".{target.name}.tmp")

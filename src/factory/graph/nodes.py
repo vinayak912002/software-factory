@@ -155,6 +155,7 @@ def make_import_plan_node(
             if run_plan is None:
                 run_plan = import_plan(config.jira.recording_dir, spec_index(), config)
                 write_run_plan(run_plan, config, run_id)
+            commit = commit_plan_to_app(run_plan, config, run_id)  # refuses a used app repo
         except PlanImportError as error:
             emit(
                 PLAN_IMPORT_FAILED_EVENT,
@@ -163,7 +164,6 @@ def make_import_plan_node(
             )
             return {"stage": "jira_import", "status": "failed"}
 
-        commit = commit_plan_to_app(run_plan, config, run_id)
         requests = drift_escalations(run_plan, run_id, spec_index())
         stories: dict[str, StoryState] = {}
         tasks: dict[str, TaskState] = {}

@@ -27,6 +27,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import uuid
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -327,14 +328,41 @@ def render_plan_markdown(run_plan: RunPlan, run_id: str) -> str:
     return "\n".join(lines) + "\n"
 
 
+#: The subject of a run's plan commit; group 1 is the run ID (``commit_plan_to_app``).
+_PLAN_SUBJECT = re.compile(r"^Plan: import Jira project \S+ for run (\S+) \(")
+
+
+def other_runs_in_history(subjects: Sequence[str], run_id: str) -> list[str]:
+    """Run IDs other than ``run_id`` whose plan commit is among ``subjects`` (decision 0116).
+
+    FT-01 run 7 cloned an app repo whose ``main`` held run 6's merged code and built on
+    it. Its own plan commit, made on a rerun, is not counted.
+    """
+    found: list[str] = []
+    for subject in subjects:
+        match = _PLAN_SUBJECT.match(subject)
+        if match and match.group(1) != run_id and match.group(1) not in found:
+            found.append(match.group(1))
+    return found
+
+
 def commit_plan_to_app(run_plan: RunPlan, config: FactoryConfig, run_id: str) -> str | None:
     """Write ``plan/plan.md`` in the app clone and commit only it; nothing is pushed.
 
     Returns the new commit's SHA, or ``None`` when the file is already committed as it is.
     """
-    from factory.graph.worktree import commit_file, ensure_app_clone
+    from factory.graph.worktree import commit_file, commit_subjects, ensure_app_clone
 
     app = ensure_app_clone(config)
+    others = other_runs_in_history(commit_subjects(app), run_id)
+    if others:
+        raise PlanImportError(
+            [
+                f"the app repo's {config.app_default_branch} already holds run "
+                f"{', '.join(others)}'s plan commit; a run must start from an app repo "
+                "no other run has built in (decision 0116)"
+            ]
+        )
     _write_atomic(app / APP_PLAN_PATH, render_plan_markdown(run_plan, run_id).encode("utf-8"))
     message = (
         f"Plan: import Jira project {run_plan.project_key} for run {run_id} "

@@ -45,6 +45,7 @@ from factory.graph.nodes import (
     make_import_plan_node,
 )
 from factory.graph.state import RunState, new_run_state
+from factory.graph.worktree import ensure_app_clone
 from factory.jira import importer
 from factory.jira.importer import (
     APP_PLAN_PATH,
@@ -53,6 +54,7 @@ from factory.jira.importer import (
     RunPlan,
     drift_escalation_id,
     import_plan,
+    other_runs_in_history,
     persist_plan,
     plan_path,
     read_run_plan,
@@ -349,6 +351,37 @@ def test_node_commits_the_rendered_plan_in_the_app_clone(
         APP_PLAN_PATH,
     ]
     assert _git(app, "rev-parse", "--abbrev-ref", "HEAD") == "main"
+
+
+def test_an_app_repo_another_run_built_in_ends_the_run_failed(
+    config: FactoryConfig,
+    session_factory: sessionmaker[Session],
+    engine: Engine,
+    run_id: str,
+) -> None:
+    """Decision 0116: run 7 built on run 6's merged code in the same app repo."""
+    app = ensure_app_clone(config)
+    subject = "Plan: import Jira project SMOKE for run run-6 (9da48c2d1f68)"
+    _git(app, "commit", "--allow-empty", "-q", "-m", subject)
+    events: Events = []
+    update = _node(config, session_factory, events)(_state(run_id))
+    assert update == {"stage": "jira_import", "status": "failed"}
+    assert _count(engine, TaskRow) == 0
+    ((kind, _, data),) = events
+    assert kind == PLAN_IMPORT_FAILED_EVENT
+    assert "already holds run run-6's plan commit" in data["problems"][0]
+    assert not (app / APP_PLAN_PATH).exists()
+
+
+def test_other_runs_in_history_skips_this_run() -> None:
+    subjects = [
+        "TLDR-2: merge story/TLDR-2-x",
+        "Plan: import Jira project TLDR for run b19a (9da48c2d1f68)",
+        "Plan: import Jira project TLDR for run c30f (324abc31982e)",
+        "Plan: import Jira project TLDR for run b19a (9da48c2d1f68)",
+    ]
+    assert other_runs_in_history(subjects, "c30f") == ["b19a"]
+    assert other_runs_in_history(subjects[2:3], "c30f") == []
 
 
 def _fail() -> RunPlan:
