@@ -112,4 +112,6 @@ _(Filled in as E0 builds them)_
 _(Added the first time each mistake recurs)_
 
 - Do not edit files with Python scripts in a Bash heredoc when the replaced text holds `\n`, `\s`, or quotes: the escapes change between shell, Python, and the file, the match silently fails, or a literal newline lands in the code. Use the Edit tool, or a script file written with Write. Check that each such edit applied (E4-S4-T2: a regex split over two lines, two missed replacements).
+- A rerun replays saved rounds by number. After changing stage-4 or RPI routing in the middle of a run, move the rounds the old path made past the changed point into `tests/<story>/superseded/` (decision 0108), together with any answer given to a stop the new path will not reach. Otherwise stale rounds stand in for live ones (FT-01 run 6: #9, #10).
+- `git stash`/`stash pop` (with `core.autocrlf=true`) rewrites the stashed files with CRLF. For a "fails without the fix" check, back the file up with `cp` and edit the bytes instead (E4-S4-T2).
 - On Windows, Python's `write_text` and `open(..., "w")` write CRLF. Scripts that edit repository files must write bytes or pass `newline="\n"`. Before committing, check that `git diff` shows only the intended lines, and that no changed file contains a CR LF pair (E2-S6-T1 mutation script; E2-S7-T1 edits).

@@ -7,9 +7,62 @@
 | E2 | Done | 13 of 13 |
 | E3 | Done | 13 of 13 |
 | E4 | In progress | 7 of 11 |
-| E5 | Not started | 0 of 6 |
+| E5 | Not started | 0 of 9 |
 
 Next task: E4-S4-T2
+
+---
+
+## 2026-11-28 · E4-S4-T2 · FT-01 run 6 continued; plan change E5-S6 · In progress
+
+- **Commit:** see the "E4-S4-T2 in progress: FT-01 run 6 fixes, context summaries, plan story E5-S6" commit. The owner OK'd it.
+- **Run 6** (`b19a1ff6-…`):
+  - **Progress.** TLDR-6's locked tests were reopened (#7), rewritten, fixed by review (unbound mockito mocks), and locked again. TLDR-7 got through research, plan, critique, and into implementation.
+  - **Where it stops.** It is waiting on **#14** (`STUCK-CONFLICT`, escalation `2979f0aa-…`). BR-25 asks for a "10-second connection and read timeout", but reqwest 0.12's blocking builder has no `read_timeout`.
+    - Claude suggested `connect_timeout(10s)` + `timeout(10s)`.
+    - **The owner chose that option.** It was posted on #14 and the issue was closed, so the next resume picks it up.
+  - **Spend:** about 0.56 USD of the 5 USD cap.
+  - **Issues answered on the owner's behalf, with the owner's OK:** #7 (`reopen-tests:`), #8, #9, #10, #12, #13. All are closed.
+- **Fixes, each with its decision:**
+  - **0106, guard.** `sed -i -e '<script>'` no longer treats the script as a file. A false `STUCK-POLICY` (#8) came from it.
+  - **0107, stage 4.** An answer to a guard-stopped writer whose round still committed tests sends those tests to a fresh review, not a new writer round.
+  - **0108, stage 4.** Writer rounds set aside in `tests/<story>/superseded/` keep their numbers, so records and costs never collide. Run 6's stale rounds 5–7 and the #9 answer were moved there.
+  - **0109, builder image.** The image installs `ripgrep`.
+    - Without it, the SDK's `glob` falls back to Python's recursive glob, which follows folder links.
+    - The critic hung at 100% CPU until the 900 s timeout (py-spy stack, run by the owner).
+  - **0110, owner's rule.**
+    - `limits.context_restarts: null` means no cap. The local `factory.yaml` and the example set it.
+    - A context-stopped session writes its own compressed summary. It is one extra model call on a plain-text transcript, with long parts cut to 3 000 characters.
+    - The summary goes to the next session as `previous_session.contextSummary`, in RPI steps and in the stage-4 writer.
+    - Three fixes were needed before it worked in the container:
+      - use the conversation's own agent ("Agent not initialized");
+      - no tool history ("thinking block bound to a different conversation");
+      - log failures to the session log.
+    - **A saved summary has not been seen in a real run yet.** The Rust image with the last fix was ready only at 09:42 UTC.
+  - **0111, plan change.** New story E5-S6:
+    - T1: `factory run` and a `factory.run.control` core;
+    - T2: `factory serve` with a versioned read API at `/api/v1`, OpenAPI, and SSE events;
+    - T3: a control API mirrored to GitHub.
+
+    It is dashboard-ready: the database is the only source of truth, and every action goes through one core. E5 now has 9 tasks.
+- **FT-01 harness** (`test_ft01_input_pack.py`):
+  - A task whose reopen has been re-locked is sent back to `build` once.
+  - `run_task` replays past escalations answered earlier, using `resume_task` with the recorded answer.
+  - Only a task's newest open escalation is resumed. Older ones are recorded if answered: #13's open row crashed the last process with `ResumeError`.
+- **Checks:**
+  - full `uv run pytest tests/unit` → **2011 passed**, before 0110's last three fixes;
+  - after those fixes, the files they touch: `test_context_limit.py` (48), `test_review_tests_node.py` (27), `test_hooks.py`, `test_reopen_tests.py`;
+  - the builder image tests: 11;
+  - `ruff`, `ruff format --check`, and strict `mypy src/` are clean, and strict mypy on the harness is clean.
+- **Notes for the next session:**
+  - #14 is answered. Start Docker, `llm-proxy`, and Langfuse. The images are already current. Then resume:
+    `FACTORY_FT01_RUN_ID=b19a1ff6-b34b-40ea-ada9-2beb27f25d01 FACTORY_TEST_FT01_INPUT=1 uv run --env-file .env pytest tests/fault_injection/test_ft01_input_pack.py -s`
+  - At the next `context_limit` stop, check that `critique-<n>.json` (or the step's file) has `result.context_summary`. If it does not, read `context summary` in the newest `logs/sessions/*.log`.
+  - **Known, not fixed:**
+    - The diagnosis bundle lists Windows host paths for its read-only folders, which the container cannot open.
+    - `get_section` on a top-level heading returns a whole document (about 55 000 characters).
+    - `perl -pi` (a bundled `-i`) is not seen as an in-place edit by the guard (0106).
+  - **Run the full unit suite first.** Its last run after 0110's final fixes was stopped by Claude Code for low system memory, not by a test failure. The owner OK'd the commit without it.
 
 ---
 

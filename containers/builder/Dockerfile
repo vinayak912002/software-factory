@@ -31,10 +31,12 @@ FROM python:3.12.12-slim-trixie@sha256:f3fa41d74a768c2fce8016b98c191ae8c1bacd8f1
 ARG NODE_MAJOR=24
 
 # System tools: git for the worktree, tmux for the OpenHands terminal tool (it falls back
-# to a plain subprocess terminal without it), and Node.js 24 LTS from NodeSource.
+# to a plain subprocess terminal without it), ripgrep for the SDK's glob and grep tools
+# (decision 0109: their Python fallback follows folder links, so a recursive glob near "/"
+# loops through /proc for ever), and Node.js 24 LTS from NodeSource.
 RUN set -eux; \
     apt-get update; \
-    apt-get install -y --no-install-recommends ca-certificates curl gnupg git tmux; \
+    apt-get install -y --no-install-recommends ca-certificates curl gnupg git tmux ripgrep; \
     install -d -m 0755 /etc/apt/keyrings; \
     curl -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key \
         | gpg --dearmor -o /etc/apt/keyrings/nodesource.gpg; \

@@ -530,11 +530,33 @@ def _terminal_writes(step: ShellStep) -> list[tuple[str, bool]]:
     elif name in {"sed", "perl"} and any(
         a == "-i" or a.startswith(("-i", "--in-place")) for a in args
     ):
-        script_given = any(a in {"-e", "-f", "--expression", "--file"} for a in args)
-        writes += [(p, False) for p in (operands if script_given else operands[1:])]
+        script_given = any(a in _SCRIPT_OPTIONS for a in args)
+        files = _operands(_drop_option_values(args, _SCRIPT_OPTIONS))
+        writes += [(p, False) for p in (files if script_given else files[1:])]
     elif name == "git" and args:
         writes += _git_writes(args)
     return writes
+
+
+# sed's and perl's options whose next argument is a script or a script file, not a file
+# to edit (decision 0106).
+_SCRIPT_OPTIONS = frozenset({"-e", "-f", "--expression", "--file"})
+
+
+def _drop_option_values(args: Sequence[str], options: frozenset[str]) -> list[str]:
+    """``args`` without the argument that follows each of ``options`` (before ``--``)."""
+    result: list[str] = []
+    skip = after_dashes = False
+    for arg in args:
+        if skip:
+            skip = False
+            continue
+        if arg == "--":
+            after_dashes = True
+        elif not after_dashes and arg in options:
+            skip = True
+        result.append(arg)
+    return result
 
 
 _GIT_TREE_COMMANDS = frozenset(

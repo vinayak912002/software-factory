@@ -36,6 +36,8 @@ This plan covers all six epics for building the software factory. Each task is s
 | FT-13 passes | E4-S1-T2 |
 | FT-01 to FT-15 all pass | E5-S1-T2 |
 | Scorecard generated | E5-S2-T1 |
+| The factory runs a cycle with no Claude session (`factory run`) | E5-S6-T1 (plan change, decision 0111) |
+| One versioned API serves every view and action a dashboard needs | E5-S6-T2, E5-S6-T3 (plan change, decision 0111) |
 
 ---
 
@@ -1156,6 +1158,80 @@ This plan covers all six epics for building the software factory. Each task is s
   - [ ] Update `CLAUDE.md`: commands section, conventions, layout, lessons learned
   - [ ] Write `README.md`: local-first setup on the owner's machine (decision 0008): prerequisites (Docker Desktop, uv, Python 3.12), PostgreSQL 17 as a local Windows service with the `factory` and `langfuse` databases, `pg_hba.conf`, and firewall rule (decision 0015), `docker compose up` for Langfuse and the LLM proxy, running the factory in `host` mode and (if supported) in `container` mode, first run, fault-suite usage
   - [ ] Final check: `uv run ruff check src/` and `uv run mypy src/` pass; all tests pass
+
+---
+
+### E5-S6. The factory runs by itself, behind one API (plan change, decision 0111)
+
+The owner starts, watches, and answers a run without Claude and without the test harness. Every view and every action a later frontend dashboard needs goes through one versioned local API backed by the database. The CLI and the GitHub answer flow use the same core, so a dashboard is only a client: it adds no logic of its own.
+
+#### E5-S6-T1. `factory run`: the run driver in the package
+- **Goal:** `factory run [<pack-dir>] [--run-id <uuid>]` starts a run, or resumes one, and drives the stage graph to the go or no-go gate by itself. It waits for owner answers (plan approvals, escalations, `reopen-tests:`, stage-4 answers, release) and resumes after each one, with no Claude session and no pytest.
+- **Files:**
+  - `src/factory/run/driver.py`, with the logic moved from `tests/fault_injection/test_ft01_input_pack.py`: `drive`, the answer loops, `relocked_tasks`, and the replay past answered escalations;
+  - `src/factory/run/control.py`, the core both the CLI and the API call;
+  - `src/factory/cli.py` (`run`);
+  - `tests/unit/test_run_driver.py`;
+  - the FT-01 harness, reduced to a thin caller of the driver.
+- **Done when:**
+  - `uv run pytest tests/unit/test_run_driver.py` passes. Scripted agents cover start, a plan approval, a task answer, a stage-4 answer, a reopen, a restart mid-run (it resumes from the database and the checkpoints), and the gate.
+  - FT-01 on the input pack runs through `factory run`.
+  - The driver keeps no state outside PostgreSQL and the run folder.
+- **Depends on:** E4-S4-T2
+- **Brief sections:** 7.1, 7.10, 7.16
+- **Subtasks:**
+  - [ ] Move the harness driver and resume logic into `factory.run`, with real runners chosen from `factory.yaml`.
+  - [ ] Add `control.py` as the only entry points: `start_run`, `resume_run`, `stop_run`, `pending_actions(run)`, `answer(action_id, text, author)`. `answer` uses the same validation as `poll.parse_answer`. Every later surface calls these.
+  - [ ] Add `factory run` and `factory answer <action-id> "<text>"`, the latter as a non-GitHub answer path for the owner.
+  - [ ] Move the run's own spend cap from the harness into config or a flag (owner decides the name).
+  - [ ] Unit tests with scripted agents; FT-01 rerun through the CLI.
+
+#### E5-S6-T2. Factory service with a read API
+- **Goal:** One long-running local service (`factory serve`) runs the driver for active runs and serves a versioned JSON API at `/api/v1`. That API is what a future dashboard reads.
+- **Files:**
+  - `src/factory/service/app.py`, `api_models.py`, and `queries.py` (read-only SQL over `runs`, `stories`, `tasks`, `events`, `costs`, `escalations`, `plan_reviews`, `session_records`);
+  - `containers/factory/Dockerfile`, replacing the stub;
+  - a `docker-compose.yml` service;
+  - `tests/unit/test_service_read_api.py`.
+- **Done when:**
+  - `uv run pytest tests/unit/test_service_read_api.py` passes.
+  - The OpenAPI schema is served at `/api/v1/openapi.json`.
+  - These endpoints return the same numbers as the database:
+    - `GET /api/v1/runs`;
+    - `/runs/{id}`: stage, status, stories, tasks, spend against the cap;
+    - `/runs/{id}/timeline`;
+    - `/runs/{id}/pending`: the owner actions, with their GitHub links;
+    - `/runs/{id}/costs`: by story, task, role, and tier;
+    - `/runs/{id}/sessions/{name}`: the handoff record and the trace link;
+    - `/runs/{id}/evidence`.
+  - `GET /api/v1/runs/{id}/events` streams new `events` rows as server-sent events.
+- **Depends on:** E5-S6-T1, E5-S3-T1 (shares its metrics code)
+- **Brief sections:** 7.11, 7.16
+- **Subtasks:**
+  - [ ] Owner decisions before building: the web framework (a new dependency), the port, local-only binding, and how the API authenticates.
+  - [ ] Add a query layer shared with `factory status` (E5-S3-T1), so the CLI and the API cannot disagree.
+  - [ ] Add response models with a schema version. Field names are stable, and new fields are only ever added.
+  - [ ] Add the event stream from `events`, using the existing `observer` seam of `database_event_sink`.
+  - [ ] Unit tests on a seeded database; the service container starts and passes a health check.
+
+#### E5-S6-T3. Control API: start, stop, and answer from one place
+- **Goal:** Everything the owner does today in the terminal or on GitHub can also be done through the API. A dashboard then centralizes the whole run: start, resume, stop, approve a plan, answer an escalation, reopen tests, and give the go or no-go.
+- **Files:**
+  - `src/factory/service/actions.py`, calling `factory.run.control`;
+  - `tests/unit/test_service_actions.py`;
+  - user manual: a new section on the service and API.
+- **Done when:**
+  - `uv run pytest tests/unit/test_service_actions.py` passes.
+  - Each `POST` (`/runs`, `/runs/{id}/resume`, `/runs/{id}/stop`, `/actions/{id}/answer`) gives the same database rows, decision files, and Jira and GitHub effects as the GitHub path.
+  - An answer given in one channel closes the action in the other: the GitHub issue gets the answer as a comment, and is closed.
+  - A wrong form is refused, with the expected form in the response.
+- **Depends on:** E5-S6-T2
+- **Brief sections:** 7.10, 7.16
+- **Subtasks:**
+  - [ ] Owner decisions before building: who may answer through the API (owner only, release approver for releases), and whether GitHub stays the record of answers.
+  - [ ] Add idempotent actions: the same answer twice is one answer, and a different second answer is refused (as `record_answer` does).
+  - [ ] Mirror answers between the API and GitHub.
+  - [ ] Unit tests for every action kind and its refusals; the user manual's new section.
 
 ---
 

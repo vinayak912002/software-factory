@@ -202,6 +202,8 @@ class ExecutionOutcome(BaseModel):
     context_window: int | None = Field(default=None, ge=0)
     #: Times the session was reminded to call ``finish`` (decision 0079).
     finish_reminders: int = Field(default=0, ge=0)
+    #: The session's compressed summary after a context stop (decision 0110).
+    context_summary: str | None = None
 
 
 class SessionExecutor(Protocol):
@@ -603,10 +605,87 @@ def run_agent(request: ExecutionRequest, agent: Agent, workspace: Path) -> Execu
     except ConversationRunError as error:
         run_error = error
     try:
+        # Decision 0110: a session the context limit ended writes its own compressed
+        # summary first, so its cost is in the metrics read below.
+        summary = summarize_context(conversation, agent) if guard.fired else None
         outcome = outcome_from_conversation(conversation, request.output_schema, run_error, guard)
-        return outcome.model_copy(update={"finish_reminders": reminders})
+        return outcome.model_copy(
+            update={"finish_reminders": reminders, "context_summary": summary}
+        )
     finally:
         conversation.close()
+
+
+#: The request for the summary a context-stopped session hands on (decision 0110).
+CONTEXT_SUMMARY_REQUEST = (
+    "STOP. Your context limit is reached and this session ends now; a fresh session of "
+    "the same role carries on with your task. Do not call any tool. Reply with plain text "
+    "only: a compressed summary for that session, at most 300 words, in these parts:\n"
+    "1. Read: each file, spec rule, or section you already read, and the one fact from it "
+    "that matters (no quotes longer than one line).\n"
+    "2. Found: your conclusions so far, with the spec IDs or files they rest on.\n"
+    "3. Left: what is still to check or do, in order.\n"
+    "4. Avoid: calls that cost much context or failed (for example a whole document "
+    "section or a search outside /workspace), so the next session does not repeat them."
+)
+#: The longest summary kept; a longer reply is cut (decision 0110).
+CONTEXT_SUMMARY_MAX_CHARS = 4000
+#: Each message's text in the summary call's transcript is cut to this (decision 0110).
+TRANSCRIPT_PART_MAX_CHARS = 3000
+
+
+def session_transcript(messages: Sequence[Any]) -> str:
+    """The session's messages as one plain-text transcript, each part cut short.
+
+    Plain text, so the summary call carries no tool calls and no signed thinking blocks,
+    which the provider refuses outside the session's own calls (decision 0110).
+    """
+    from openhands.sdk.llm import TextContent
+
+    lines: list[str] = []
+    for message in messages:
+        text = "\n".join(p.text for p in message.content if isinstance(p, TextContent)).strip()
+        if len(text) > TRANSCRIPT_PART_MAX_CHARS:
+            cut = len(text) - TRANSCRIPT_PART_MAX_CHARS
+            text = f"{text[:TRANSCRIPT_PART_MAX_CHARS]}\n[... {cut} more characters]"
+        label = message.role if message.role != "tool" else f"tool result ({message.name})"
+        if text:
+            lines.append(f"## {label}\n{text}")
+        for call in message.tool_calls or []:
+            arguments = str(call.arguments)[:500]
+            lines.append(f"## {message.role} calls {call.name}\n{arguments}")
+    return "\n\n".join(lines)
+
+
+def summarize_context(conversation: Any, agent: Agent) -> str | None:
+    """The session's compressed summary of its own work, by one model call with no tools.
+
+    The call gets the session as a plain-text transcript (:func:`session_transcript`)
+    plus :data:`CONTEXT_SUMMARY_REQUEST` in one user message; the session's window still
+    has room, since the context guard stops at a fraction of it and long parts are cut.
+    ``None`` when the call fails or gives no text: the fresh session then starts from
+    the handoff record alone (decision 0110).
+    """
+    from openhands.sdk.event.base import LLMConvertibleEvent
+    from openhands.sdk.llm import Message, TextContent
+
+    try:
+        events = [e for e in conversation.state.events if isinstance(e, LLMConvertibleEvent)]
+        transcript = session_transcript(LLMConvertibleEvent.events_to_messages(events))
+        prompt = f"Your session so far:\n\n{transcript}\n\n---\n\n{CONTEXT_SUMMARY_REQUEST}"
+        # The conversation's own agent: the one passed in may be an uninitialized copy,
+        # as it was in the builder container. Its LLM, so the cost is the session's.
+        live = getattr(conversation, "agent", None) or agent
+        response = live.llm.completion([Message(role="user", content=[TextContent(text=prompt)])])
+        parts = response.message.content or []
+        text = "\n".join(p.text for p in parts if isinstance(p, TextContent)).strip()
+    except Exception as error:  # the summary is a help, never a reason to fail the session
+        # The session log (stderr) says why, since nothing else does.
+        logger.warning("context summary failed: %s: %s", type(error).__name__, error)
+        return None
+    if not text:
+        logger.warning("context summary: the reply had no text")
+    return text[:CONTEXT_SUMMARY_MAX_CHARS] or None
 
 
 class InProcessExecutor:
@@ -867,6 +946,7 @@ class OpenHandsAgentRunner:
             stop_reason=stop_reason(outcome),
             context_tokens=outcome.context_tokens,
             context_window=outcome.context_window,
+            context_summary=outcome.context_summary if outcome.context_limited else None,
         )
 
     def _context_events(

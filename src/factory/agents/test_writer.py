@@ -375,6 +375,23 @@ def session_path(config: FactoryConfig, run_id: str, story_key: str, attempt: in
     return config.story_tests_dir(run_id, story_key) / f"write-{attempt}.json"
 
 
+SUPERSEDED_DIR = "superseded"
+_WRITE_FILE = re.compile(r"^write-(\d+)\.json$")
+
+
+def superseded_rounds(config: FactoryConfig, run_id: str, story_key: str) -> frozenset[int]:
+    """Writer round numbers set aside in ``tests/<story>/superseded/`` (decision 0108).
+
+    The stage-4 walk never reuses these numbers: their sessions keep their records and
+    costs, and a fresh round takes the next free number.
+    """
+    folder = config.story_tests_dir(run_id, story_key) / SUPERSEDED_DIR
+    if not folder.is_dir():
+        return frozenset()
+    found = (_WRITE_FILE.match(p.name) for p in folder.iterdir())
+    return frozenset(int(m.group(1)) for m in found if m)
+
+
 def read_story_tests(
     config: FactoryConfig, run_id: str, story_key: str, attempt: int = 1
 ) -> StoryTests | None:
@@ -614,6 +631,7 @@ __all__ = [
     "SESSION_EVENT",
     "SESSION_STARTED_EVENT",
     "STEP",
+    "SUPERSEDED_DIR",
     "TESTS_CHECK_FAILED_EVENT",
     "TESTS_WRITTEN_EVENT",
     "StoryTestSpec",
@@ -628,5 +646,6 @@ __all__ = [
     "result_path",
     "session_path",
     "story_bundle",
+    "superseded_rounds",
     "write_story_tests",
 ]

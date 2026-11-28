@@ -110,8 +110,10 @@ class LimitsConfig(_Section):
     #: step (decision 0039).
     context_fraction: float = Field(default=CONTEXT_FRACTION_DEFAULT, gt=0, le=1)
     #: Context restarts allowed per step; the next one escalates with ``STUCK-LIMIT``.
-    #: They do not use up ``attempts_per_check``.
-    context_restarts: int = Field(default=CONTEXT_RESTARTS_DEFAULT, ge=0)
+    #: They do not use up ``attempts_per_check``. ``null`` = no cap (decision 0110): the
+    #: step restarts, with the stopped session's summary, until it is done; the task
+    #: budget, the story clock, and the stall watchdog still bound it.
+    context_restarts: int | None = Field(default=CONTEXT_RESTARTS_DEFAULT, ge=0)
 
 
 class Prices(_Section):

@@ -297,6 +297,8 @@ def test_edit_reads_patches(area: Path) -> None:
     "command",
     [
         "sed -i 's/a/b/' src/other.py",
+        f"sed -i -e 's/a/b/' {PLAN_FILE} src/other.py",
+        "sed -i -f /bundle/x.sed src/other.py",
         "tee src/other.py < /dev/null",
         "cp src/domain/a.py src/other.py",
         "mv src/domain/a.py src/other.py",  # the source leaves the plan's folder too
@@ -324,6 +326,10 @@ def test_edit_reads_shell_writes(area: Path, command: str) -> None:
         "cargo build 2>&1 | tail -n 20",
         "grep -rn x src > /dev/null",
         f"sed -i 's/a/b/' {PLAN_FILE}",
+        # Decision 0106: a script after -e is not a file (FT-01 run 6's false block).
+        f"sed -i -e '22s/let server/let mut server/' -e '48s/a/b/' {PLAN_FILE}",
+        f"sed -i --expression 's/a b/c/' {PLAN_FILE}",
+        f"perl -i -p -e 's/a b/c/' {PLAN_FILE}",
         "mkdir -p src/domain",  # a parent folder of a plan file
         f"git checkout -- {PLAN_FILE}",
         "git status && git diff",

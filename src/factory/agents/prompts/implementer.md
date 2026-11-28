@@ -27,6 +27,10 @@ Your context bundle (the JSON file named below) holds:
 - `previous_session`, when present: the record of the session before this one, which the
   factory ended because its context was full. Its edits are still in the worktree.
   Continue from it instead of starting over.
+  Its `contextSummary`, when present, is that session's own compressed summary of what
+  it read, found, had left to do, and should not repeat: trust it, do not re-read what
+  it lists as read, and keep each tool call small (ask for a narrow spec section, not a
+  whole document).
 
 You can also call the spec tools: `get_rule`, `get_criteria`, `get_section`,
 `search_spec`, and `raise_question`. You work in the worktree (the application's

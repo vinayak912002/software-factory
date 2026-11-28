@@ -755,7 +755,7 @@ def test_the_prompt_says_read_only_and_accepts_public_api_unit_tests() -> None:
 # --- context restarts in stage 4 (decision 0100) -----------------------------------------
 
 
-def out_of_context(edits: Mapping[str, str | None]) -> FakeSession:
+def out_of_context(edits: Mapping[str, str | None], summary: str | None = None) -> FakeSession:
     """A writer round the context guard stopped, after it wrote ``edits``."""
     result = SessionResult(
         status=SessionStatus.STOPPED,
@@ -763,6 +763,7 @@ def out_of_context(edits: Mapping[str, str | None]) -> FakeSession:
         stop_reason="context_limit",
         context_tokens=46000,
         context_window=90000,
+        context_summary=summary,
     )
     return FakeSession(result, edits=dict(edits))
 
@@ -795,6 +796,30 @@ def test_a_context_stop_is_continued_not_rejected(
     previous = calls[1].bundle["previous_session"]
     assert previous["attempt"] == 1 and previous["files"] == [TEST_FILE]
     assert "revision" not in calls[1].bundle  # a continuation carries no findings
+
+
+def test_a_continuation_carries_the_stopped_rounds_summary(
+    config: FactoryConfig,
+    session_factory: sessionmaker[Session],
+    index: SpecIndex,
+    run_id: str,
+) -> None:
+    # Decision 0110: the round's own summary goes to the next round as contextSummary.
+    state = imported(config, session_factory, index, run_id)
+    summary = "Wrote AC-001 and AC-002 tests; AC-003 left."
+    stage4 = Stage4(
+        {
+            (STORY, Role.TEST_WRITER, 1): out_of_context(
+                {TEST_FILE: source_with_tests(HALF)}, summary
+            ),
+            (STORY, Role.TEST_WRITER, 2): wrote(),
+            (STORY, Role.TEST_REVIEWER, 1): verdict("approve"),
+        }
+    )
+    run_node(stage4, config, session_factory, index, state)
+    calls = [c for r in stage4.runners for c in r.calls if c.role == Role.TEST_WRITER]
+    assert calls[1].bundle is not None
+    assert calls[1].bundle["previous_session"]["contextSummary"] == summary
 
 
 def test_a_continuation_that_adds_nothing_still_owns_the_carried_files(
@@ -935,6 +960,68 @@ def test_an_answer_to_rejected_tests_starts_a_rewrite_with_it_as_the_finding(
     assert writer[0].bundle["revision"]["findings"] == [
         {"cites": OWNER_ANSWER_CITE, "text": "Keep BR-03's error text as written."}
     ]
+
+
+def test_an_answer_sends_tests_a_guard_stopped_writer_committed_to_review(
+    config: FactoryConfig,
+    session_factory: sessionmaker[Session],
+    index: SpecIndex,
+    run_id: str,
+    engine: Engine,
+) -> None:
+    # Decision 0107 (FT-01 run 6): the edit guard blocked one writer command, but the
+    # round still committed its tests. The answer gives them a fresh review, no rewrite.
+    blocked = SessionResult(
+        status=SessionStatus.DONE,
+        model="fake-model",
+        agent_notes={"summary": f"Wrote {TEST_FILE}."},
+        guard_blocks=[{"guard": "edit", "rule": "outside-plan", "reason": "x is not a file"}],
+    )
+    scripts: dict[tuple[str, Role, int], SessionResult | FakeSession] = {
+        (STORY, Role.TEST_WRITER, 1): FakeSession(blocked, {TEST_FILE: source_with_tests()}),
+    }
+    state = imported(config, session_factory, index, run_id)
+    first = run_node(Stage4(scripts), config, session_factory, index, state)
+    assert first["stories"][STORY]["status"] == "escalated"
+    assert escalation_of(engine).stop_code == StopCode.POLICY.value
+    answer(config, session_factory, run_id, engine, "The block was a guard bug; keep them.")
+
+    again = Stage4({(STORY, Role.TEST_REVIEWER, 1): verdict("approve")})
+    final = run_node(again, config, session_factory, index, state)
+    assert final["stories"][STORY]["tests_status"] == "approved"
+    calls = [c for r in again.runners for c in r.calls]
+    assert [c.role for c in calls] == [Role.TEST_REVIEWER]
+    assert calls[0].bundle is not None
+    assert calls[0].bundle["owner_answers"][0]["answer"] == "The block was a guard bug; keep them."
+
+
+def test_a_superseded_round_number_is_not_reused(
+    config: FactoryConfig,
+    session_factory: sessionmaker[Session],
+    index: SpecIndex,
+    run_id: str,
+) -> None:
+    # Decision 0108: a round set aside in superseded/ keeps its number (its record and
+    # cost rows stay), so the fresh round takes the next free one.
+    from factory.agents.test_writer import SUPERSEDED_DIR, result_path, superseded_rounds
+
+    folder = config.story_tests_dir(run_id, STORY) / SUPERSEDED_DIR
+    folder.mkdir(parents=True)
+    (folder / "write-1.json").write_text("{}", encoding="utf-8")
+    (folder / "result-1.json").write_text("{}", encoding="utf-8")
+    assert superseded_rounds(config, run_id, STORY) == frozenset({1})
+
+    state = imported(config, session_factory, index, run_id)
+    stage4 = Stage4(
+        {
+            (STORY, Role.TEST_WRITER, 1): wrote(),
+            (STORY, Role.TEST_REVIEWER, 1): verdict("approve"),
+        }
+    )
+    final = run_node(stage4, config, session_factory, index, state)
+    assert final["stories"][STORY]["tests_status"] == "approved"
+    assert result_path(config, run_id, STORY, 2).is_file()
+    assert not result_path(config, run_id, STORY, 1).is_file()
 
 
 def test_a_second_escalation_after_an_answer_has_its_own_id(

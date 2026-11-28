@@ -130,10 +130,21 @@ def test_context_limits_default_to_half_the_window_and_two_restarts(tmp_path: Pa
     assert config.limits.context_restarts == CONTEXT_RESTARTS_DEFAULT == 2
 
 
-@pytest.mark.parametrize("path", [TEMPLATE, SMOKE_CONFIG], ids=["example", "smoke"])
-def test_shipped_configs_set_the_context_limits(path: Path) -> None:
+@pytest.mark.parametrize(
+    ("path", "restarts"), [(TEMPLATE, None), (SMOKE_CONFIG, 2)], ids=["example", "smoke"]
+)
+def test_shipped_configs_set_the_context_limits(path: Path, restarts: int | None) -> None:
+    # The example carries the owner's rule (decision 0110): no cap on context restarts.
     limits = yaml.safe_load(path.read_text(encoding="utf-8"))["limits"]
-    assert limits["context_fraction"] == 0.5 and limits["context_restarts"] == 2
+    assert limits["context_fraction"] == 0.5 and limits["context_restarts"] == restarts
+
+
+def test_null_context_restarts_means_no_cap(tmp_path: Path) -> None:
+    data = yaml.safe_load(TEMPLATE.read_text(encoding="utf-8"))
+    data["limits"]["context_restarts"] = None
+    path = tmp_path / "factory.yaml"
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    assert load_config(path, environ=ENV).limits.context_restarts is None
 
 
 @pytest.mark.parametrize(
@@ -255,7 +266,8 @@ def test_at_exactly_the_limit_the_session_stops_after_that_step(tmp_path: Path) 
     assert outcome.status == SessionStatus.STOPPED and outcome.context_limited
     assert stop_reason(outcome) == STOP_CONTEXT_LIMIT
     assert (outcome.context_tokens, outcome.context_window) == (LIMIT, WINDOW)
-    assert _calls(agent) == 3  # no model call after the one that reached the limit
+    # No agent step after the one that reached the limit; one summary call (decision 0110).
+    assert _calls(agent) == 4
     # The step that reached the limit still ran its tool call to the end.
     thinks = [c for c in outcome.tool_calls if c["tool"] == "think"]
     assert len(thinks) == 3 and all(c["status"] == "ok" for c in thinks)
@@ -265,7 +277,7 @@ def test_the_fraction_comes_from_the_request(tmp_path: Path) -> None:
     agent = _agent([_think(0), _think(1), _finish(2)], [100_000, 250_000, 260_000])
     outcome = run_agent(_request(fraction=0.25), agent, tmp_path)
     assert outcome.context_limited and outcome.context_tokens == 250_000
-    assert _calls(agent) == 2
+    assert _calls(agent) == 3  # two steps, then the summary call (decision 0110)
 
 
 def test_a_session_that_finishes_on_the_step_that_reached_the_limit_is_done(
@@ -439,7 +451,8 @@ def chain_config(tmp_path: Path, pack: Path, **limits: Any) -> FactoryConfig:
 
 @pytest.fixture
 def config(tmp_path: Path, pack: Path) -> FactoryConfig:
-    return chain_config(tmp_path, pack)
+    # A cap of 2, so the cap tests below have one; the example has none (decision 0110).
+    return chain_config(tmp_path, pack, context_restarts=2)
 
 
 def worktree_dirs(config: FactoryConfig) -> tuple[Path, Path]:
@@ -700,7 +713,7 @@ def test_a_context_stop_is_not_reminded(tmp_path: Path) -> None:
     agent = _agent([_think(0), _think(1), _finish(2)], [100_000, LIMIT, LIMIT])
     outcome = run_agent(_request(), agent, tmp_path)
     assert outcome.context_limited and outcome.finish_reminders == 0
-    assert _calls(agent) == 2
+    assert _calls(agent) == 3  # two steps, then the summary call (decision 0110)
 
 
 def finish_called_in(outcome: Any) -> bool:
@@ -732,3 +745,110 @@ def test_runner_writes_no_reminder_event_without_a_reminder(
     url, _state = proxy
     _result, events, _executor = _run(url, prompts, ExecutionOutcome(status=SessionStatus.DONE))
     assert FINISH_REMINDER_EVENT not in [e[0] for e in events]
+
+
+# --- the stopped session's own summary (decision 0110) ------------------------------------
+
+
+SUMMARY = "Read: BR-01 (cache TTL is 7 days). Found: plan step 2 misses AC-003. Left: AC-004."
+
+
+def test_a_context_stop_asks_the_session_for_its_summary(tmp_path: Path) -> None:
+    from factory.agents.openhands_runner import CONTEXT_SUMMARY_REQUEST
+
+    agent = _agent(
+        [_think(0), _think(1), _think(2), _reply(SUMMARY)], [100_000, 300_000, LIMIT, LIMIT]
+    )
+    outcome = run_agent(_request(), agent, tmp_path)
+    assert outcome.status == SessionStatus.STOPPED and outcome.context_limited
+    assert outcome.context_summary == SUMMARY
+    assert _calls(agent) == 4  # the three steps, then the one summary call
+    llm = agent.llm
+    assert isinstance(llm, SizedLLM)
+    sent = json.dumps([m.model_dump(mode="json") for m in llm._last_messages], default=str)
+    assert CONTEXT_SUMMARY_REQUEST[:40] in sent and "step 2" in sent  # whole history
+
+
+def test_a_failed_summary_call_leaves_no_summary(tmp_path: Path) -> None:
+    # No scripted reply is left for the summary call: the TestLLM raises.
+    agent = _agent([_think(0), _think(1), _think(2)], [100_000, 300_000, LIMIT])
+    outcome = run_agent(_request(), agent, tmp_path)
+    assert outcome.context_limited and outcome.context_summary is None
+
+
+def test_a_session_under_the_limit_writes_no_summary(tmp_path: Path) -> None:
+    agent = _agent([_think(0), _finish(1)], [1, 2])
+    outcome = run_agent(_request(), agent, tmp_path)
+    assert outcome.context_summary is None and _calls(agent) == 2
+
+
+def test_the_summary_reaches_the_fresh_sessions_bundle(
+    config: FactoryConfig, index: SpecIndex
+) -> None:
+    from factory.rpi.nodes import CONTEXT_SUMMARY_KEY
+
+    stopped = ctx_stop().model_copy(update={"context_summary": SUMMARY})
+    run = Run(config, index, scripts(research=[stopped, done(NOTE)]))
+    assert run.start()["status"] == "done"
+    first, second = run.bundles(R)
+    assert _previous(first) is None
+    previous = _previous(second)
+    assert previous is not None and previous[CONTEXT_SUMMARY_KEY] == SUMMARY
+
+
+def test_with_no_cap_the_step_restarts_until_it_is_done(
+    tmp_path: Path, pack: Path, index: SpecIndex
+) -> None:
+    run = Run(
+        chain_config(tmp_path, pack, context_restarts=None),
+        index,
+        scripts(research=[ctx_stop(), ctx_stop(), ctx_stop(), ctx_stop(), done(NOTE)]),
+    )
+    final = run.start()
+    assert final["status"] == "done" and not run.requests
+    assert [c.role for c in run.fake.calls][:5] == [R] * 5
+    assert run.kinds().count(CONTEXT_RESTART_EVENT) == 4
+
+
+def test_the_summary_uses_the_conversations_own_agent() -> None:
+    # FT-01 run 6: in the container the agent passed to run_agent was not the initialized
+    # one ("Agent not initialized"); the conversation's own agent holds the tools map.
+    from types import SimpleNamespace
+
+    from factory.agents.openhands_runner import summarize_context
+
+    class Uninitialized:
+        @property
+        def tools_map(self) -> dict[str, Any]:
+            raise RuntimeError("Agent not initialized; call _initialize() before use")
+
+    seen: dict[str, Any] = {}
+
+    def completion(messages: list[Message], **kwargs: Any) -> Any:
+        seen.update(kwargs)
+        return SimpleNamespace(
+            message=Message(role="assistant", content=[TextContent(text=SUMMARY)])
+        )
+
+    live = SimpleNamespace(llm=SimpleNamespace(completion=completion), tools_map={})
+    conversation = SimpleNamespace(state=SimpleNamespace(events=[]), agent=live)
+    assert summarize_context(conversation, Uninitialized()) == SUMMARY  # type: ignore[arg-type]
+    assert "tools" not in seen  # one plain-text user message, no tool history
+
+
+def test_the_transcript_is_plain_text_with_long_parts_cut() -> None:
+    from factory.agents.openhands_runner import TRANSCRIPT_PART_MAX_CHARS, session_transcript
+
+    big = "x" * (TRANSCRIPT_PART_MAX_CHARS + 500)
+    messages = [
+        Message(role="user", content=[TextContent(text="Review the plan.")]),
+        _call(0, "get_section", {"file": "06-technical-design.md"}),
+        Message(
+            role="tool", name="get_section", tool_call_id="c0", content=[TextContent(text=big)]
+        ),
+    ]
+    text = session_transcript(messages)
+    assert "## user\nReview the plan." in text
+    assert "## assistant calls get_section" in text and "06-technical-design.md" in text
+    assert "## tool result (get_section)" in text and "[... 500 more characters]" in text
+    assert big not in text

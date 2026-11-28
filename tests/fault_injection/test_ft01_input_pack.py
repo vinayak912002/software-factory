@@ -60,6 +60,7 @@ from factory.agents.openhands_runner import OpenHandsAgentRunner
 from factory.agents.proxy_keys import ProxyAdminClient
 from factory.agents.runner import AgentRunner
 from factory.agents.test_reviewer import answer_story_tests
+from factory.agents.test_writer import read_reopens
 from factory.checks.limits import BudgetTracker, database_cost_sink
 from factory.config import FactoryConfig, load_config
 from factory.db.models import Cost, Escalation, EscalationKind, EscalationStatus
@@ -74,8 +75,13 @@ from factory.escalation.github_issues import (
 )
 from factory.escalation.poll import Answer, check_issue
 from factory.escalation.questions import QuestionContext, import_questions
-from factory.escalation.reopen import reopen_story_tests, resume_reopened
-from factory.escalation.resume import RecordedAnswers, database_decision_lookup, resume_task
+from factory.escalation.reopen import find_reopen, relocked, reopen_story_tests, resume_reopened
+from factory.escalation.resume import (
+    RecordedAnswers,
+    database_decision_lookup,
+    record_answer,
+    resume_task,
+)
 from factory.escalation.stop_codes import EscalationRequest, database_attempt_recorder
 from factory.graph.builder import build_graph
 from factory.graph.nodes import Node, make_review_tests_node
@@ -186,23 +192,52 @@ class InputPackFactory(RealAgentFactory):
         The smoke run first replays the chain to its escalation (after a restart the
         in-memory checkpoint is empty), then the reopened one is resumed."""
         final = super().run_task(state, task, runner, worktree, snapshot)
-        if final["status"] == "escalated" and final["escalation_id"]:
+        run_id = state["run_id"]
+        seen: set[str] = set()
+        # The replay stops at the chain's first escalation. One answered in an earlier
+        # process is resumed again with its recorded answer (``resume_task`` is
+        # repeat-safe), so the replay reaches the escalation it stopped at last.
+        while final["status"] == "escalated" and final["escalation_id"]:
+            escalation_id = str(final["escalation_id"])
+            if escalation_id in seen:
+                break
+            seen.add(escalation_id)
             graph = self.task_graph(state, task, runner, worktree, snapshot)
-            thread = task_config(state["run_id"], task.key)
-            after = resume_reopened(
+            thread = task_config(run_id, task.key)
+            if find_reopen(self.config, run_id, task.story_key, escalation_id) is not None:
+                after = resume_reopened(
+                    graph,
+                    self.config,
+                    self.session_factory,
+                    run_id=run_id,
+                    story_key=task.story_key,
+                    escalation_id=escalation_id,
+                    thread=thread,
+                    worktree=worktree,
+                    on_event=self.run_sink(run_id),
+                )
+                if after is None:
+                    break  # its tests are not locked again yet
+                print(f"resumed {task.key} at research after its tests were reopened", flush=True)
+                final = after
+                continue
+            with self.session_factory() as db:
+                row = db.get(Escalation, uuid.UUID(escalation_id))
+                answer = row.answer if row is not None else None
+                resolved = row is not None and row.status == EscalationStatus.RESOLVED
+            if not resolved or not answer:
+                break
+            print(f"{task.key}: replaying past answered escalation {escalation_id}", flush=True)
+            final = resume_task(
                 graph,
-                self.config,
-                self.session_factory,
-                run_id=state["run_id"],
-                story_key=task.story_key,
-                escalation_id=final["escalation_id"],
+                escalation_id,
+                answer,
+                session_factory=self.session_factory,
+                config=self.config,
                 thread=thread,
                 worktree=worktree,
-                on_event=self.run_sink(state["run_id"]),
+                on_event=self.run_sink(run_id),
             )
-            if after is not None:
-                print(f"resumed {task.key} at research after its tests were reopened", flush=True)
-                return after
         return final
 
     def proxy(self) -> ProxyAdminClient:
@@ -406,6 +441,7 @@ def drive(graph: Any, factory: InputPackFactory, run_id: str) -> RunState:
     thread = {**stage_thread(run_id), "recursion_limit": 1000}
     with factory.run_span(run_id):
         graph.invoke(new_run_state(run_id), thread)
+        resumed: set[str] = set()  # tasks sent back to build by ``relocked_tasks``
         while True:
             state = validate_run_state(dict(graph.get_state(thread).values))
             print(
@@ -428,9 +464,39 @@ def drive(graph: Any, factory: InputPackFactory, run_id: str) -> RunState:
                 continue
             escalated = open_task_escalations(factory, run_id)
             if not escalated:
+                update = relocked_tasks(factory, state)
+                if update["tasks"] and not set(update["tasks"]) <= resumed:
+                    resumed.update(update["tasks"])  # once per task: no loop
+                    graph.invoke(
+                        Command(goto="build", update={"status": "running", **update}), thread
+                    )
+                    continue
                 return state  # blocked for a reason the test does not answer
             update, goto = answer_and_resume(factory, state, escalated)
             graph.invoke(Command(goto=goto, update={"status": "running", **update}), thread)
+
+
+def relocked_tasks(factory: InputPackFactory, state: RunState) -> dict[str, Any]:
+    """The stage-state update that makes active again each task still ``escalated`` whose
+    ``reopen-tests:`` answer has had its story's tests locked again (decision 0105).
+
+    When stage 4 escalated during the reopen's rewrite, the build replayed the task to
+    its escalation before the re-lock, and later stage-4 answers update only the story.
+    The build then resumes it at research (``InputPackFactory.run_task``)."""
+    config, run_id = factory.config, state["run_id"]
+    stories: dict[str, Any] = {}
+    tasks: dict[str, Any] = {}
+    for story_key in state["stories"]:
+        for data in read_reopens(config, run_id, story_key):
+            reopen = find_reopen(config, run_id, story_key, str(data["escalation_id"]))
+            task = state["tasks"].get(reopen.task_key) if reopen is not None else None
+            if reopen is None or task is None or task["status"] != "escalated":
+                continue
+            if relocked(config, run_id, reopen):
+                print(f"{reopen.task_key}: {story_key}'s tests are locked again; to build")
+                stories[story_key] = {**state["stories"][story_key], "status": "in_progress"}
+                tasks[reopen.task_key] = {**task, "status": "in_progress"}
+    return {"stories": stories, "tasks": tasks}
 
 
 def answer_received(key: str, found: Answer) -> str:
@@ -539,6 +605,26 @@ def answer_and_resume(
     snapshot = snapshot_pack(config.pack_path, config)
     stories: dict[str, Any] = {}
     tasks: dict[str, Any] = {}
+    # A task's chain stops at one escalation at a time: its newest. An older one still
+    # open (its answer was not read before a restart) is only recorded, if answered, and
+    # never resumed (``resume_task`` refuses it).
+    newest = {key: escalation_id for escalation_id, key in escalated}
+    for escalation_id, key in escalated:
+        if newest[key] != escalation_id:
+            older = check_issue(escalation_issue_path(config, run_id, escalation_id), config)
+            if older.answer is not None and older.answer.verdict != "reopen-tests":
+                with factory.session_factory() as db, db.begin():
+                    record_answer(
+                        escalation_id,
+                        older.answer.text,
+                        db,
+                        config=config,
+                        worktree=config.worktrees_dir(run_id) / plan[key].story_key,
+                        author=older.answer.author,
+                    )
+                print(f"{key}: recorded the answer to older escalation {escalation_id}")
+            continue
+    escalated = [(e, k) for e, k in escalated if newest[k] == e]
     for escalation_id, key in escalated:
         path = escalation_issue_path(config, run_id, escalation_id)
         issue = json.loads(path.read_text(encoding="utf-8"))

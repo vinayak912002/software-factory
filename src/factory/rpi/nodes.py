@@ -436,6 +436,8 @@ STEP_SUCCEEDED: dict[str, Any] = {"step_tries": 0, "context_restarts": 0, "previ
 CONTEXT_RESTART_EVENT = "context_restart"
 #: ``StopSignal.details["limit"]`` when the context restarts run out.
 CONTEXT_RESTARTS_LIMIT = "context_restarts"
+#: The key of the stopped session's own summary in ``previous_session`` (decision 0110).
+CONTEXT_SUMMARY_KEY = "contextSummary"
 #: Event written when a resumed chain finds an implementation session that never ended.
 INTERRUPTED_EVENT = "implement_interrupted"
 
@@ -516,7 +518,7 @@ class _Chain:
             self.ctx.task,
             test_log_path=self.abs(log) if log else None,
             handoff_records=records,
-            previous_session=self.built(state, previous).record.to_json() if previous else None,
+            previous_session=self.previous_session(state, previous) if previous else None,
         )
         if self.ctx.decision_lookup is not None:
             for decision in self.ctx.decision_lookup(state["run_id"], self.ctx.task):
@@ -693,6 +695,14 @@ class _Chain:
             tests=tests,
         )
 
+    def previous_session(self, state: RpiState, session_file: str) -> dict[str, Any]:
+        """The bundle's ``previous_session``: the context-stopped session's handoff record,
+        plus its own compressed summary as ``contextSummary`` when it wrote one
+        (decision 0110)."""
+        record = self.built(state, session_file).record.to_json()
+        summary = (_read_json(self.abs(session_file)).get("result") or {}).get("context_summary")
+        return {**record, CONTEXT_SUMMARY_KEY: summary} if summary else record
+
     def stop(self, state: RpiState, signal: StopSignal, **extra: Any) -> RpiUpdate:
         """Stop the task with ``signal``: the router sends it to ``escalate`` next."""
         return {
@@ -780,7 +790,9 @@ class _Chain:
             "limit_tokens": context_limit_tokens(window, fraction) if window else None,
         }
         sessions = {**state["sessions"], step: n}
-        if restart > cap:
+        # ``None`` = no cap (decision 0110): the step restarts until it is done; the task
+        # budget, the story clock, and the stall watchdog still bound it.
+        if cap is not None and restart > cap:
             signal = StopSignal(
                 StopCode.LIMIT,
                 f"{step} session {n} reached the context limit "
@@ -792,7 +804,7 @@ class _Chain:
         self.emit(
             CONTEXT_RESTART_EVENT,
             f"{state['task_key']}: {step} session {n} reached the context limit; "
-            f"context restart {restart} of {cap}",
+            f"context restart {restart}" + (f" of {cap}" if cap is not None else ""),
             {"step": step, "session": n, "restart": restart, "context_restarts": cap, **tokens},
         )
         record = self.rpi_dir(state) / f"{step}-{n}.json"

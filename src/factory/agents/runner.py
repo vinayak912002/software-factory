@@ -86,6 +86,10 @@ class SessionResult(BaseModel):
     #: ``None`` when unknown; a window of ``0`` means the SDK did not know it.
     context_tokens: int | None = Field(default=None, ge=0)
     context_window: int | None = Field(default=None, ge=0)
+    #: For a ``context_limit`` stop: the session's own compressed summary of what it read,
+    #: found, and had left to do, for the fresh session of the same step (decision 0110).
+    #: ``None`` when the summary call failed or the session did not stop at the limit.
+    context_summary: str | None = None
 
 
 #: The session hit its tier's ``max_turns`` (the SDK's ``MaxIterationsReached``).

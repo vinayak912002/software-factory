@@ -429,7 +429,7 @@ Each step is a fresh agent session with its own bundle; no session sees another'
    - same failure again → re-plan through the critic, then implement on `implementer_replan_tier`;
    - 3rd match → escalate `STUCK-RETRY-LIMIT`.
 
-If a session's prompt reaches `context_fraction` of the model's window, it stops and a fresh session continues from its record (up to `context_restarts` times).
+If a session's prompt reaches `context_fraction` of the model's window, it stops. Before it ends, it writes its own short summary of what it read, found, and has left to do. A fresh session of the same role then continues from its record and that summary. With `context_restarts: null` (your rule, decision 0110) this repeats until the step is done; the task budget, the story time limit, and the stall watchdog still apply. With a number N, the N+1-th stop raises `STUCK-LIMIT`.
 
 If the factory is stopped or killed during an implementation session, it resumes from its checkpoint and throws the half-done work away. The story worktree goes back to the commit the session started from. The task is then planned again from step 3, keeping its research note. A high-risk task therefore sends you a **new plan-approval issue** for the new plan round. The files thrown away are listed in `runs/<run>/rpi/<story>/<task>/implement-<n>.interrupted.json` and in an `implement_interrupted` event (decision 0089).
 
@@ -612,7 +612,7 @@ The **app repository** gets the code, `tests/`, `plan/plan.md`, `docs/decisions/
 | `budget_usd` / `budget_stop_ratio` | 150 / 0.9 | At 90% of the run budget no new work starts → `STUCK-LIMIT` |
 | `task_budget_usd` | 2.00 | All sessions of one task together |
 | `stall_minutes` | 30 | No events for this long → one restart from checkpoint, then `STUCK-LIMIT` |
-| `context_fraction` / `context_restarts` | 0.5 / 2 | When a session's context fills, a fresh one continues; then `STUCK-LIMIT` |
+| `context_fraction` / `context_restarts` | 0.5 / 2 (`null` in `factory.yaml.example`) | When a session's context fills, a fresh one continues from its summary; `null` = no cap, a number N = `STUCK-LIMIT` on the N+1-th stop |
 
 Model tiers (defaults):
 

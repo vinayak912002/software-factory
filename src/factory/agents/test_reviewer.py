@@ -55,6 +55,7 @@ from factory.agents.test_writer import (
     read_owner_answers,
     read_reopens,
     story_bundle,
+    superseded_rounds,
     write_story_tests,
 )
 from factory.checks.limits import CostEntry, CostSink
@@ -578,6 +579,20 @@ def context_stopped(config: FactoryConfig, run_id: str, story_key: str, attempt:
     return result.get("status") == "stopped" and result.get("stop_reason") == STOP_CONTEXT_LIMIT
 
 
+def context_summary_of(
+    config: FactoryConfig, run_id: str, story_key: str, attempt: int
+) -> str | None:
+    """Writer round ``attempt``'s own summary after a context stop (decision 0110)."""
+    from factory.agents.test_writer import session_path
+
+    path = session_path(config, run_id, story_key, attempt)
+    if not path.is_file():
+        return None
+    result = json.loads(path.read_text(encoding="utf-8")).get("result") or {}
+    summary = result.get("context_summary")
+    return summary if isinstance(summary, str) and summary else None
+
+
 def run_story_tests(
     spec: StoryTestSpec,
     *,
@@ -624,10 +639,16 @@ def run_story_tests(
     reopened = 0  # reopens consumed so far, one per approval (decision 0105)
     review_only = False
     written: StoryTests | None = None
+    skipped = superseded_rounds(config, run_id, spec.key)  # decision 0108
     while True:
         stop: StopSignal | None = None
+        # Decision 0107: a guard stopped the writer, but its round still wrote and
+        # committed tests. An owner answer then sends those tests to a fresh review.
+        committed_guard_stop = False
         if not review_only or written is None:
             writer_attempt += 1
+            while writer_attempt in skipped:
+                writer_attempt += 1
             written = write_story_tests(
                 spec,
                 attempt=writer_attempt,
@@ -637,18 +658,25 @@ def run_story_tests(
                 **common,
             )
             stop = _writer_stop(config, written)
+            committed_guard_stop = (
+                stop is not None and written.status == "written" and written.commit is not None
+            )
         review_only = False
         if stop is None and context_stopped(config, run_id, spec.key, writer_attempt):
             # Decision 0100: a round that ran out of context is continued by a fresh
             # session, from the files already in the worktree; it is not a rejection.
             restarts += 1
-            if restarts <= config.limits.context_restarts:
+            cap = config.limits.context_restarts  # ``None`` = no cap (decision 0110)
+            if cap is None or restarts <= cap:
                 carry = sorted({*carry, *written.files})
                 previous = {
                     "attempt": writer_attempt,
                     "files": carry,
                     "reason": "the session ran out of context before it finished",
                 }
+                summary = context_summary_of(config, run_id, spec.key, writer_attempt)
+                if summary:
+                    previous["contextSummary"] = summary  # decision 0110
                 continue
             stop = StopSignal(
                 StopCode.LIMIT,
@@ -711,12 +739,13 @@ def run_story_tests(
             )
         if used < len(answers) and stop.code != StopCode.SAFETY:
             # Decision 0103: the owner answered this escalation. A reviewer that gave no
-            # usable verdict gets fresh tries on the same tests; anything else is a new
-            # writer round with the answer as its finding. Both read ``owner_answers``.
+            # usable verdict gets fresh tries on the same tests, and so do tests a
+            # guard-stopped writer still committed (decision 0107); anything else is a
+            # new writer round with the answer as its finding. Both read ``owner_answers``.
             answer = str(answers[used]["answer"])
             used += 1
             rejections, restarts = 0, 0
-            if reviewer_side:
+            if reviewer_side or committed_guard_stop:
                 review_only = True
             else:
                 findings = [{"cites": OWNER_ANSWER_CITE, "text": answer}]

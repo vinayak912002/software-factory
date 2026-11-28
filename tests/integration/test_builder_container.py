@@ -72,6 +72,29 @@ def test_versions() -> None:
     assert node.stdout.startswith("v24.")
 
 
+def test_glob_and_grep_use_ripgrep_and_end_near_root() -> None:
+    # Decision 0109 (FT-01 run 6): without rg the SDK falls back to Python's recursive
+    # glob, which follows folder links and walked /proc for ever from a pattern near "/".
+    script = (
+        "from openhands.tools.utils import _check_ripgrep_available as rg\n"
+        "from openhands.tools.glob.impl import GlobExecutor\n"
+        "assert rg(), 'ripgrep missing'\n"
+        "e = GlobExecutor(working_dir='/workspace')\n"
+        "assert e._ripgrep_available\n"
+        "files, _ = e._execute_with_ripgrep('**/*.json', __import__('pathlib').Path('/'))\n"
+        "print('ok', len(files))\n"
+    )
+    result = subprocess.run(
+        _docker_run(builder_image.PYTHON, "-c", script),
+        capture_output=True,
+        text=True,
+        timeout=90,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr[-2000:]
+    assert result.stdout.startswith("ok")
+
+
 def test_runs_as_non_root_builder_in_workspace() -> None:
     result = _sh("id -u; id -un; pwd")
 

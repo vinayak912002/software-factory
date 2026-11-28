@@ -28,6 +28,10 @@ Your context bundle (the JSON file named below) holds:
   files it already wrote, which are still in the worktree. Continue its work: read those
   files, keep what is right, and write only the tests still missing. Do not start over,
   and keep each file you write small enough to finish (split a large one by AC).
+  Its `contextSummary`, when present, is that session's own compressed summary of what
+  it read, found, had left to do, and should not repeat: trust it, do not re-read what
+  it lists as read, and keep each tool call small (ask for a narrow spec section, not a
+  whole document).
 
 You can also read the story's worktree and call the spec tools: `get_rule`,
 `get_criteria`, `get_section`, `search_spec`, and `raise_question`.
