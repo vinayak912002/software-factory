@@ -325,6 +325,23 @@ uv run --env-file .env factory check [<pack-dir>] [--config factory.yaml] [--jir
 
 Unrelated work continues.
 
+**Pack checklist warnings** come next (decision 0134). They are free (no model call) and do **not** fail readiness. Each one names a business rule that leaves a kind of behaviour unsaid:
+
+| Code | The rule… |
+|---|---|
+| `env-invalid` | names an environment variable but not what an invalid value does |
+| `network-errors` | downloads or fetches but not what a 404, timeout, or network failure does |
+| `archive-paths` | extracts an archive but not what an entry with an unsafe path does |
+| `file-content` | reads a stored file but not what an empty or unreadable file does |
+| `line-endings` | renders text but not how CRLF line endings are handled |
+
+They are keyword hints. Read each one, and add a rule if the behaviour matters.
+
+**`--holdout-coverage`** (decision 0134) also makes one model call through the LLM proxy (a few cents; `llm-proxy` must be up). It reads the hidden scenarios and every BR and AC, and lists each scenario as `covered by …`, `partial`, or `missing`, with what the spec leaves unsaid.
+- **Run it once before a real build.** A scenario the spec does not cover cannot pass, because the builders never see the holdout.
+- **The output names scenario behaviour, so it is for you only:** never paste it into a ticket, an answer, or the pack word for word. It is also saved under `<workspace_root>/reports/holdout-coverage/<pack-sha>.json`.
+- **Covering a reported gap** in the spec makes that scenario a check that the spec is followed, no longer an independent finding.
+
 Example on the smoke pack:
 
 ```bash
@@ -682,7 +699,8 @@ To investigate a failed run, read in this order:
 | `docker build -f containers/builder/Dockerfile -t factory-builder .` | Build the builder image |
 | `docker build -t factory-verifier containers/verifier/` | Build the verifier image (after the builder image) |
 | `uv run alembic -c src/factory/db/alembic.ini upgrade head` | Create/upgrade the database |
-| `uv run --env-file .env factory check [pack] [--config f] [--jira dir]` | Readiness check |
+| `uv run --env-file .env factory check [pack] [--config f] [--jira dir]` | Readiness check, then the pack checklist's warnings |
+| `uv run --env-file .env factory check --holdout-coverage` | Also the holdout-to-spec coverage check: one model call, owner only |
 | `uv run --env-file .env python scripts/model_finish_check.py [--model tier]` | Check a model before a real build |
 | `uv run pytest tests/integration/test_smoke_full_build.py` | Scripted full build (free) |
 | `FACTORY_TEST_REAL_AGENTS=1 uv run --env-file .env pytest tests/integration/test_smoke_full_build.py -k real_agents -s` | Real-agent smoke build (costs money) |

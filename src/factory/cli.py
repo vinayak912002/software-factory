@@ -4,7 +4,13 @@
 check on the pack (brief §2) and the plan checks on the Jira plan (brief §7.4). It prints
 ``READY``, or ``NOT READY`` followed by one problem per line. Pack-drift findings
 (``STUCK-MISSING-INFO``) do not fail readiness. They are listed after the verdict,
-because each one escalates for its own task or AC when the run starts.
+because each one escalates for its own task or AC when the run starts. Then the pack
+checklist's warnings (decision 0134): behaviour a business rule leaves unsaid. They never
+fail readiness.
+
+``--holdout-coverage`` also asks one model call (through the LLM proxy) which BR and AC
+IDs state each hidden scenario, and lists the scenarios the spec does not cover. Its
+output names scenario behaviour: it is for the owner, never for a builder.
 
 Exit codes: 0 ready, 1 not ready, 2 configuration error.
 """
@@ -22,6 +28,8 @@ from factory.config import ConfigError, FactoryConfig, get_config, load_config
 EXIT_NOT_READY = 1
 EXIT_CONFIG_ERROR = 2
 FINDINGS_HEADER = "Drift findings (each escalates on its own; the run still starts):"
+CHECKLIST_HEADER = "Pack checklist (warnings; readiness is not affected):"
+COVERAGE_HEADER = "Holdout coverage (for the owner only: do not give this to any builder):"
 
 app = typer.Typer(
     help="Software factory: builds an app from a spec pack.",
@@ -53,6 +61,43 @@ def _print_findings(findings: tuple[DriftFinding, ...]) -> None:
             typer.echo(f"- {finding}")
 
 
+def _print_checklist(pack: Path) -> None:
+    from factory.checks.pack_checklist import pack_checklist
+    from factory.spec import build_spec_index
+    from factory.spec.index import SpecIndexError
+    from factory.spec.parser import PackParseError
+
+    try:
+        warnings = pack_checklist(build_spec_index(pack))
+    except (SpecIndexError, PackParseError, OSError):
+        return  # the readiness problems above already say why the pack cannot be read
+    if warnings:
+        typer.echo(CHECKLIST_HEADER)
+        for warning in warnings:
+            typer.echo(f"- {warning}")
+
+
+def _print_coverage(config: FactoryConfig, pack: Path) -> None:
+    from factory.checks.holdout_coverage import CoverageError, check_holdout_coverage
+
+    typer.echo(COVERAGE_HEADER)
+    try:
+        report = check_holdout_coverage(config, pack)
+    except CoverageError as error:
+        typer.echo(f"- not available: {error}")
+        return
+    for row in report.scenarios:
+        if row.status == "covered":
+            typer.echo(f"- {row.hs_id} covered by {', '.join(row.covered_by) or '?'}")
+        else:
+            cited = f" (partly by {', '.join(row.covered_by)})" if row.covered_by else ""
+            typer.echo(f"- {row.hs_id} {row.status}{cited}: {row.missing}")
+    typer.echo(
+        f"- {len(report.gaps)} of {len(report.scenarios)} scenario(s) not fully covered; "
+        f"{report.cost_usd:.4f} USD; report {report.path}"
+    )
+
+
 @app.command()
 def check(
     pack_path: Annotated[
@@ -69,6 +114,14 @@ def check(
         Path | None,
         typer.Option("--jira", help="Jira recording folder to check. Default: jira.recording_dir."),
     ] = None,
+    holdout_coverage: Annotated[
+        bool,
+        typer.Option(
+            "--holdout-coverage",
+            help="Also ask one model call which spec IDs state each hidden scenario "
+            "(LLM proxy; a few cents). Owner only.",
+        ),
+    ] = False,
 ) -> None:
     """Check that a pack and its Jira plan are ready to build from."""
     config = _load(config_path)
@@ -96,6 +149,9 @@ def check(
         raise typer.Exit(EXIT_NOT_READY)
     typer.echo("READY")
     _print_findings(findings)
+    _print_checklist(pack)
+    if holdout_coverage:
+        _print_coverage(config, pack)
 
 
 if __name__ == "__main__":

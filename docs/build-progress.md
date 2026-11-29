@@ -83,6 +83,7 @@ Next task: E4-S4-T2
     2. a rebuild path from failed scenarios (0132's follow-up: AC IDs only, with a loop guard);
     3. smaller fixes: trim the release summarizer's bundle; the traceability row with no AC; the harness should escalate, not crash, on staging and holdout failures;
     4. then run 9, fresh.
+  - **Done (decision 0134, owner chose these two checks):** `factory check` prints the pack checklist's warnings, and `factory check --holdout-coverage` makes one model call listing which spec IDs state each hidden scenario. On the pre-0133 pack, the checklist flags all five of run 8's gaps. **The coverage check has not run against the real proxy yet:** Docker was stopped. Run it once with `llm-proxy` up before run 9.
   - **Also still open:**
     - the stage-4 question gap (#27, #34, #38, #52) and stage-4 answers not reaching the RPI bundles (#40);
     - the older `test_smoke_run_completes_stages_0_to_5` failure;
