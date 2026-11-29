@@ -47,11 +47,12 @@ RUN set -eux; \
     done; \
     rm -rf /opt/rust/cargo/registry
 
+# deps/Cargo.lock fixes every vendored version, so a rebuild vendors the same crates; with
+# no lock, `cargo vendor` took the newest and broke apps locked to the old set (0123).
 COPY deps/ /opt/cargo-vendor-set/
 RUN set -eux; \
     cd /opt/cargo-vendor-set; \
-    /usr/local/bin/cargo vendor --locked /opt/cargo-vendor 2>/dev/null \
-        || /usr/local/bin/cargo vendor /opt/cargo-vendor; \
+    /usr/local/bin/cargo vendor --locked /opt/cargo-vendor; \
     rm -rf /opt/rust/cargo/registry /opt/rust/cargo/git; \
     install -d -m 0755 /.cargo
 COPY cargo-config.toml /.cargo/config.toml

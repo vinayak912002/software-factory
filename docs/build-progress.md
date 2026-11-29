@@ -13,7 +13,7 @@ Next task: E4-S4-T2
 
 ---
 
-## 2026-11-29 · E4-S4-T2 · Run 8 to #29; fixes 0118–0122 · In progress
+## 2026-11-29 · E4-S4-T2 · Run 8 to #30; fixes 0118–0123 · In progress
 
 - **Commit:** see the "E4-S4-T2 in progress: run 8 fixes 0118–0120" commit and the "E4-S4-T2 in progress: turn limits continue, loops are stuck; kill in the Rust image (0121, 0122)" commit. The owner OK'd both.
 - **Session start.** The previous session (2026-11-28) started run 8 and wrote decisions 0118–0120 with their code. It did not log or commit them. This session reported the mismatch (§13.3 step 2), and the owner said to go ahead.
@@ -35,6 +35,7 @@ Next task: E4-S4-T2
     - the owner asked after Claude explained how retries are counted;
     - no session in runs 6–8 ever hit `max_turns`.
   - **0122:** `procps` in `factory-builder-rust` (#29).
+  - **0123 (Claude's mistake, fixed):** the #29 rebuild vendored `ipnet` 2.12.3 while the app's lock pins 2.12.2, because `deps/` had no `Cargo.lock` and the build fell back to the newest crates. TLDR-8 could not compile (#30). `deps/Cargo.lock` now pins the vendor set (`ipnet` 2.12.2), and the Dockerfile vendors `--locked` only. #30 was answered "re-run with no change" with the owner's OK.
 - **Pack observations for the owner:** `06-technical-design.md:81` (`Vec<u8>` should be `Option<Vec<u8>>`); `08-test-plan.md:63-65` tags three `build_page_url` tests (BR-26) as `@AC-037:unit`, but AC-037 is the `User-Agent` header. The reviewer raised this as question `dcdf2048-…` (`STUCK-CONFLICT`).
 - **Known, not fixed (owner: answer now, fix later):** stage 4 does not read questions raised by the test writer or reviewer. Only the RPI chain imports them. So `dcdf2048` stayed a file under `rpi/TLDR-6/TLDR-6/questions/`, the reviewer's verdict counted as a plain rejection, and the rewrite limit gave #27 a generic question.
 - **#27's answer (owner's choice, option (b)), posted with the owner's OK:** retag the three URL tests for BR-26, add a `@AC-037:unit` test (`ac_037__unit__` in its name) that checks the `User-Agent` through `PageFetcher` against a local mock server, and keep the rest of round 6.
