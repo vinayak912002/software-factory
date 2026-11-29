@@ -693,3 +693,40 @@ def test_story_spec_from_the_plan(index: SpecIndex, config: FactoryConfig) -> No
     assert [str(t) for t in spec.required] == ["@AC-001", "@AC-002", "@AC-003", "@AC-004"]
     with pytest.raises(TestWriterError, match="no story SMOKE-9"):
         StoryTestSpec.from_plan(plan, "SMOKE-9", index)
+
+
+def test_a_round_that_fails_its_checks_is_formatted_before_its_commit(
+    config: FactoryConfig,
+    session_factory: sessionmaker[Session],
+    index: SpecIndex,
+    run_id: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """FT-01 run 8: TLDR-18's round 2 failed its tag checks, was committed unformatted, and
+    a later round kept its files, so they were locked and merged unformatted (0127)."""
+    from factory.agents.test_writer import TESTS_FORMATTED_EVENT
+    from factory.rpi.test_runner import ContainerCommand, ContainerOutput
+
+    scripts: list[str] = []
+
+    class Fake:
+        def __init__(self, **_kw: Any) -> None:
+            pass
+
+        def run(self, command: ContainerCommand) -> ContainerOutput:
+            scripts.append(command.script)
+            return ContainerOutput(0, "")
+
+    monkeypatch.setattr("factory.checks.formatting.DockerExecutor", Fake)
+    assert config.test_runner is not None
+    runner = config.test_runner.model_copy(update={"format_tests": "fmt {files}"})
+    config = config.model_copy(update={"test_runner": runner})
+    source = source_with_tests({k: v for k, v in TESTS.items() if k != "AC-004"})
+    state = imported(config, session_factory, index, run_id)
+    writer = Writer({(STORY, Role.TEST_WRITER, 1): wrote({TEST_FILE: source})})
+    writer.node(config, session_factory, index)(state)
+
+    result = read_story_tests(config, run_id, STORY)
+    assert result is not None and result.status == "failed" and result.commit is not None
+    assert scripts == [f"fmt {TEST_FILE}"]
+    assert TESTS_FORMATTED_EVENT in writer.kinds()

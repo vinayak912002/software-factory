@@ -600,3 +600,67 @@ def test_format_files_reports_a_failure_and_skips_when_unset(tmp_path: Path) -> 
 def test_format_code_needs_the_files_placeholder(tmp_path: Path) -> None:
     with pytest.raises(ConfigError, match="format_code must contain"):
         make_config_with(tmp_path, test_runner={**RUNNER, "format_code": "cargo fmt"})
+
+
+# --- formatting the story's tests before the lock (decision 0127) --------------------
+
+
+class Reformatter:
+    """Plays rustfmt: appends a line to each file named in the script."""
+
+    def __init__(self, worktree: Path) -> None:
+        self.worktree = worktree
+        self.scripts: list[str] = []
+
+    def run(self, command: ContainerCommand) -> ContainerOutput:
+        self.scripts.append(command.script)
+        for rel in command.script.split()[3:]:
+            path = self.worktree / rel
+            path.write_bytes(path.read_bytes() + b"// formatted\n")
+        return ContainerOutput(0, "")
+
+
+def story_repo(tmp_path: Path) -> Path:
+    """``main`` with one old test, then a story branch with two new ones."""
+    repo = tmp_path / "wt"
+    (repo / "tests").mkdir(parents=True)
+    git(repo, "init", "-q", "-b", "main")
+    (repo / "tests" / "old.rs").write_bytes(b"fn old(){}\n")
+    (repo / "README.md").write_bytes(b"x\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "base")
+    git(repo, "checkout", "-q", "-b", "story/S-1")
+    (repo / "tests" / "a.rs").write_bytes(b"fn a(){}\n")
+    (repo / "tests" / "b.rs").write_bytes(b"fn b(){}\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "S-1: tests from test writer session 2")
+    return repo
+
+
+def test_before_the_lock_every_story_test_is_formatted_and_committed(tmp_path: Path) -> None:
+    from factory.agents.test_writer import TESTS_FORMATTED_BEFORE_LOCK_EVENT, format_before_lock
+
+    config = make_config_with(
+        tmp_path, test_runner={**RUNNER, "format_tests": "rustfmt --edition 2021 {files}"}
+    )
+    repo = story_repo(tmp_path)
+    executor, events = Reformatter(repo), Events()
+    commit = format_before_lock(config, repo, "S-1", executor=executor, emit=events)
+    assert commit is not None
+    # Only the story's own test files, not main's or non-test files.
+    assert executor.scripts == ["rustfmt --edition 2021 tests/a.rs tests/b.rs"]
+    subject = git(repo, "log", "-1", "--format=%s").strip()
+    assert subject == "S-1: format tests before the lock"
+    assert git(repo, "status", "--porcelain").strip() == ""
+    assert events.kinds == [TESTS_FORMATTED_BEFORE_LOCK_EVENT]
+
+
+def test_already_formatted_tests_make_no_commit(tmp_path: Path) -> None:
+    from factory.agents.test_writer import format_before_lock
+
+    config = make_config_with(tmp_path, test_runner={**RUNNER, "format_tests": "rustfmt {files}"})
+    repo = story_repo(tmp_path)
+    head = git(repo, "rev-parse", "HEAD").strip()
+    executor = RecordingExecutor(ContainerOutput(0, ""))  # changes nothing
+    assert format_before_lock(config, repo, "S-1", executor=executor) is None
+    assert git(repo, "rev-parse", "HEAD").strip() == head

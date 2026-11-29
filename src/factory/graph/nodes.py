@@ -466,8 +466,9 @@ def make_review_tests_node(
         result_path,
         run_story_tests,
     )
+    from factory.agents.test_writer import format_before_lock
     from factory.agents.test_writer import result_path as written_path
-    from factory.checks.test_lock import lock_story_tests
+    from factory.checks.test_lock import lock_story_tests, read_test_lock
 
     setup = _StorySetup(config, session_factory, index, on_record, on_event)
 
@@ -526,6 +527,8 @@ def make_review_tests_node(
                 if lock_tests is not None:
                     locked = lock_tests(spec.key, worktree)
                 else:
+                    if read_test_lock(config, run_id, spec.key) is None:
+                        format_before_lock(config, worktree, spec.key, emit=events)
                     locked = lock_story_tests(
                         spec.key, worktree, config=config, run_id=run_id, on_event=events
                     )

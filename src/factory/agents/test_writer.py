@@ -42,7 +42,13 @@ from factory.agents.runner import AgentRunner, ModelSpec, SessionResult
 from factory.checks.limits import CostEntry, CostSink
 from factory.config import FactoryConfig
 from factory.db.models import Role, SessionStatus
-from factory.graph.worktree import commit_paths, last_commit_of
+from factory.graph.worktree import (
+    changed_between,
+    commit_paths,
+    head_commit,
+    last_commit_of,
+    merge_base,
+)
 from factory.jira.plan_loader import JiraPlan, Story, Task, TestId
 from factory.observability.events import EventSink
 from factory.observability.tracing import Tracing
@@ -439,6 +445,52 @@ def _no_event(kind: str, message: str, data: dict[str, Any]) -> None:
 
 #: Event when the orchestrator formatted a round's test files (decision 0094).
 TESTS_FORMATTED_EVENT = "tests_formatted"
+#: Event when stage 4 committed formatting of the story's tests before the lock (0127).
+TESTS_FORMATTED_BEFORE_LOCK_EVENT = "tests_formatted_before_lock"
+
+
+def format_before_lock(
+    config: FactoryConfig,
+    worktree: Path,
+    story_key: str,
+    *,
+    test_paths: Sequence[str] = DEFAULT_TEST_PATHS,
+    executor: ContainerExecutor | None = None,
+    emit: EventSink | None = None,
+) -> str | None:
+    """Format every test file the story's branch changed, and commit what changed.
+
+    Run once, just before the lock (decision 0127). The files are the test-path files that
+    differ between the merge base with ``app_default_branch`` and ``HEAD``. A formatter
+    failure is only an event, and the lock goes ahead. Returns the commit, or ``None``
+    when nothing changed.
+    """
+    base = merge_base(worktree, config.app_default_branch)
+    files = [
+        rel
+        for rel in changed_between(worktree, base, head_commit(worktree))
+        if matches_entries(rel, test_paths) and (worktree / rel).is_file()
+    ]
+    if not files:
+        return None
+    problems = format_tests(config, worktree, files, executor=executor, emit=None)
+    if problems:
+        if emit is not None:
+            emit(
+                TESTS_FORMATTED_BEFORE_LOCK_EVENT,
+                f"{story_key}: the formatter failed before the lock; tests locked as they are",
+                {"problems": problems},
+            )
+        return None
+    message = f"{story_key}: format tests before the lock\n\nDecision 0127.\n"
+    commit = commit_paths(worktree, files, message)
+    if commit is not None and emit is not None:
+        emit(
+            TESTS_FORMATTED_BEFORE_LOCK_EVENT,
+            f"{story_key}: test files formatted and committed before the lock",
+            {"commit": commit, "files": files},
+        )
+    return commit
 
 
 def format_tests(
@@ -569,7 +621,9 @@ def write_story_tests(
     changed = sorted({*carried, *(str(p) for p in changes["filesChanged"])})
     in_tests = [rel for rel in changed if matches_entries(rel, test_paths)]
     problems = check_story_tests(worktree, spec, result, changed, test_paths)
-    if not problems and result.status == SessionStatus.DONE and in_tests:
+    if result.status == SessionStatus.DONE and in_tests:
+        # Before every commit, also of a round that failed its checks (decision 0127): a
+        # later round may keep this one's files, and they are locked as they are.
         problems += format_tests(config, worktree, in_tests, executor=executor, emit=emit)
 
     commit: str | None = None
