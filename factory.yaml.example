@@ -84,7 +84,7 @@ test_runner:                       # section 7.15, decision 0033
   # format_globs: ["*.rs"]                           # which files both formatters get (default: all)
   # suite_command: "cargo test --all-targets"         # decision 0129: whole suite once at the merge gate
 staging:                           # stage 7, decision 0085; steps live here, not in the pack
-  digest_command: "git rev-parse HEAD"   # last output line names the build; same digest = no redeploy
+  digest_command: "git -c safe.directory=/workspace rev-parse HEAD"   # last output line names the build; same digest = no redeploy; safe.directory: the mounted checkout has another owner (decision 0130)
   steps:                           # run in order, one container each, on the merged app; a failure halts the rest
     - { name: build, command: "<build command>" }      # e.g. cargo build --release
     - { name: smoke, command: "<smoke test command>" } # e.g. ./target/release/tldr --version
