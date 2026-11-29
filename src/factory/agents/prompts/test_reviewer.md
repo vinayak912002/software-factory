@@ -27,6 +27,9 @@ Your context bundle (the JSON file named below) holds:
 - `test_paths`: where tests may live.
 - `tests`: every test file of the story, each with its `path` and full `text`. These are
   the files you review.
+- `other_test_files` (when earlier stories were merged): the paths of their locked tests.
+  You do not review them. Read one with `read_file` only when a story test uses it (a
+  shared helper such as `tests/common/mod.rs`) or a required tag may already be there.
 - `owner_answers` (only after the owner answered an escalation of this story): the
   owner's decisions. They settle the points they answer; follow them.
 

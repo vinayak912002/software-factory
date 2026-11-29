@@ -1254,3 +1254,33 @@ def test_superseded_answers_still_count_for_the_next_escalation_id(
     # The walk used no answer (it was set aside), yet the new ID is not the answered one.
     ids = {str(r.id) for r in escalation_rows(engine)}
     assert tests_escalation_id(run_id, STORY, 1) in ids
+
+
+# --- the review bundle holds only the story's own tests (decision 0128) ------------------
+
+
+def test_the_review_bundle_lists_earlier_stories_tests_by_path_only(
+    config: FactoryConfig, index: SpecIndex, tmp_path: Path
+) -> None:
+    from factory.agents.test_reviewer import review_bundle
+    from factory.agents.test_writer import StoryTestSpec
+    from factory.jira.plan_loader import load_plan_from_recording
+
+    repo = tmp_path / "wt"
+    (repo / "tests").mkdir(parents=True)
+    _git(repo, "init", "--quiet", "--initial-branch=main")
+    (repo / "tests" / "test_earlier.py").write_bytes(b"def test_ac_099__old(): pass\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "earlier story, merged")
+    _git(repo, "checkout", "-qb", "story/SMOKE-2")
+    (repo / TEST_FILE).write_text(source_with_tests(), encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "SMOKE-2: tests from test writer session 1")
+    (repo / "tests" / "test_draft.py").write_bytes(b"def test_ac_001__draft(): pass\n")
+
+    plan = load_plan_from_recording(config.jira)
+    spec = StoryTestSpec.from_plan(plan, STORY, index)
+    bundle = review_bundle(config, index, "run", spec, repo)
+    assert [t["path"] for t in bundle["tests"]] == ["tests/test_draft.py", TEST_FILE]
+    assert bundle["other_test_files"] == ["tests/test_earlier.py"]
+    assert "test_ac_099__old" not in json.dumps(bundle)

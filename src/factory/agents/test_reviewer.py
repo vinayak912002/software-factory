@@ -35,6 +35,7 @@ them.
 from __future__ import annotations
 
 import json
+import subprocess
 import uuid
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -186,15 +187,59 @@ def review_bundle(
 ) -> dict[str, Any]:
     """The reviewer's bundle: the writer's inputs (no ``revision``) plus the test files.
 
+    ``tests`` holds the full text of the story's own test files: those that differ from
+    the merge base with ``app_default_branch``, committed or not. Earlier stories' locked
+    tests are only listed by path in ``other_test_files`` (decision 0128): with every
+    merged story's tests in full, the bundle outgrew the reviewer's context (FT-01 run 8,
+    TLDR-14: 29 files, 64.5 KB). With no merge base, every test file is in ``tests``.
+
     It holds nothing from any earlier session, so the reviewer starts fresh (§7.6).
     """
     bundle = story_bundle(config, index, run_id, spec, test_paths=test_paths)
     bundle["step"] = STEP
+    every = list_test_files(worktree, test_paths)
+    own = story_test_files(config, worktree, every)
     bundle["tests"] = [
         {"path": rel, "text": (worktree / rel).read_text(encoding="utf-8", errors="replace")}
-        for rel in list_test_files(worktree, test_paths)
+        for rel in own
     ]
+    others = [rel for rel in every if rel not in set(own)]
+    if others:
+        bundle["other_test_files"] = others
     return bundle
+
+
+def story_test_files(config: FactoryConfig, worktree: Path, files: Sequence[str]) -> list[str]:
+    """Those of ``files`` that differ from the merge base with ``app_default_branch``
+    (in a commit of the branch or uncommitted); all of them when there is no merge base."""
+    from factory.graph.worktree import WorkspaceError, merge_base
+
+    try:
+        base = merge_base(worktree, config.app_default_branch)
+    except WorkspaceError:
+        return list(files)
+    changed = subprocess.run(
+        ["git", "diff", "--name-only", "--no-renames", "-z", base, "--", *files],
+        cwd=worktree,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+    untracked = subprocess.run(
+        ["git", "ls-files", "--others", "--exclude-standard", "-z", "--", *files],
+        cwd=worktree,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+    if changed.returncode != 0 or untracked.returncode != 0:
+        return list(files)
+    found = {p for p in (changed.stdout + untracked.stdout).split("\0") if p}
+    return [rel for rel in files if rel in found]
 
 
 def bundle_path(config: FactoryConfig, run_id: str, story_key: str) -> Path:
