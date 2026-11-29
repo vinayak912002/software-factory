@@ -9,7 +9,9 @@ code, not an agent, and reads only git and test-run output:
    the key of one of its tasks (``<task> <task-id>: ...``, decision 0067). With
    ``story_key`` set, the key must belong to that story. A commit that names no key, an
    unknown key, or another story's key is an :class:`UnlinkedCommit`. A commit that
-   changes no file is skipped.
+   changes no file is skipped. A commit with no leading key that only adds owner
+   decision records (``docs/decisions/<escalation-id>.md``) belongs to the story those
+   records name (:func:`decision_record_story`, decision 0118).
 2. **ACs.** For every AC that the plan's tasks list (only the story's tasks when
    ``story_key`` is set), some test file at ``head`` carries its ``@AC-xxx`` tag (a slice
    tag ``@AC-xxx:<slice>`` counts), and at least one of the AC's test IDs passed in the
@@ -33,7 +35,7 @@ import re
 import subprocess
 import sys
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Final, Literal
 
@@ -42,6 +44,12 @@ from factory.jira.plan_loader import JiraPlan, Task
 
 #: A Jira issue key at the start of a commit subject, e.g. ``SMOKE-3`` in ``SMOKE-3 T1: x``.
 _LEADING_KEY: Final = re.compile(r"([A-Z][A-Z0-9_]*-[0-9]+)(?![A-Za-z0-9_-])")
+#: An owner decision record, ``docs/decisions/<escalation-id>.md`` (decision 0057).
+_DECISION_FILE: Final = re.compile(
+    r"docs/decisions/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.md"
+)
+#: The story line of a decision record.
+_DECISION_STORY: Final = re.compile(r"^- Story: ([A-Z][A-Z0-9_]*-[0-9]+)\s*$", re.MULTILINE)
 
 AcStatus = Literal["passing", "not_passing", "missing"]
 TestResult = Literal["pass", "fail"]
@@ -181,6 +189,31 @@ class Commit:
     sha: str
     subject: str
     files: tuple[str, ...]
+    #: The story a decision-record commit names in its files (decision 0118), else ``None``.
+    record_story: str | None = None
+
+
+def decision_record_story(repo: Path, commit: Commit) -> str | None:
+    """The story a commit that only adds owner decision records belongs to, or ``None``.
+
+    Such a commit changes only ``docs/decisions/<escalation-id>.md`` files, and each file
+    (read at that commit) names the same story on its ``- Story: <key>`` line, as
+    :func:`factory.escalation.resume.render_decision` writes it. Runs before decision
+    0118 committed these records without a leading key.
+    """
+    if not commit.files or not all(_DECISION_FILE.fullmatch(f) for f in commit.files):
+        return None
+    stories: set[str] = set()
+    for rel in commit.files:
+        try:
+            text = _git(repo, "show", f"{commit.sha}:{rel}")
+        except TraceabilityError:
+            return None
+        found = _DECISION_STORY.search(text)
+        if found is None:
+            return None
+        stories.add(found.group(1))
+    return stories.pop() if len(stories) == 1 else None
 
 
 def read_commits(repo: Path, base: str, head: str = "HEAD") -> list[Commit]:
@@ -285,7 +318,7 @@ def link_commits(
     for commit in commits:
         if not commit.files:
             continue
-        key = _leading_key(commit.subject)
+        key = _leading_key(commit.subject) or commit.record_story
         reason: str | None = None
         if key is None:
             reason = "the subject does not start with a Jira story or task key"
@@ -344,7 +377,11 @@ def check_traceability(
     if not base_sha or not head_sha:
         missing = base if not base_sha else head
         raise TraceabilityError(f"{missing} is not a commit in {repo}")
-    linked, unlinked = link_commits(read_commits(repo, base_sha, head_sha), plan, story_key)
+    commits = [
+        c if _leading_key(c.subject) else replace(c, record_story=decision_record_story(repo, c))
+        for c in read_commits(repo, base_sha, head_sha)
+    ]
+    linked, unlinked = link_commits(commits, plan, story_key)
     test_files = read_test_files(repo, head_sha, test_paths)
     return TraceabilityReport(
         story_key=story_key,

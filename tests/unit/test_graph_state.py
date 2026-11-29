@@ -329,6 +329,16 @@ def test_all_done_moves_on_to_staging() -> None:
     assert next_stage("verify_merge", state) == "staging"
 
 
+def test_done_tasks_of_an_unmerged_story_do_not_unblock_the_next() -> None:
+    # FT-01 run 8: S-1's tasks were done but its merge gate escalated; S-2 must wait
+    # until S-1 is merged, or its worktree branches from a default branch without S-1.
+    for status in ("escalated", "ready", "in_progress"):
+        state = _chain(S1=status)
+        state["tasks"]["T-1"]["status"] = "done"
+        assert not story_ready(state, "S-2"), status
+        assert active_story(state) == ("S-1" if status != "escalated" else None)
+
+
 def test_stories_blocked_by_an_escalated_one_end_the_graph() -> None:
     state = _chain(S1="escalated")
     assert active_story(state) is None

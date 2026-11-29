@@ -13,6 +13,30 @@ Next task: E4-S4-T2
 
 ---
 
+## 2026-11-29 · E4-S4-T2 · Run 8 to #27; fixes 0118–0120 · In progress
+
+- **Commit:** see the "E4-S4-T2 in progress: run 8 fixes 0118–0120" commit. The owner OK'd it.
+- **Session start.** The previous session (2026-11-28) started run 8 and wrote decisions 0118–0120 with their code. It did not log or commit them. This session reported the mismatch (§13.3 step 2), and the owner said to go ahead.
+- **Run 8** (`698bb84e-35c9-43fb-8a87-8cb3b65711e7`, fresh on `factory-test` from `29bf112`; status `running`; 38 `costs` rows, 0.34 USD):
+  - **TLDR-2 is merged** (PR #20). TLDR-3 and TLDR-4 are done.
+  - **Escalations #18, #19, #21–#26** are answered by the owner and resolved; the run continued from each.
+  - **#27** (`a0b47441-…`, `STUCK-RETRY-LIMIT`, TLDR-6, stage 4) is open. Review round 3 rejected round 5's tests (weak AC-038/BR-04 checks, three files for other stories' ACs). Round 6 fixed them. Review round 4 rejected round 6 on a pack defect.
+  - TLDR-6 is `escalated`; TLDR-7 is `in_progress` and waits on it. Other stories are `ready`.
+- **Fixes, each with its decision:**
+  - **0118:** a decision record's commit starts with its task's or story's key; the traceability check links older keyless records by their `- Story:` line (#21).
+  - **0119:** a story starts only once the stories it waits on are merged (#23; TLDR-6's branch was repaired with a merge of `main`, `ca15efa`, and a new lock).
+  - **0120:** at stage 4, the owner's answer lets a `STUCK-SAFETY` stop go on (#26).
+- **Pack observation for the owner:** `08-test-plan.md:63-65` tags three `build_page_url` tests (BR-26) as `@AC-037:unit`, but AC-037 is the `User-Agent` header. The reviewer raised this as question `dcdf2048-…` (`STUCK-CONFLICT`).
+- **Known, not fixed (owner: answer now, fix later):** stage 4 does not read questions raised by the test writer or reviewer. Only the RPI chain imports them. So `dcdf2048` stayed a file under `rpi/TLDR-6/TLDR-6/questions/`, the reviewer's verdict counted as a plain rejection, and the rewrite limit gave #27 a generic question.
+- **#27's answer (owner's choice, option (b)), posted with the owner's OK:** retag the three URL tests for BR-26, add a `@AC-037:unit` test (`ac_037__unit__` in its name) that checks the `User-Agent` through `PageFetcher` against a local mock server, and keep the rest of round 6.
+- **Checks:** unit + fault suites 2052 passed, 2 skipped; `ruff`, `ruff format --check`, and strict `mypy src/` are clean; no CR LF in the changed files.
+- **Notes for the next session:**
+  - Resume run 8; do not restart it: `FACTORY_TEST_FT01_INPUT=1 FACTORY_FT01_RUN_ID=698bb84e-35c9-43fb-8a87-8cb3b65711e7 uv run --env-file .env pytest tests/fault_injection/test_ft01_input_pack.py -s`.
+  - Expect a writer round on TLDR-6 with the #27 answer as its finding, a fresh review, a re-lock, then TLDR-7.
+  - The stage-4 question gap above still needs a fix with a decision.
+
+---
+
 ## 2026-11-28 · E4-S4-T2 · Runs 6 and 7 ended; replay, bundle, no-change, and app-repo fixes · In progress
 
 - **Commit:** see the "E4-S4-T2 in progress: replay, bundle, no-change, and app-repo fixes; plan change 0117" commit. The owner OK'd it.

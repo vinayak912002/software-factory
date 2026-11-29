@@ -17,6 +17,7 @@ from factory.checks.traceability import (
     read_commits,
     results_from_runs,
 )
+from factory.escalation.resume import decision_commit_subject
 from factory.jira.importer import RunPlan
 from factory.jira.plan_loader import Epic, JiraPlan, Story, Task, TestId
 from factory.rpi.implement import commit_message
@@ -248,12 +249,87 @@ def test_factory_commit_subjects_link() -> None:
         Commit("a" * 40, "APP-2: tests from test writer session 1", ("tests/t.py",)),
         Commit("b" * 40, commit_message(T1, plan, "s").splitlines()[0], ("src/app/convert.py",)),
         Commit("c" * 40, "APP-2 fix round 1: address code review round 1", ("src/app/x.py",)),
+        Commit("d" * 40, decision_commit_subject("APP-3", DECISION_ID), (DECISION_DOC,)),
     ]
 
     linked, unlinked = link_commits(commits, PLAN, "APP-2")
 
     assert unlinked == []
-    assert [key for _, key in linked] == ["APP-2", "APP-3", "APP-2"]
+    assert [key for _, key in linked] == ["APP-2", "APP-3", "APP-2", "APP-3"]
+
+
+DECISION_ID = "c61bcfce-07ee-49f1-a14e-6d075535cb77"
+DECISION_DOC = f"docs/decisions/{DECISION_ID}.md"
+OTHER_ID = "ddbd5993-c0f5-5fd9-8341-bcc0a36afa0d"
+
+
+def _decision_text(story: str, task: str = "none") -> str:
+    return (
+        f"# Owner's answer to escalation {DECISION_ID}\n\n- Stop code: STUCK-CONFLICT\n"
+        f"- Run: r\n- Story: {story}\n- Task: {task}\n\n## Answer\n\nyes\n"
+    )
+
+
+def test_keyless_decision_record_commit_links_to_its_story(repo: Path) -> None:
+    # Runs before decision 0118 committed owner answers with no leading key.
+    _commit(repo, {DECISION_DOC: _decision_text("APP-2", "APP-3")}, OLD_SUBJECT)
+
+    report = check_traceability(repo, PLAN, ALL_PASS, base="main", story_key="APP-2")
+
+    assert report.ok, report.problems()
+    assert len(report.linked_commits) == 4
+
+
+OLD_SUBJECT = f"Record the owner's answer to escalation {DECISION_ID}"
+
+
+@pytest.mark.parametrize(
+    ("files", "reason"),
+    [
+        # Another story's record.
+        ({DECISION_DOC: _decision_text("APP-5")}, "APP-5 belongs to story APP-5, not APP-2"),
+        # A story the plan does not have.
+        ({DECISION_DOC: _decision_text("APP-9")}, "APP-9 is not a story or task of the plan"),
+        # A record that names no story.
+        ({DECISION_DOC: "# notes\n"}, "does not start with a Jira story or task key"),
+        # A code file alongside the record.
+        (
+            {DECISION_DOC: _decision_text("APP-2"), "src/app/convert.py": "x = 2\n"},
+            "does not start with a Jira story or task key",
+        ),
+        # Any other file under docs/decisions/.
+        ({"docs/decisions/notes.md": _decision_text("APP-2")}, "does not start with a Jira"),
+        # Two records of different stories.
+        (
+            {
+                DECISION_DOC: _decision_text("APP-2"),
+                f"docs/decisions/{OTHER_ID}.md": _decision_text("APP-5"),
+            },
+            "does not start with a Jira story or task key",
+        ),
+    ],
+)
+def test_keyless_decision_record_commit_must_name_this_story(
+    repo: Path, files: dict[str, str], reason: str
+) -> None:
+    _commit(repo, files, OLD_SUBJECT)
+
+    report = check_traceability(repo, PLAN, ALL_PASS, base="main", story_key="APP-2")
+
+    assert not report.ok
+    [unlinked] = report.unlinked_commits
+    assert reason in unlinked.reason
+
+
+def test_removed_decision_record_is_not_linked(repo: Path) -> None:
+    _commit(repo, {DECISION_DOC: _decision_text("APP-2")}, "APP-3 13: record")
+    (repo / DECISION_DOC).unlink()
+    _commit(repo, {}, OLD_SUBJECT)
+
+    report = check_traceability(repo, PLAN, ALL_PASS, base="main", story_key="APP-2")
+
+    [unlinked] = report.unlinked_commits
+    assert unlinked.files == (DECISION_DOC,)
 
 
 def test_merge_commit_files_are_its_first_parent_changes(repo: Path) -> None:

@@ -737,11 +737,13 @@ def run_story_tests(
                 "retry_limit",
                 {"limit": "test_rewrites", "findings": findings},
             )
-        if used < len(answers) and stop.code != StopCode.SAFETY:
+        if used < len(answers):
             # Decision 0103: the owner answered this escalation. A reviewer that gave no
             # usable verdict gets fresh tries on the same tests, and so do tests a
             # guard-stopped writer still committed (decision 0107); anything else is a
             # new writer round with the answer as its finding. Both read ``owner_answers``.
+            # A STUCK-SAFETY stop goes on too, but only after a person answered it on its
+            # issue: the factory never clears one by itself (owner, decision 0120).
             answer = str(answers[used]["answer"])
             used += 1
             rejections, restarts = 0, 0

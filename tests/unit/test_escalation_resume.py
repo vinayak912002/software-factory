@@ -298,7 +298,7 @@ def test_record_answer_creates_and_commits_the_decision_file(
     # Committed on the story branch, alone: the other change stays uncommitted.
     assert decision.commit_sha == git(worktree, "rev-parse", "HEAD")
     assert git(worktree, "show", "--name-only", "--format=%s", "HEAD").splitlines() == [
-        f"Record the owner's answer to escalation {ident}",
+        f"{CONVERT}: record the owner's answer to escalation {ident}",
         "",
         decision.doc_path,
     ]
@@ -955,7 +955,7 @@ def test_an_interrupted_resume_carries_on_from_the_checkpoint(
     with pytest.raises(RuntimeError, match="the process died"):
         chain.resume(ident)
     middle = git(worktree, "log", "--format=%s", f"{head}..HEAD").splitlines()
-    assert middle == [f"Record the owner's answer to escalation {ident}"]
+    assert middle == [f"{CONVERT}: record the owner's answer to escalation {ident}"]
 
     final = chain.resume(ident)
 

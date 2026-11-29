@@ -995,6 +995,45 @@ def test_an_answer_sends_tests_a_guard_stopped_writer_committed_to_review(
     assert calls[0].bundle["owner_answers"][0]["answer"] == "The block was a guard bug; keep them."
 
 
+def test_an_owner_answer_lets_a_safety_stop_go_on_and_none_stays_stopped(
+    config: FactoryConfig,
+    session_factory: sessionmaker[Session],
+    index: SpecIndex,
+    run_id: str,
+    engine: Engine,
+) -> None:
+    # Decision 0120 (FT-01 run 8, #26): the secrets guard could not read one writer
+    # command, so stage 4 stopped STUCK-SAFETY with the round's tests committed.
+    blocked = SessionResult(
+        status=SessionStatus.DONE,
+        model="fake-model",
+        agent_notes={"summary": f"Wrote {TEST_FILE}."},
+        guard_blocks=[
+            {"guard": "secrets", "rule": "unreadable-command", "reason": "cannot read it"}
+        ],
+    )
+    scripts: dict[tuple[str, Role, int], SessionResult | FakeSession] = {
+        (STORY, Role.TEST_WRITER, 1): FakeSession(blocked, {TEST_FILE: source_with_tests()}),
+    }
+    state = imported(config, session_factory, index, run_id)
+    first = run_node(Stage4(scripts), config, session_factory, index, state)
+    assert first["stories"][STORY]["status"] == "escalated"
+    assert escalation_of(engine).stop_code == StopCode.SAFETY.value
+
+    # With no answer, a rerun stops at the same point: nothing clears it by itself.
+    rerun = Stage4({})
+    again = run_node(rerun, config, session_factory, index, state)
+    assert again["stories"][STORY]["status"] == "escalated"
+    assert [c for r in rerun.runners for c in r.calls] == []
+
+    answer(config, session_factory, run_id, engine, "A harmless command; keep the tests.")
+    after = Stage4({(STORY, Role.TEST_REVIEWER, 1): verdict("approve")})
+    final = run_node(after, config, session_factory, index, state)
+    assert final["stories"][STORY]["tests_status"] == "approved"
+    calls = [c for r in after.runners for c in r.calls]
+    assert [c.role for c in calls] == [Role.TEST_REVIEWER]  # a fresh review, no rewrite
+
+
 def test_a_superseded_round_number_is_not_reused(
     config: FactoryConfig,
     session_factory: sessionmaker[Session],

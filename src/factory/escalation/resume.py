@@ -142,6 +142,15 @@ def decision_doc_path(escalation_id: uuid.UUID | str) -> str:
     return f"{DECISIONS_DIR}/{uuid.UUID(str(escalation_id))}.md"
 
 
+def decision_commit_subject(key: str, escalation_id: uuid.UUID | str) -> str:
+    """The decision record's commit subject, led by the task's (or story's) Jira key.
+
+    The merge gate's traceability check needs every story-branch commit to start with a
+    plan key (decision 0118).
+    """
+    return f"{key}: record the owner's answer to escalation {uuid.UUID(str(escalation_id))}"
+
+
 def story_worktree(config: FactoryConfig, run_id: uuid.UUID | str, story_key: str) -> Path:
     """The story's worktree, ``<workspace_root>/worktrees/<run-id>/<story-key>/``."""
     return config.worktrees_dir(str(run_id)) / story_key
@@ -280,10 +289,11 @@ def record_answer(
             author=author,
         )
         _write_text(target, text)
-    sha = commit_file(folder, rel, f"Record the owner's answer to escalation {ident}")
+    key = task.jira_key if task is not None else story.jira_key
+    sha = commit_file(folder, rel, decision_commit_subject(key, ident))
 
     code = row.stop_code.value if row.stop_code is not None else None
-    title = f"{task.jira_key if task is not None else story.jira_key}: owner's answer ({code})"
+    title = f"{key}: owner's answer ({code})"
     if existing is None:
         existing = Decision(
             run_id=row.run_id, escalation_id=ident, title=title, answer=answer, doc_path=rel
@@ -542,6 +552,7 @@ __all__ = [
     "RecordedDecision",
     "ResumeError",
     "database_decision_lookup",
+    "decision_commit_subject",
     "decision_doc_path",
     "record_answer",
     "render_decision",

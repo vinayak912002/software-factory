@@ -41,15 +41,27 @@ def story_started(story: StoryState) -> bool:
 
 
 def story_ready(state: RunState, story_key: str) -> bool:
-    """Not ``done`` or ``escalated``, and every outside task it waits on is ``done``."""
+    """Not ``done`` or ``escalated``, and every outside task it waits on is merged.
+
+    A blocking task counts once it is ``done`` and its own story is ``done``, which is
+    when its code is on the default branch. A done task of a story still waiting at the
+    merge gate is not enough (decision 0119).
+    """
     story = state["stories"][story_key]
     if story["status"] in _FINISHED:
         return False
+    return all(_merged(state, key) for key in story_blockers(state, story_key))
+
+
+def _merged(state: RunState, task_key: str) -> bool:
     tasks: Mapping[str, object] = state["tasks"]
-    return all(
-        key in tasks and state["tasks"][key]["status"] == "done"
-        for key in story_blockers(state, story_key)
-    )
+    if task_key not in tasks:
+        return False
+    task = state["tasks"][task_key]
+    if task["status"] != "done":
+        return False
+    owner = state["stories"].get(task["story_key"])
+    return owner is None or owner["status"] == "done"
 
 
 def active_story(state: RunState) -> str | None:
