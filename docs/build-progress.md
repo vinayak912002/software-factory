@@ -13,17 +13,22 @@ Next task: E4-S4-T2
 
 ---
 
-## 2026-11-29 · E4-S4-T2 · Run 8 to #30; fixes 0118–0123 · In progress
+## 2026-11-29 · E4-S4-T2 · Run 8 to #35; fixes 0118–0124 · In progress
 
-- **Commit:** see the "E4-S4-T2 in progress: run 8 fixes 0118–0120" commit and the "E4-S4-T2 in progress: turn limits continue, loops are stuck; kill in the Rust image (0121, 0122)" commit. The owner OK'd both.
+- **Commit:** see the "E4-S4-T2 in progress: run 8 fixes 0118–0120" commit and the "E4-S4-T2 in progress: turn limits continue, loops are stuck; kill in the Rust image (0121, 0122)" commit, then the 0123 and 0124 commits. The owner OK'd each.
 - **Session start.** The previous session (2026-11-28) started run 8 and wrote decisions 0118–0120 with their code. It did not log or commit them. This session reported the mismatch (§13.3 step 2), and the owner said to go ahead.
 - **Run 8** (`698bb84e-35c9-43fb-8a87-8cb3b65711e7`, fresh on `factory-test` from `29bf112`; status `running`; 54 `costs` rows, 0.51 USD at #29):
   - **TLDR-2 is merged** (PR #20). TLDR-3 and TLDR-4 are done.
   - **Escalations #18, #19, #21–#26** are answered by the owner and resolved; the run continued from each.
-  - **#27** (`a0b47441-…`, `STUCK-RETRY-LIMIT`, TLDR-6, stage 4) is open. Review round 3 rejected round 5's tests (weak AC-038/BR-04 checks, three files for other stories' ACs). Round 6 fixed them. Review round 4 rejected round 6 on a pack defect.
+  - **#27** (`a0b47441-…`, `STUCK-RETRY-LIMIT`, TLDR-6, stage 4). Review round 3 rejected round 5's tests (weak AC-038/BR-04 checks, three files for other stories' ACs). Round 6 fixed them. Review round 4 rejected round 6 on a pack defect.
   - #27 answered (below). Writer rounds 7 and 8 fixed one review finding each, then #28 (`673cac19-…`, `STUCK-RETRY-LIMIT`) came: `06-technical-design.md:81` gives `fetch_page` the type `anyhow::Result<Vec<u8>>` but also says "404 → `Ok(None)`". The owner chose `Result<Option<Vec<u8>>>` (a pack typo). The answer, posted with the owner's OK, told the writer to add a one-line comment, because a round that changes no test file fails the code check. TLDR-6's tests were then approved and locked.
   - **TLDR-7 is done.**
   - **#29** (`a9f96562-…`, `STUCK-CONFLICT`, TLDR-8, implement): the locked `test_ac_044` spawns an external `kill`, and `factory-builder-rust` had none (Claude checked). The owner chose to install `procps` (decision 0122). Run 8's process was stopped while it waited on #29, all three images were rebuilt, and #29 was answered "re-run with no change".
+  - **#30:** the #29 rebuild broke the vendored `ipnet` (0123); answered and fixed. TLDR-8 is done, and **TLDR-6 is merged** (PR #31).
+  - **TLDR-9** (stage 4):
+    - #32 (`STUCK-POLICY`): the network guard blocked `openssl version`. The owner called it harmless, and the committed round 2 went to review.
+    - #34 (`STUCK-RETRY-LIMIT`; the writer's own question `baaed7e6` was dropped by the stage-4 gap): the reviewer wanted real-TLS tests for AC-039/AC-040. The owner accepted plain-HTTP tests as a gap of the offline setup.
+    - #35: see 0124.
 - **Fixes, each with its decision:**
   - **0118:** a decision record's commit starts with its task's or story's key; the traceability check links older keyless records by their `- Story:` line (#21).
   - **0119:** a story starts only once the stories it waits on are merged (#23; TLDR-6's branch was repaired with a merge of `main`, `ca15efa`, and a new lock).
@@ -36,13 +41,14 @@ Next task: E4-S4-T2
     - no session in runs 6–8 ever hit `max_turns`.
   - **0122:** `procps` in `factory-builder-rust` (#29).
   - **0123 (Claude's mistake, fixed):** the #29 rebuild vendored `ipnet` 2.12.3 while the app's lock pins 2.12.2, because `deps/` had no `Cargo.lock` and the build fell back to the newest crates. TLDR-8 could not compile (#30). `deps/Cargo.lock` now pins the vendor set (`ipnet` 2.12.2), and the Dockerfile vendors `--locked` only. #30 was answered "re-run with no change" with the owner's OK.
+  - **0124 (owner chose the code fix):** in stage 4, a writer round that answers the owner and keeps the committed tests now goes to a fresh review, not a rejection. A new escalation's ID counts answers set aside under `superseded/`. For #35, TLDR-9's rounds 4 and 5 rightly kept round 2's tests, because Claude's #34 answer asked for an edit round 2 had already made. Repair: #35 answered and recorded; `write-5`/`result-5`/`answer-3` moved to `tests/TLDR-9/superseded/`.
 - **Pack observations for the owner:** `06-technical-design.md:81` (`Vec<u8>` should be `Option<Vec<u8>>`); `08-test-plan.md:63-65` tags three `build_page_url` tests (BR-26) as `@AC-037:unit`, but AC-037 is the `User-Agent` header. The reviewer raised this as question `dcdf2048-…` (`STUCK-CONFLICT`).
-- **Known, not fixed (owner: answer now, fix later):** stage 4 does not read questions raised by the test writer or reviewer. Only the RPI chain imports them. So `dcdf2048` stayed a file under `rpi/TLDR-6/TLDR-6/questions/`, the reviewer's verdict counted as a plain rejection, and the rewrite limit gave #27 a generic question.
+- **Known, not fixed (owner: answer now, fix later):** stage 4 does not read questions raised by the test writer or reviewer. Only the RPI chain imports them. So `dcdf2048` stayed a file under `rpi/TLDR-6/TLDR-6/questions/`, the reviewer's verdict counted as a plain rejection, and the rewrite limit gave #27 a generic question. It happened again for TLDR-9 (`baaed7e6`, #34). Claude recommends fixing it next.
 - **#27's answer (owner's choice, option (b)), posted with the owner's OK:** retag the three URL tests for BR-26, add a `@AC-037:unit` test (`ac_037__unit__` in its name) that checks the `User-Agent` through `PageFetcher` against a local mock server, and keep the rest of round 6.
-- **Checks:** before the first commit, unit + fault suites 2052 passed, 2 skipped; after 0121, 2066 passed, 2 skipped; the builder, container-session, and verifier image tests passed (18); `ruff`, `ruff format --check`, and strict `mypy src/` are clean; no CR LF in the changed files.
+- **Checks:** before the first commit, unit + fault suites 2052 passed, 2 skipped; after 0121, 2066 passed, 2 skipped; after 0124, 2069 passed, 2 skipped; the builder, container-session, and verifier image tests passed (18); `ruff`, `ruff format --check`, and strict `mypy src/` are clean; no CR LF in the changed files.
 - **Notes for the next session:**
   - Resume run 8; do not restart it: `FACTORY_TEST_FT01_INPUT=1 FACTORY_FT01_RUN_ID=698bb84e-35c9-43fb-8a87-8cb3b65711e7 uv run --env-file .env pytest tests/fault_injection/test_ft01_input_pack.py -s`.
-  - Expect TLDR-8's implement step to resume from the #29 answer, with tests run in the rebuilt image.
+  - Expect TLDR-9's round 4 to go to a fresh review (0124), then the lock and TLDR-9's tasks.
   - Never rebuild the images while a factory process is running (decision 0121: `ExecutionOutcome` forbids the new `looped` field in an old host process).
   - The stage-4 question gap above still needs a fix with a decision.
 

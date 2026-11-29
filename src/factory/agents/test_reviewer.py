@@ -48,12 +48,14 @@ from sqlalchemy.orm import Session, sessionmaker
 from factory.agents.guard_checks import DEFAULT_TEST_PATHS
 from factory.agents.runner import LOOP_RETRIES, AgentRunner, ModelSpec, SessionResult
 from factory.agents.test_writer import (
+    NO_CHANGE_PROBLEM,
     StoryTests,
     StoryTestSpec,
     list_test_files,
     owner_answer_path,
     read_owner_answers,
     read_reopens,
+    read_superseded_answers,
     story_bundle,
     superseded_rounds,
     write_story_tests,
@@ -102,6 +104,8 @@ TESTS_APPROVED_EVENT = "tests_approved"
 TESTS_REJECTED_EVENT = "tests_rejected"
 REVIEW_INVALID_EVENT = "test_review_invalid"
 TESTS_ESCALATED_EVENT = "tests_escalated"
+#: A round answering the owner kept the committed tests; they go to review (0124).
+TESTS_UNCHANGED_EVENT = "tests_unchanged"
 NOTES_DROPPED_EVENT = "record_notes_dropped"
 
 ReviewStatus = Literal["approved", "rejected", "invalid", "stopped"]
@@ -659,7 +663,12 @@ def run_story_tests(
     reopened = 0  # reopens consumed so far, one per approval (decision 0105)
     review_only = False
     written: StoryTests | None = None
+    # The newest round whose tests were committed, and whether the round about to run
+    # answers the owner (decision 0124).
+    last_committed: StoryTests | None = None
+    after_answer = False
     skipped = superseded_rounds(config, run_id, spec.key)  # decision 0108
+    superseded_answers = len(read_superseded_answers(config, run_id, spec.key))
     while True:
         stop: StopSignal | None = None
         # Decision 0107: a guard stopped the writer, but its round still wrote and
@@ -681,6 +690,26 @@ def run_story_tests(
             committed_guard_stop = (
                 stop is not None and written.status == "written" and written.commit is not None
             )
+            if written.commit is not None:
+                last_committed = written
+            if (
+                stop is None
+                and after_answer
+                and last_committed is not None
+                and written.problems == (NO_CHANGE_PROBLEM,)
+            ):
+                # Decision 0124 (owner): the round answering the owner ended done and
+                # kept the committed tests as they are. That is not a rejection: those
+                # tests go to a fresh review.
+                if on_event is not None:
+                    on_event(
+                        TESTS_UNCHANGED_EVENT,
+                        f"{spec.key}: writer round {writer_attempt} kept the committed tests "
+                        f"of round {last_committed.attempt}; they go to a fresh review",
+                        {"attempt": writer_attempt, "kept_round": last_committed.attempt},
+                    )
+                written = last_committed
+            after_answer = False
         review_only = False
         if stop is None and context_stopped(config, run_id, spec.key, writer_attempt):
             # Decision 0100: a round that ran out of context is continued by a fresh
@@ -784,9 +813,12 @@ def run_story_tests(
                 review_only = True
             else:
                 findings = [{"cites": OWNER_ANSWER_CITE, "text": answer}]
+                after_answer = True
             continue
         request = EscalationRequest(
-            escalation_id=tests_escalation_id(run_id, spec.key, used),
+            # Answers set aside under ``superseded/`` still count, so a new escalation
+            # never takes the ID of one already answered (decision 0124).
+            escalation_id=tests_escalation_id(run_id, spec.key, used + superseded_answers),
             run_id=run_id,
             story_key=spec.key,
             task_key="",

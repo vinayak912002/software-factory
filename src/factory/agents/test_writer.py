@@ -69,6 +69,8 @@ ROLE = Role.TEST_WRITER
 #: A pack's test plan: the one ``build-input/`` file named like ``05-test-plan.md``.
 TEST_PLAN_NAME = re.compile(r"\d+-test-plan\.md")
 RESULT_SCHEMA = "factory-story-tests/1"
+#: The code-check problem of a round that changed no test file (decision 0124 keys on it).
+NO_CHANGE_PROBLEM = "the session changed no test file"
 
 #: Event kinds. The start event is not progress for the stall watchdog (decision 0047).
 SESSION_STARTED_EVENT = "test_writer_session_started"
@@ -251,6 +253,24 @@ def read_owner_answers(config: FactoryConfig, run_id: str, story_key: str) -> li
     return _numbered(config, run_id, story_key, "answer")
 
 
+def read_superseded_answers(
+    config: FactoryConfig, run_id: str, story_key: str
+) -> list[dict[str, Any]]:
+    """Owner answers set aside in ``tests/<story>/superseded/`` (decisions 0108, 0124).
+
+    The walk does not use them, but counts them, so a later escalation's ID is new.
+    """
+    folder = config.story_tests_dir(run_id, story_key) / SUPERSEDED_DIR
+    if not folder.is_dir():
+        return []
+    found = sorted(
+        (int(p.stem.removeprefix("answer-")), p)
+        for p in folder.glob("answer-*.json")
+        if p.stem.removeprefix("answer-").isdigit()
+    )
+    return [json.loads(p.read_text(encoding="utf-8")) for _n, p in found]
+
+
 def reopen_path(config: FactoryConfig, run_id: str, story_key: str, number: int) -> Path:
     """The ``number``-th reopen of the story's locked tests (decision 0105)."""
     return config.story_tests_dir(run_id, story_key) / f"reopen-{number}.json"
@@ -293,7 +313,7 @@ def check_story_tests(
         f"{rel} is outside the test paths; the test writer may change only tests" for rel in outside
     ]
     if not any(matches_entries(rel, test_paths) for rel in changed):
-        problems.append("the session changed no test file")
+        problems.append(NO_CHANGE_PROBLEM)
     texts = [
         (worktree / rel).read_text(encoding="utf-8", errors="replace")
         for rel in list_test_files(worktree, test_paths)

@@ -1163,3 +1163,94 @@ def test_a_second_escalation_after_an_answer_has_its_own_id(
     answer_story_tests(config, session_factory, run_id, STORY, first_id, "Go on.", author="o")
     with pytest.raises(StoryAnswerError):
         answer_story_tests(config, session_factory, run_id, STORY, first_id, "No.", author="o")
+
+
+# --- a round answering the owner that keeps the tests (decision 0124) ---------------------
+
+
+def _rejected_twice(
+    config: FactoryConfig, sf: sessionmaker[Session], index: SpecIndex, run_id: str
+) -> RunState:
+    scripts: dict[tuple[str, Role, int], SessionResult | FakeSession] = {
+        (STORY, Role.TEST_WRITER, 1): wrote(),
+        (STORY, Role.TEST_REVIEWER, 1): verdict("reject", [REJECT_003]),
+        (STORY, Role.TEST_WRITER, 2): rewrote(),
+        (STORY, Role.TEST_REVIEWER, 2): verdict("reject", [REJECT_003]),
+    }
+    state = imported(config, sf, index, run_id)
+    first = run_node(Stage4(scripts), config, sf, index, state)
+    assert first["stories"][STORY]["status"] == "escalated"
+    return state
+
+
+def test_an_answer_round_that_keeps_the_tests_sends_them_to_review(
+    config: FactoryConfig,
+    session_factory: sessionmaker[Session],
+    index: SpecIndex,
+    run_id: str,
+    engine: Engine,
+) -> None:
+    from factory.agents.test_reviewer import TESTS_UNCHANGED_EVENT
+
+    state = _rejected_twice(config, session_factory, index, run_id)
+    answer(config, session_factory, run_id, engine, "Keep the tests; review them as they are.")
+    again = Stage4(
+        {
+            (STORY, Role.TEST_WRITER, 1): wrote(edits={}),  # done, no change
+            (STORY, Role.TEST_REVIEWER, 1): verdict("approve"),
+        }
+    )
+    final = run_node(again, config, session_factory, index, state)
+    assert final["stories"][STORY]["tests_status"] == "approved"
+    assert final["stories"][STORY]["test_files"] == [TEST_FILE]  # round 2's committed files
+    assert TESTS_UNCHANGED_EVENT in [e[1] for e in again.events]
+    assert [c.role for r in again.runners for c in r.calls] == [
+        Role.TEST_WRITER,
+        Role.TEST_REVIEWER,
+    ]
+
+
+def test_a_no_change_round_after_a_reviewer_rejection_is_still_a_rejection(
+    config: FactoryConfig,
+    session_factory: sessionmaker[Session],
+    index: SpecIndex,
+    run_id: str,
+) -> None:
+    state = imported(config, session_factory, index, run_id)
+    stage4 = Stage4(
+        {
+            (STORY, Role.TEST_WRITER, 1): wrote(),
+            (STORY, Role.TEST_REVIEWER, 1): verdict("reject", [REJECT_003]),
+            (STORY, Role.TEST_WRITER, 2): wrote(edits={}),
+        }
+    )
+    final = run_node(stage4, config, session_factory, index, state)
+    assert final["stories"][STORY]["status"] == "escalated"
+    [request] = stage4.escalations
+    assert request.details["limit"] == "test_rewrites"
+
+
+def test_superseded_answers_still_count_for_the_next_escalation_id(
+    config: FactoryConfig,
+    session_factory: sessionmaker[Session],
+    index: SpecIndex,
+    run_id: str,
+    engine: Engine,
+) -> None:
+    from factory.agents.test_reviewer import tests_escalation_id
+
+    state = _rejected_twice(config, session_factory, index, run_id)
+    answer(config, session_factory, run_id, engine, "First answer.")
+    folder = config.story_tests_dir(run_id, STORY)
+    (folder / "superseded").mkdir(exist_ok=True)
+    (folder / "answer-1.json").rename(folder / "superseded" / "answer-1.json")
+    again = Stage4(
+        {
+            (STORY, Role.TEST_REVIEWER, 1): verdict("reject", [REJECT_003]),
+            (STORY, Role.TEST_WRITER, 1): rewrote(),
+        }
+    )
+    run_node(again, config, session_factory, index, state)
+    # The walk used no answer (it was set aside), yet the new ID is not the answered one.
+    ids = {str(r.id) for r in escalation_rows(engine)}
+    assert tests_escalation_id(run_id, STORY, 1) in ids
