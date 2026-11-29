@@ -336,13 +336,32 @@ def test_done_tasks_of_an_unmerged_story_do_not_unblock_the_next() -> None:
         state = _chain(S1=status)
         state["tasks"]["T-1"]["status"] = "done"
         assert not story_ready(state, "S-2"), status
-        assert active_story(state) == ("S-1" if status != "escalated" else None)
+        assert active_story(state) == "S-1"  # a started story keeps its place (0125)
 
 
 def test_stories_blocked_by_an_escalated_one_end_the_graph() -> None:
     state = _chain(S1="escalated")
-    assert active_story(state) is None
+    assert active_story(state) == "S-1"  # it waits for the owner (decision 0125)
     assert next_stage("verify_merge", state) == END
+
+
+def test_an_escalated_story_is_not_overtaken_by_a_ready_one() -> None:
+    # FT-01 run 8 (#33): TLDR-9 escalated in stage 4, and TLDR-18, ready since its
+    # blockers had merged, started stage 5 with no tests. The started story keeps its
+    # place until it is done.
+    state = _chain(S1="done", S2="escalated")
+    state["tasks"]["T-3"]["depends_on"] = ["T-1"]  # S-3 is ready: S-1 is merged
+    assert story_ready(state, "S-3")
+    assert active_story(state) == "S-2"
+    assert next_stage("verify_merge", state) == END
+
+
+def test_an_unstarted_escalated_story_does_not_hold_the_place() -> None:
+    # A story escalated before stage 4 (a drifted plan, decision 0060) never started.
+    state = _chain(S1="done")
+    state["stories"]["S-2"]["status"] = "escalated"
+    state["tasks"]["T-3"]["depends_on"] = ["T-1"]
+    assert active_story(state) == "S-3"
 
 
 def test_no_story_finished_never_loops_back_to_stage_4() -> None:

@@ -40,7 +40,7 @@ import yaml
 from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph.state import CompiledStateGraph
-from langgraph.types import Checkpointer
+from langgraph.types import Checkpointer, Command
 from sqlalchemy import Engine, create_engine, event, func, select
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -465,6 +465,10 @@ class SmokeFactory:
             graph.invoke(new_rpi_state(state["run_id"], task.story_key, task.key), thread)
         elif snap.next:
             graph.invoke(None, thread)
+        elif snap.values.get("status") == "awaiting_approval":
+            # The chain ended waiting for the owner's plan approval: ask the gate again
+            # in this process (decision 0125). Without an answer it ends the same way.
+            graph.invoke(Command(goto="await_plan_approval"), thread)
         return validate_rpi_state(dict(graph.get_state(thread).values))
 
     def context_extras(
@@ -1186,3 +1190,26 @@ def test_finished_tasks_are_done_in_the_database(
     with Session(engine) as session:
         rows = {t.jira_key: t.status for t in session.scalars(select(TaskRow))}
     assert rows == {CONVERT: TaskStatus.DONE, AUDIT: TaskStatus.DONE}
+
+
+def test_a_plan_approval_answered_later_resumes_in_the_same_process(
+    config: FactoryConfig, engine: Engine, no_network: None, no_model_calls: None
+) -> None:
+    """FT-01 run 8 (#36): the chain ended ``awaiting_approval``; once the owner passed,
+    stage 5 in the same process must ask the gate again, not leave the task waiting
+    (decision 0125)."""
+    answers: dict[str, OwnerApproval | None] = {"now": None}
+
+    def gate(key: str, plan_round: int) -> OwnerApproval | None:
+        return answers["now"] if key == AUDIT else OwnerApproval("pass")
+
+    factory = make_factory(config, engine, InMemorySaver())
+    factory.context_extras = lambda task, context, runner: {"plan_approval": gate}  # type: ignore[method-assign]
+    state = run_to_end(factory, str(uuid.uuid4()))
+    assert state["tasks"][AUDIT]["status"] == "awaiting_approval"
+    before = len(sessions(factory))
+
+    answers["now"] = OwnerApproval("pass")
+    update = factory.build(state)
+    assert update["tasks"][AUDIT]["status"] == "done"
+    assert (AUDIT, Role.IMPLEMENTER, "cheap") in sessions(factory)[before:]

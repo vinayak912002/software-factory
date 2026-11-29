@@ -67,13 +67,15 @@ def _merged(state: RunState, task_key: str) -> bool:
 def active_story(state: RunState) -> str | None:
     """The story stages 4 to 6 work on now, or ``None`` when no story can go on.
 
-    A story already started (stage 4 ran) and not finished stays active, so a story that
-    waits for the owner is never overtaken. Otherwise it is the first ready story in plan
-    order (the order of ``RunState.stories``).
+    A story already started (stage 4 ran) and not ``done`` stays active, so a story that
+    waits for the owner is never overtaken: an ``escalated`` one too, whose stages wait
+    for the answer (decision 0125; before, the next ready story started without the
+    escalated one's code). Otherwise it is the first ready story in plan order (the order
+    of ``RunState.stories``).
     """
     stories = state["stories"]
     for key, story in stories.items():
-        if story["status"] not in _FINISHED and story_started(story):
+        if story["status"] != "done" and story_started(story):
             return key
     for key in stories:
         if story_ready(state, key):

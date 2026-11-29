@@ -13,9 +13,9 @@ Next task: E4-S4-T2
 
 ---
 
-## 2026-11-29 · E4-S4-T2 · Run 8 to #35; fixes 0118–0124 · In progress
+## 2026-11-29 · E4-S4-T2 · Run 8 to #36; fixes 0118–0125 · In progress
 
-- **Commit:** see the "E4-S4-T2 in progress: run 8 fixes 0118–0120" commit and the "E4-S4-T2 in progress: turn limits continue, loops are stuck; kill in the Rust image (0121, 0122)" commit, then the 0123 and 0124 commits. The owner OK'd each.
+- **Commit:** see the "E4-S4-T2 in progress: run 8 fixes 0118–0120" commit and the "E4-S4-T2 in progress: turn limits continue, loops are stuck; kill in the Rust image (0121, 0122)" commit, then the 0123, 0124, and 0125 commits. The owner OK'd each.
 - **Session start.** The previous session (2026-11-28) started run 8 and wrote decisions 0118–0120 with their code. It did not log or commit them. This session reported the mismatch (§13.3 step 2), and the owner said to go ahead.
 - **Run 8** (`698bb84e-35c9-43fb-8a87-8cb3b65711e7`, fresh on `factory-test` from `29bf112`; status `running`; 54 `costs` rows, 0.51 USD at #29):
   - **TLDR-2 is merged** (PR #20). TLDR-3 and TLDR-4 are done.
@@ -28,7 +28,9 @@ Next task: E4-S4-T2
   - **TLDR-9** (stage 4):
     - #32 (`STUCK-POLICY`): the network guard blocked `openssl version`. The owner called it harmless, and the committed round 2 went to review.
     - #34 (`STUCK-RETRY-LIMIT`; the writer's own question `baaed7e6` was dropped by the stage-4 gap): the reviewer wanted real-TLS tests for AC-039/AC-040. The owner accepted plain-HTTP tests as a gap of the offline setup.
-    - #35: see 0124.
+    - #35: see 0124. TLDR-9's tests were then approved and locked.
+    - #36: TLDR-10's plan approval (high risk). The owner passed it after Claude checked the reqwest calls it needs exist in the vendored crate.
+  - **#33** (`STUCK-POLICY`, TLDR-18/TLDR-19): a factory bug, see 0125.
 - **Fixes, each with its decision:**
   - **0118:** a decision record's commit starts with its task's or story's key; the traceability check links older keyless records by their `- Story:` line (#21).
   - **0119:** a story starts only once the stories it waits on are merged (#23; TLDR-6's branch was repaired with a merge of `main`, `ca15efa`, and a new lock).
@@ -42,13 +44,17 @@ Next task: E4-S4-T2
   - **0122:** `procps` in `factory-builder-rust` (#29).
   - **0123 (Claude's mistake, fixed):** the #29 rebuild vendored `ipnet` 2.12.3 while the app's lock pins 2.12.2, because `deps/` had no `Cargo.lock` and the build fell back to the newest crates. TLDR-8 could not compile (#30). `deps/Cargo.lock` now pins the vendor set (`ipnet` 2.12.2), and the Dockerfile vendors `--locked` only. #30 was answered "re-run with no change" with the owner's OK.
   - **0124 (owner chose the code fix):** in stage 4, a writer round that answers the owner and keeps the committed tests now goes to a fresh review, not a rejection. A new escalation's ID counts answers set aside under `superseded/`. For #35, TLDR-9's rounds 4 and 5 rightly kept round 2's tests, because Claude's #34 answer asked for an edit round 2 had already made. Repair: #35 answered and recorded; `write-5`/`result-5`/`answer-3` moved to `tests/TLDR-9/superseded/`.
+  - **0125 (Claude's fix, owner OK'd; flag if wrong):**
+    - an escalated story that has started keeps its place as the active story. Before, TLDR-18 overtook TLDR-9 while TLDR-9 waited on #32, and TLDR-19 started with no tests (#33);
+    - the harness's `run_task` invokes a chain that ended `awaiting_approval` again, so an answered plan approval resumes in the same process. #36's `pass` had run nothing;
+    - repair: #33 answered and resolved, TLDR-19 `pending`, TLDR-18's empty worktree and branch removed, TLDR-19's diagnosis set aside.
 - **Pack observations for the owner:** `06-technical-design.md:81` (`Vec<u8>` should be `Option<Vec<u8>>`); `08-test-plan.md:63-65` tags three `build_page_url` tests (BR-26) as `@AC-037:unit`, but AC-037 is the `User-Agent` header. The reviewer raised this as question `dcdf2048-…` (`STUCK-CONFLICT`).
 - **Known, not fixed (owner: answer now, fix later):** stage 4 does not read questions raised by the test writer or reviewer. Only the RPI chain imports them. So `dcdf2048` stayed a file under `rpi/TLDR-6/TLDR-6/questions/`, the reviewer's verdict counted as a plain rejection, and the rewrite limit gave #27 a generic question. It happened again for TLDR-9 (`baaed7e6`, #34). Claude recommends fixing it next.
 - **#27's answer (owner's choice, option (b)), posted with the owner's OK:** retag the three URL tests for BR-26, add a `@AC-037:unit` test (`ac_037__unit__` in its name) that checks the `User-Agent` through `PageFetcher` against a local mock server, and keep the rest of round 6.
-- **Checks:** before the first commit, unit + fault suites 2052 passed, 2 skipped; after 0121, 2066 passed, 2 skipped; after 0124, 2069 passed, 2 skipped; the builder, container-session, and verifier image tests passed (18); `ruff`, `ruff format --check`, and strict `mypy src/` are clean; no CR LF in the changed files.
+- **Checks:** before the first commit, unit + fault suites 2052 passed, 2 skipped; after 0121, 2066 passed, 2 skipped; after 0124, 2069 passed, 2 skipped; after 0125, with the two smoke integration files added, 2086 passed, 4 skipped, and 1 failed: `test_e2e_smoke.py::test_smoke_run_completes_stages_0_to_5` (`KeyError` on the SMOKE-3 researcher's record). It already fails at `42941be`, before this session, so it is not from these changes. Earlier sessions ran only the unit and fault suites. It is not fixed; the builder, container-session, and verifier image tests passed (18); `ruff`, `ruff format --check`, and strict `mypy src/` are clean; no CR LF in the changed files.
 - **Notes for the next session:**
   - Resume run 8; do not restart it: `FACTORY_TEST_FT01_INPUT=1 FACTORY_FT01_RUN_ID=698bb84e-35c9-43fb-8a87-8cb3b65711e7 uv run --env-file .env pytest tests/fault_injection/test_ft01_input_pack.py -s`.
-  - Expect TLDR-9's round 4 to go to a fresh review (0124), then the lock and TLDR-9's tasks.
+  - Expect TLDR-10 to resume from the #36 `pass` (replayed after the restart), then TLDR-9's other tasks, the merge, and TLDR-11.
   - Never rebuild the images while a factory process is running (decision 0121: `ExecutionOutcome` forbids the new `looped` field in an old host process).
   - The stage-4 question gap above still needs a fix with a decision.
 
