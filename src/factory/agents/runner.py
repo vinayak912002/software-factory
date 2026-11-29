@@ -78,22 +78,28 @@ class SessionResult(BaseModel):
     guard_blocks: list[dict[str, Any]] = Field(default_factory=list)
     #: Why a ``stopped`` session stopped, when a limit ended it: one of
     #: :data:`STOP_REASONS`. A ``timeout`` escalates the task with ``STUCK-LIMIT``; a
-    #: ``context_limit`` runs the step again in a fresh session (decision 0039); the
-    #: others end the session ``stopped`` and it is tried again (decision 0045).
+    #: ``context_limit`` or ``max_turns`` stop is continued by a fresh session of the same
+    #: step with the stopped one's summary, and is not a failure (decisions 0039, 0121);
+    #: a ``loop`` gets one fresh retry, then escalates ``STUCK-LIMIT`` (decision 0121);
+    #: ``max_budget`` ends the session ``stopped`` and it is tried again (decision 0045).
     stop_reason: str | None = None
     #: Prompt tokens of the session's last model call (for a ``context_limit`` stop, the
     #: call that reached the limit), and the context window the SDK reported for it.
     #: ``None`` when unknown; a window of ``0`` means the SDK did not know it.
     context_tokens: int | None = Field(default=None, ge=0)
     context_window: int | None = Field(default=None, ge=0)
-    #: For a ``context_limit`` stop: the session's own compressed summary of what it read,
-    #: found, and had left to do, for the fresh session of the same step (decision 0110).
-    #: ``None`` when the summary call failed or the session did not stop at the limit.
+    #: For a ``context_limit`` or ``max_turns`` stop: the session's own compressed summary
+    #: of what it read, found, and had left to do, for the fresh session of the same step
+    #: (decisions 0110, 0121). ``None`` when the summary call failed or the session did
+    #: not stop at one of those limits.
     context_summary: str | None = None
 
 
 #: The session hit its tier's ``max_turns`` (the SDK's ``MaxIterationsReached``).
 STOP_MAX_TURNS = "max_turns"
+#: The SDK's stuck detector found the session repeating itself (decision 0121): the same
+#: action and observation, the same error, or a monologue.
+STOP_LOOP = "loop"
 #: The session hit its spend limit (the SDK's ``MaxBudgetReached``).
 STOP_MAX_BUDGET = "max_budget"
 #: The session ran past ``llm_proxy.session_key_ttl_minutes`` and its key was revoked.
@@ -102,8 +108,23 @@ STOP_TIMEOUT = "timeout"
 #: (decision 0039).
 STOP_CONTEXT_LIMIT = "context_limit"
 STOP_REASONS: frozenset[str] = frozenset(
-    {STOP_MAX_TURNS, STOP_MAX_BUDGET, STOP_TIMEOUT, STOP_CONTEXT_LIMIT}
+    {STOP_MAX_TURNS, STOP_MAX_BUDGET, STOP_TIMEOUT, STOP_CONTEXT_LIMIT, STOP_LOOP}
 )
+#: Stops a fresh session of the same step continues, with no failure counted (owner,
+#: decision 0121): the session ran out of room, not out of ideas.
+CONTINUE_STOP_REASONS: frozenset[str] = frozenset({STOP_CONTEXT_LIMIT, STOP_MAX_TURNS})
+#: Fresh retries a step gets after a ``loop`` stop; the next loop escalates (decision 0121).
+LOOP_RETRIES = 1
+
+
+def continues(result: SessionResult) -> bool:
+    """Whether ``result`` is a stop a fresh session of the same step carries on."""
+    return result.status == SessionStatus.STOPPED and result.stop_reason in CONTINUE_STOP_REASONS
+
+
+def looped(result: SessionResult) -> bool:
+    """Whether the SDK's stuck detector ended ``result`` (decision 0121)."""
+    return result.status == SessionStatus.STOPPED and result.stop_reason == STOP_LOOP
 
 
 def context_limit_tokens(window: int, fraction: float) -> int:

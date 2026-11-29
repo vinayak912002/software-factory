@@ -431,6 +431,8 @@ Each step is a fresh agent session with its own bundle; no session sees another'
 
 If a session's prompt reaches `context_fraction` of the model's window, it stops. Before it ends, it writes its own short summary of what it read, found, and has left to do. A fresh session of the same role then continues from its record and that summary. With `context_restarts: null` (your rule, decision 0110) this repeats until the step is done; the task budget, the story time limit, and the stall watchdog still apply. With a number N, the N+1-th stop raises `STUCK-LIMIT`.
 
+A session that uses up its tier's `max_turns` is treated the same way: it writes its summary, and a fresh session continues. That is not a failure, and it uses up no tries (your rule, decision 0121). Only a session stuck in a loop counts as stuck. The SDK's loop detector looks for the same action and result repeated, the same error repeated, or the agent talking to itself. The first loop in a step gets one fresh session, which starts clean. A second loop in the same step raises `STUCK-LIMIT` (`limit: loop`). This applies to the research, plan, critique, and implement steps and to the stage-4 test writer. Other roles still count a stopped session as a failed try.
+
 If the factory is stopped or killed during an implementation session, it resumes from its checkpoint and throws the half-done work away. The story worktree goes back to the commit the session started from. The task is then planned again from step 3, keeping its research note. A high-risk task therefore sends you a **new plan-approval issue** for the new plan round. The files thrown away are listed in `runs/<run>/rpi/<story>/<task>/implement-<n>.interrupted.json` and in an `implement_interrupted` event (decision 0089).
 
 ### 8.3 Verify and merge (stage 6, per story)
@@ -546,7 +548,7 @@ To answer, edit the file: set `answer` to `{"author": "<your login>", "body": "A
 | `STUCK-POLICY` | Needs something outside policy | New package, service, or permission; file outside the plan; locked test changed | Approve (via pack change) or refuse |
 | `STUCK-SAFETY` | Input tried to change instructions or access; secret access | Prompt-injection text in pack, ticket, or log | Inspect the source; fix the input |
 | `STUCK-PERMISSION` | Infrastructure unavailable | Proxy down, GitHub token invalid, Docker can't start a container | Fix the service, then answer |
-| `STUCK-LIMIT` | Time or money limit reached | Task/run budget, story time, session timeout, stall | Raise the limit or narrow the work |
+| `STUCK-LIMIT` | Time or money limit reached | Task/run budget, story time, session timeout, stall, a session stuck in a loop twice | Raise the limit or narrow the work |
 
 ---
 

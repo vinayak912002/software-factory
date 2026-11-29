@@ -211,7 +211,7 @@ def test_outcome_of_a_conversation_that_never_ran(
         ("error", "MaxIterationsReached", False, SessionStatus.STOPPED),
         ("error", "MaxBudgetReached", False, SessionStatus.STOPPED),
         ("error", "LLMAuthenticationError", False, SessionStatus.FAILED),
-        ("stuck", None, False, SessionStatus.FAILED),
+        ("stuck", None, False, SessionStatus.STOPPED),  # a loop (decision 0121)
         ("paused", None, False, SessionStatus.STOPPED),
         ("waiting_for_confirmation", None, False, SessionStatus.STOPPED),
     ],

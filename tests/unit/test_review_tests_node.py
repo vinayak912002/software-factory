@@ -868,6 +868,78 @@ def test_too_many_context_stops_escalate_stuck_limit(
     assert len(calls) == restarts + 1  # no reviewer ran
 
 
+# --- turn limits and loops in stage 4 (decision 0121) -------------------------------------
+
+
+def stopped_writer(reason: str, edits: Mapping[str, str | None]) -> FakeSession:
+    """A writer round the SDK stopped (``max_turns`` or ``loop``), after it wrote ``edits``."""
+    result = SessionResult(status=SessionStatus.STOPPED, model="fake-model", stop_reason=reason)
+    return FakeSession(result, edits=dict(edits))
+
+
+def test_a_turn_limit_stop_is_continued_not_rejected(
+    config: FactoryConfig,
+    session_factory: sessionmaker[Session],
+    index: SpecIndex,
+    run_id: str,
+) -> None:
+    state = imported(config, session_factory, index, run_id)
+    stage4 = Stage4(
+        {
+            (STORY, Role.TEST_WRITER, 1): stopped_writer(
+                "max_turns", {TEST_FILE: source_with_tests(HALF)}
+            ),
+            (STORY, Role.TEST_WRITER, 2): wrote(),
+            (STORY, Role.TEST_REVIEWER, 1): verdict("approve"),
+        }
+    )
+    final = run_node(stage4, config, session_factory, index, state)
+    assert final["stories"][STORY]["tests_status"] == "approved"
+    calls = [c for r in stage4.runners for c in r.calls if c.role == Role.TEST_WRITER]
+    assert calls[1].bundle is not None
+    assert calls[1].bundle["previous_session"]["files"] == [TEST_FILE]
+
+
+def test_a_looping_writer_gets_one_fresh_round(
+    config: FactoryConfig,
+    session_factory: sessionmaker[Session],
+    index: SpecIndex,
+    run_id: str,
+) -> None:
+    state = imported(config, session_factory, index, run_id)
+    stage4 = Stage4(
+        {
+            (STORY, Role.TEST_WRITER, 1): stopped_writer("loop", {}),
+            (STORY, Role.TEST_WRITER, 2): wrote(),
+            (STORY, Role.TEST_REVIEWER, 1): verdict("approve"),
+        }
+    )
+    final = run_node(stage4, config, session_factory, index, state)
+    assert final["stories"][STORY]["tests_status"] == "approved"
+    assert stage4.escalations == []
+    calls = [c for r in stage4.runners for c in r.calls if c.role == Role.TEST_WRITER]
+    assert calls[1].bundle is not None and "previous_session" not in calls[1].bundle
+
+
+def test_a_second_writer_loop_escalates_stuck_limit(
+    config: FactoryConfig,
+    session_factory: sessionmaker[Session],
+    index: SpecIndex,
+    run_id: str,
+) -> None:
+    state = imported(config, session_factory, index, run_id)
+    stage4 = Stage4(
+        {
+            (STORY, Role.TEST_WRITER, 1): stopped_writer("loop", {}),
+            (STORY, Role.TEST_WRITER, 2): stopped_writer("loop", {}),
+        }
+    )
+    final = run_node(stage4, config, session_factory, index, state)
+    assert final["stories"][STORY]["status"] == "escalated"
+    [request] = stage4.escalations
+    assert request.code == StopCode.LIMIT and request.details["limit"] == "loop"
+
+
 # --- owner answers to a stage-4 escalation (decision 0103) --------------------------------
 
 

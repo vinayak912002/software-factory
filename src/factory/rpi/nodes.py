@@ -90,16 +90,19 @@ import uuid
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, Literal, Protocol, TypedDict
+from typing import Any, Literal, NotRequired, Protocol, TypedDict
 
 from pydantic import BaseModel, TypeAdapter
 
 from factory.agents.runner import (
+    LOOP_RETRIES,
     STOP_CONTEXT_LIMIT,
     AgentRunner,
     ModelSpec,
     SessionResult,
     context_limit_tokens,
+    continues,
+    looped,
 )
 from factory.checks.fingerprints import CHECK_NAME_MAX, error_fingerprint
 from factory.checks.limits import DETECTOR, CostEntry, CostSink, session_limit
@@ -206,8 +209,11 @@ class RpiState(TypedDict):
     step_tries: int
     """Failed tries of the step being retried; reset when a step succeeds."""
     context_restarts: int
-    """Context-limit restarts of the step being run (decision 0039); reset when a step
-    succeeds. Not counted in ``step_tries``."""
+    """Context-limit and turn-limit restarts of the step being run (decisions 0039,
+    0121); reset when a step succeeds. Not counted in ``step_tries``."""
+    loop_retries: NotRequired[int]
+    """Fresh retries the step got after a ``loop`` stop (decision 0121); reset when a step
+    succeeds. Left out of a state saved before 0121 (= 0)."""
     previous_session: str | None
     """Session file of the session the context limit just ended; its handoff record goes
     into the next bundle as ``previous_session``. Cleared by any other outcome."""
@@ -270,6 +276,7 @@ def new_rpi_state(run_id: str, story_key: str, task_key: str) -> RpiState:
         "sessions": {},
         "step_tries": 0,
         "context_restarts": 0,
+        "loop_retries": 0,
         "previous_session": None,
         "note_problems": [],
         "research_note": None,
@@ -431,11 +438,20 @@ STEP_ROLES: dict[str, Role] = {
 RpiUpdate = dict[str, Any]
 
 #: What a step that succeeded resets: its tries and its context restarts.
-STEP_SUCCEEDED: dict[str, Any] = {"step_tries": 0, "context_restarts": 0, "previous_session": None}
+STEP_SUCCEEDED: dict[str, Any] = {
+    "step_tries": 0,
+    "context_restarts": 0,
+    "loop_retries": 0,
+    "previous_session": None,
+}
 #: Event written when the context limit ends a session and the step runs again.
 CONTEXT_RESTART_EVENT = "context_restart"
 #: ``StopSignal.details["limit"]`` when the context restarts run out.
 CONTEXT_RESTARTS_LIMIT = "context_restarts"
+#: Event written when a loop ends a session and the step gets a fresh retry (0121).
+LOOP_RETRY_EVENT = "loop_retry"
+#: ``StopSignal.details["limit"]`` when a step loops again after its retry (0121).
+LOOP_LIMIT = "loop"
 #: The key of the stopped session's own summary in ``previous_session`` (decision 0110).
 CONTEXT_SUMMARY_KEY = "contextSummary"
 #: Event written when a resumed chain finds an implementation session that never ended.
@@ -795,12 +811,14 @@ class _Chain:
     def context_restart(
         self, state: RpiState, step: RpiStep, n: int, result: SessionResult
     ) -> RpiUpdate:
-        """Run ``step`` again after the context limit ended session ``n`` (decision 0039).
+        """Run ``step`` again after the context limit (decision 0039) or the turn limit
+        (decision 0121) ended session ``n``.
 
         The session's record goes into the next bundle and its edits stay in the
         worktree. Tries are not used up; past ``limits.context_restarts`` the task
         escalates with ``STUCK-LIMIT``.
         """
+        limit = "context limit" if result.stop_reason == STOP_CONTEXT_LIMIT else "turn limit"
         restart = state["context_restarts"] + 1
         cap = self.ctx.config.limits.context_restarts
         fraction = self.ctx.config.limits.context_fraction
@@ -817,7 +835,7 @@ class _Chain:
         if cap is not None and restart > cap:
             signal = StopSignal(
                 StopCode.LIMIT,
-                f"{step} session {n} reached the context limit "
+                f"{step} session {n} reached the {limit} "
                 f"({result.context_tokens} prompt tokens) after {cap} context restarts",
                 DETECTOR,
                 {"limit": CONTEXT_RESTARTS_LIMIT, "context_restarts": cap, **tokens},
@@ -825,15 +843,51 @@ class _Chain:
             return self.stop(state, signal, sessions=sessions, context_restarts=restart)
         self.emit(
             CONTEXT_RESTART_EVENT,
-            f"{state['task_key']}: {step} session {n} reached the context limit; "
+            f"{state['task_key']}: {step} session {n} reached the {limit}; "
             f"context restart {restart}" + (f" of {cap}" if cap is not None else ""),
-            {"step": step, "session": n, "restart": restart, "context_restarts": cap, **tokens},
+            {
+                "step": step,
+                "session": n,
+                "restart": restart,
+                "context_restarts": cap,
+                "stop_reason": result.stop_reason,
+                **tokens,
+            },
         )
         record = self.rpi_dir(state) / f"{step}-{n}.json"
         return {
             "sessions": sessions,
             "context_restarts": restart,
             "previous_session": self.rel(record),
+            "next_step": step,
+        }
+
+    def loop_retry(self, state: RpiState, step: RpiStep, n: int) -> RpiUpdate:
+        """A fresh session of ``step`` after the stuck detector ended session ``n``, or
+        ``STUCK-LIMIT`` once the step has used its :data:`LOOP_RETRIES` (owner, decision
+        0121). The looping session's record is not handed on: the retry starts clean.
+        Tries are not used up."""
+        retries = state.get("loop_retries", 0)
+        sessions = {**state["sessions"], step: n}
+        if retries >= LOOP_RETRIES:
+            signal = StopSignal(
+                StopCode.LIMIT,
+                f"{step} session {n} was stuck in a loop again after "
+                f"{retries} fresh retr{'y' if retries == 1 else 'ies'}",
+                DETECTOR,
+                {"limit": LOOP_LIMIT, "loop_retries": retries, "session": n},
+            )
+            return self.stop(state, signal, sessions=sessions)
+        self.emit(
+            LOOP_RETRY_EVENT,
+            f"{state['task_key']}: {step} session {n} was stuck in a loop; fresh retry "
+            f"{retries + 1} of {LOOP_RETRIES}",
+            {"step": step, "session": n, "retry": retries + 1, "loop_retries": LOOP_RETRIES},
+        )
+        return {
+            "sessions": sessions,
+            "loop_retries": retries + 1,
+            "previous_session": None,
             "next_step": step,
         }
 
@@ -896,8 +950,10 @@ class _Chain:
             reason = f"{step} session {n}: {timeout.reason}"
             signal = replace(timeout, reason=reason)
             return self.stop(state, signal, sessions={**state["sessions"], step: n})
-        if result.status == SessionStatus.STOPPED and result.stop_reason == STOP_CONTEXT_LIMIT:
+        if continues(result):
             return self.context_restart(state, step, n, result)
+        if looped(result):
+            return self.loop_retry(state, step, n)
         if result.status != SessionStatus.DONE:
             return self.retry(state, step, n, f"session ended {result.status}")
         if needs_output and result.structured_output is None:

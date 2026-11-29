@@ -46,7 +46,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 from sqlalchemy.orm import Session, sessionmaker
 
 from factory.agents.guard_checks import DEFAULT_TEST_PATHS
-from factory.agents.runner import AgentRunner, ModelSpec, SessionResult
+from factory.agents.runner import LOOP_RETRIES, AgentRunner, ModelSpec, SessionResult
 from factory.agents.test_writer import (
     StoryTests,
     StoryTestSpec,
@@ -567,16 +567,35 @@ def _writer_stop(config: FactoryConfig, written: StoryTests) -> StopSignal | Non
     return from_guard_blocks(SessionResult.model_validate(record["result"]).guard_blocks)
 
 
-def context_stopped(config: FactoryConfig, run_id: str, story_key: str, attempt: int) -> bool:
-    """Whether writer round ``attempt``'s session stopped at the context guard."""
-    from factory.agents.runner import STOP_CONTEXT_LIMIT
+def writer_stop_reason(
+    config: FactoryConfig, run_id: str, story_key: str, attempt: int
+) -> str | None:
+    """Writer round ``attempt``'s ``stop_reason`` when its session ended ``stopped``."""
     from factory.agents.test_writer import session_path
 
     path = session_path(config, run_id, story_key, attempt)
     if not path.is_file():
-        return False
+        return None
     result = json.loads(path.read_text(encoding="utf-8")).get("result") or {}
-    return result.get("status") == "stopped" and result.get("stop_reason") == STOP_CONTEXT_LIMIT
+    if result.get("status") != "stopped":
+        return None
+    reason = result.get("stop_reason")
+    return str(reason) if reason is not None else None
+
+
+def context_stopped(config: FactoryConfig, run_id: str, story_key: str, attempt: int) -> bool:
+    """Whether writer round ``attempt``'s session stopped at the context guard or its turn
+    limit: a fresh session continues it (decisions 0100, 0121)."""
+    from factory.agents.runner import CONTINUE_STOP_REASONS
+
+    return writer_stop_reason(config, run_id, story_key, attempt) in CONTINUE_STOP_REASONS
+
+
+def writer_looped(config: FactoryConfig, run_id: str, story_key: str, attempt: int) -> bool:
+    """Whether the stuck detector ended writer round ``attempt``'s session (0121)."""
+    from factory.agents.runner import STOP_LOOP
+
+    return writer_stop_reason(config, run_id, story_key, attempt) == STOP_LOOP
 
 
 def context_summary_of(
@@ -631,6 +650,7 @@ def run_story_tests(
     rejections = 0
     writer_attempt = 0
     restarts = 0
+    loops = 0  # fresh writer retries after a loop stop (decision 0121)
     carry: list[str] = []
     previous: dict[str, Any] | None = None
     answers = read_owner_answers(config, run_id, spec.key)
@@ -685,6 +705,19 @@ def run_story_tests(
                 "limit",
                 {"limit": "context_restarts", "restarts": restarts},
             )
+        if stop is None and writer_looped(config, run_id, spec.key, writer_attempt):
+            # Decision 0121 (owner): a writer stuck in a loop gets one fresh round with
+            # the same findings, not counted as a rejection; the next loop escalates.
+            loops += 1
+            if loops <= LOOP_RETRIES:
+                carry, previous = [], None
+                continue
+            stop = StopSignal(
+                StopCode.LIMIT,
+                f"the test writer was stuck in a loop again after {LOOP_RETRIES} fresh retry(ies)",
+                "limit",
+                {"limit": "loop", "loop_retries": LOOP_RETRIES, "attempt": writer_attempt},
+            )
         carry, previous = [], None
         review: TestReviewResult | None = None
         reviewer_side = False
@@ -719,7 +752,7 @@ def run_story_tests(
                     # A new writer round with the reopen's findings, then a fresh review.
                     findings = [dict(f) for f in reopens[reopened]["findings"]]
                     reopened += 1
-                    rejections, restarts = 0, 0
+                    rejections, restarts, loops = 0, 0, 0
                     continue
                 return StoryTestsOutcome("approved", NEXT_LOCK, written, tuple(reviews), None)
             rejections += 1
@@ -746,7 +779,7 @@ def run_story_tests(
             # issue: the factory never clears one by itself (owner, decision 0120).
             answer = str(answers[used]["answer"])
             used += 1
-            rejections, restarts = 0, 0
+            rejections, restarts, loops = 0, 0, 0
             if reviewer_side or committed_guard_stop:
                 review_only = True
             else:

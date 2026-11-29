@@ -27,10 +27,12 @@ ENV RUSTUP_HOME=/opt/rust/rustup \
     CARGO_HOME=/opt/rust/cargo
 
 # A C toolchain and linker (Rust links with cc), OpenSSL headers for reqwest's default
-# native-tls, and musl-tools for the static release target.
+# native-tls, musl-tools for the static release target, and procps for a `kill`
+# executable that tests can spawn (the shell's builtin is not one; decision 0122).
 RUN set -eux; \
     apt-get update; \
-    apt-get install -y --no-install-recommends gcc libc6-dev pkg-config libssl-dev musl-tools; \
+    apt-get install -y --no-install-recommends gcc libc6-dev pkg-config libssl-dev musl-tools \
+        procps; \
     rm -rf /var/lib/apt/lists/*
 
 RUN set -eux; \

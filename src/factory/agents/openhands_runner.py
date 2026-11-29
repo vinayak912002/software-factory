@@ -57,7 +57,9 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError, c
 from factory.agents.guards import GUARD_EVENT_KIND, guard_blocks_from_events
 from factory.agents.proxy_keys import ProxyAdminClient, ProxyError, SessionKey
 from factory.agents.runner import (
+    CONTINUE_STOP_REASONS,
     STOP_CONTEXT_LIMIT,
+    STOP_LOOP,
     STOP_MAX_BUDGET,
     STOP_MAX_TURNS,
     STOP_TIMEOUT,
@@ -196,6 +198,8 @@ class ExecutionOutcome(BaseModel):
     tool_calls: list[dict[str, Any]] = Field(default_factory=list)
     #: True when :class:`ContextGuard` ended the session (it did not finish).
     context_limited: bool = False
+    #: True when the SDK's stuck detector ended the session (decision 0121).
+    looped: bool = False
     #: Prompt tokens and context window of the last model call (of the call that
     #: reached the limit, when ``context_limited``); ``None`` with no model call.
     context_tokens: int | None = Field(default=None, ge=0)
@@ -302,18 +306,24 @@ def build_agent(
 def map_status(
     execution_status: str, error_code: str | None, missing_output: bool
 ) -> SessionStatus:
-    """SDK end state to handoff status: a hit limit stops, an error or stuck loop fails."""
+    """SDK end state to handoff status: a hit limit or a stuck loop stops, an error fails.
+
+    A loop is ``stopped`` (decision 0121), so it is told apart from an error: it gets one
+    fresh retry, then escalates.
+    """
     if error_code in LIMIT_ERROR_CODES:
         return SessionStatus.STOPPED
     if execution_status == "finished":
         return SessionStatus.FAILED if missing_output else SessionStatus.DONE
-    if execution_status in {"error", "stuck"}:
+    if execution_status == "stuck":
+        return SessionStatus.STOPPED
+    if execution_status == "error":
         return SessionStatus.FAILED
     return SessionStatus.STOPPED
 
 
 def stop_reason(outcome: ExecutionOutcome) -> str | None:
-    """``context_limit``, ``max_turns``, or ``max_budget`` when a limit stopped the session.
+    """``context_limit``, ``loop``, ``max_turns``, or ``max_budget`` for a stopped session.
 
     The context limit comes first: it fired before the run loop checked the others.
     """
@@ -321,6 +331,8 @@ def stop_reason(outcome: ExecutionOutcome) -> str | None:
         return None
     if outcome.context_limited:
         return STOP_CONTEXT_LIMIT
+    if outcome.looped:
+        return STOP_LOOP
     if outcome.error_code is None:
         return None
     return LIMIT_STOP_REASONS.get(outcome.error_code)
@@ -537,6 +549,7 @@ def outcome_from_conversation(
         output_tokens=usage.completion_tokens if usage else 0,
         error_code=error_code,
         error_detail=error_detail,
+        looped=execution_status == "stuck" and not limited,
         guard_blocks=guard_blocks_from_events(events),
         tool_calls=tool_calls_from_events(events),
         context_limited=limited,
@@ -606,8 +619,10 @@ def run_agent(request: ExecutionRequest, agent: Agent, workspace: Path) -> Execu
         run_error = error
     try:
         # Decision 0110: a session the context limit ended writes its own compressed
-        # summary first, so its cost is in the metrics read below.
-        summary = summarize_context(conversation, agent) if guard.fired else None
+        # summary first, so its cost is in the metrics read below; so does one that hit
+        # its turn limit, which a fresh session also carries on (decision 0121).
+        ends_short = guard.fired or hit_turn_limit(conversation)
+        summary = summarize_context(conversation, agent) if ends_short else None
         outcome = outcome_from_conversation(conversation, request.output_schema, run_error, guard)
         return outcome.model_copy(
             update={"finish_reminders": reminders, "context_summary": summary}
@@ -618,7 +633,7 @@ def run_agent(request: ExecutionRequest, agent: Agent, workspace: Path) -> Execu
 
 #: The request for the summary a context-stopped session hands on (decision 0110).
 CONTEXT_SUMMARY_REQUEST = (
-    "STOP. Your context limit is reached and this session ends now; a fresh session of "
+    "STOP. Your context or turn limit is reached and this session ends now; a fresh session of "
     "the same role carries on with your task. Do not call any tool. Reply with plain text "
     "only: a compressed summary for that session, at most 300 words, in these parts:\n"
     "1. Read: each file, spec rule, or section you already read, and the one fact from it "
@@ -655,6 +670,15 @@ def session_transcript(messages: Sequence[Any]) -> str:
             arguments = str(call.arguments)[:500]
             lines.append(f"## {message.role} calls {call.name}\n{arguments}")
     return "\n\n".join(lines)
+
+
+def hit_turn_limit(conversation: Any) -> bool:
+    """Whether the run ended on the SDK's ``MaxIterationsReached`` (decision 0121)."""
+    from openhands.sdk.event.conversation_error import ConversationErrorEvent
+
+    events = list(conversation.state.events)
+    last = next((e for e in reversed(events) if isinstance(e, ConversationErrorEvent)), None)
+    return last is not None and last.code == "MaxIterationsReached"
 
 
 def summarize_context(conversation: Any, agent: Agent) -> str | None:
@@ -946,7 +970,9 @@ class OpenHandsAgentRunner:
             stop_reason=stop_reason(outcome),
             context_tokens=outcome.context_tokens,
             context_window=outcome.context_window,
-            context_summary=outcome.context_summary if outcome.context_limited else None,
+            context_summary=(
+                outcome.context_summary if stop_reason(outcome) in CONTINUE_STOP_REASONS else None
+            ),
         )
 
     def _context_events(
