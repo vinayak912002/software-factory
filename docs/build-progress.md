@@ -13,7 +13,7 @@ Next task: E4-S4-T2
 
 ---
 
-## 2026-11-29 · E4-S4-T2 · Run 8 to the release gate; fixes 0118–0132 · In progress
+## 2026-11-29 · E4-S4-T2 · Run 8 reached the go or no-go gate and ended no-go; fixes 0118–0132 · In progress
 
 - **Commit:** see the "E4-S4-T2 in progress: run 8 fixes 0118–0120" commit and the "E4-S4-T2 in progress: turn limits continue, loops are stuck; kill in the Rust image (0121, 0122)" commit, then the 0123, 0124, 0125, 0125-addendum, 0126, 0127, 0128, 0129, 0130, 0131, and 0132 commits. The owner OK'd each.
 - **Session start.** The previous session (2026-11-28) started run 8 and wrote decisions 0118–0120 with their code. It did not log or commit them. This session reported the mismatch (§13.3 step 2), and the owner said to go ahead.
@@ -71,6 +71,22 @@ Next task: E4-S4-T2
 - **#27's answer (owner's choice, option (b)), posted with the owner's OK:** retag the three URL tests for BR-26, add a `@AC-037:unit` test (`ac_037__unit__` in its name) that checks the `User-Agent` through `PageFetcher` against a local mock server, and keep the rest of round 6.
 - **Checks:** before the first commit, unit + fault suites 2052 passed, 2 skipped; after 0121, 2066 passed, 2 skipped; after 0124, 2069 passed, 2 skipped; after 0125, with the two smoke integration files added, 2086 passed, 4 skipped, and 1 failed: `test_e2e_smoke.py::test_smoke_run_completes_stages_0_to_5` (`KeyError` on the SMOKE-3 researcher's record). It already fails at `42941be`, before this session, so it is not from these changes. Earlier sessions ran only the unit and fault suites. It is not fixed; after the 0125 addendum, 2087 passed, 4 skipped, and the same 1 failed; after 0126, 2090 passed, 4 skipped, and the same 1 failed; after 0127, 2093 passed, 4 skipped, and the same 1 failed; after 0128, 2094 passed, 4 skipped, and the same 1 failed; after 0129, 2097 passed, 4 skipped, and the same 1 failed; after 0131, 2100 passed, 4 skipped, and the same 1 failed; after 0132, 2101 passed, 4 skipped, and the same 1 failed; the builder, container-session, and verifier image tests passed (18); `ruff`, `ruff format --check`, and strict `mypy src/` are clean; no CR LF in the changed files.
 - **Notes for the next session:**
+  - **Do not start run 9 until the owner says so.**
+  - **Why the five hidden scenarios failed.** `build-input/` does not describe these behaviours. The holdout caught them, as it should.
+    - HS-09: an invalid `TLDR_CACHE_MAX_AGE` falls back to the default.
+    - HS-03: a damaged cache entry is fetched again.
+    - HS-11: CRLF pages are normalised.
+    - HS-01: `--update` skips a missing language bundle.
+    - HS-12: unsafe zip entries are skipped. Claude also called TLDR-29's whole-bundle reject "a security improvement" on #54 instead of flagging that it differs from the Python client.
+  - **Planned next (owner to approve and order):**
+    1. the owner completes the pack with those rules, ACs, and test-plan rows, in their own words and not from the holdout;
+    2. a rebuild path from failed scenarios (0132's follow-up: AC IDs only, with a loop guard);
+    3. smaller fixes: trim the release summarizer's bundle; the traceability row with no AC; the harness should escalate, not crash, on staging and holdout failures;
+    4. then run 9, fresh.
+  - **Also still open:**
+    - the stage-4 question gap (#27, #34, #38, #52) and stage-4 answers not reaching the RPI bundles (#40);
+    - the older `test_smoke_run_completes_stages_0_to_5` failure;
+    - `D:\docker-backup\docker_data.vhdx` (69 GB; ask the owner before deleting it).
   - Resume run 8; do not restart it: `FACTORY_TEST_FT01_INPUT=1 FACTORY_FT01_RUN_ID=698bb84e-35c9-43fb-8a87-8cb3b65711e7 uv run --env-file .env pytest tests/fault_injection/test_ft01_input_pack.py -s`.
   - Resume run 8 from TLDR-21's stage 4. Six stories are left after TLDR-18: TLDR-11, TLDR-14, TLDR-21, TLDR-25, TLDR-28, TLDR-32 (TLDR-21 is active).
   - **TLDR-21 is merged** (after #45). CI run #20, TLDR-21's branch push, failed `cargo fmt --check`: the branch was made before `c90d1d6`, and its PR check and `main` passed.
@@ -83,6 +99,17 @@ Next task: E4-S4-T2
   - **Stage 7:** `staging.digest_command` failed in the container (git "dubious ownership"); see 0130. After the fix, staging deployed (deploy 1).
   - **The holdout writer** stopped at the context limit three times, starting over each time; see 0131. The harness ended the process, because it does not escalate.
   - **Hidden scenarios: 7 of 12 pass.** HS-01, HS-03, HS-09, HS-11, and HS-12 find real gaps: a missing language bundle, a damaged cache entry, an invalid max age, CRLF pages, and unsafe zip entries. The reopened stories had no build work, so the run looped; see 0132.
+  - **Release gate reached (#58): E4-S4-T2's target (decision 0117) is met.**
+    - Every story and task is done.
+    - Merge gates, test runs, and traceability are green; staging deployed.
+    - Hidden scenarios: 7 of 12. The AI summary is "not available": its 148 KB bundle overflowed the context three times.
+    - All 29 escalations were answered by the owner.
+  - **The owner answered `no-go`, naming no story:** "5 of 12 hidden scenarios fail …; the factory has no rebuild path from scenario failures yet (decision 0132). Fix that path, then build again."
+    - The gate recorded it as outcome `end` (`runs/<run>/release/release-1.json`); the run is `stopped`.
+    - The decision record `docs/decisions/2e8cb064-….md` is committed on `main` in the app clone (`0124de6`, not pushed).
+  - **Totals:** 243 sessions, 2.43 USD (`costs`). Langfuse was stopped by the owner part-way through, so traces are incomplete.
+  - **FT-01's final assertions fail as expected:** not every AC passes, and the traceability table has a row with no AC (`None`).
+  - **Owner: no new run today;** run 9 is for the next session.
   - **Known, not fixed:** a killed stage-4 writer session leaves its edits uncommitted in the worktree. Stage 4 has nothing like the implement step's interrupted-session cleanup (decision 0089). Stop a run only between sessions.
   - Pack observations for the owner: `render_page` writer-first (#38/#40), the colour default (#42/#43), plus those listed above.
   - Never rebuild the images while a factory process is running (decision 0121: `ExecutionOutcome` forbids the new `looped` field in an old host process).
