@@ -1257,9 +1257,15 @@ def verify_hidden_scenarios(
     label: str,
     executor: ScenarioExecutor | None = None,
     on_event: EventSink | None = None,
+    reopen: bool = True,
 ) -> ScenarioReport:
     """Stage 7's hidden-scenario check: run the run's holdout tests against staging, then
     reopen the stories of the failed scenarios.
+
+    With ``reopen=False`` (decision 0132) no story is reopened and the report's
+    ``reopened`` is empty: the failures go to the release gate as evidence, and the owner
+    reopens stories there with a no-go. Until the factory can turn a failed scenario into
+    build work, a reopened story has nothing to rebuild and the run loops.
 
     ``label`` names this run (for example the staging image digest's first 12
     characters); a saved report under that label is returned without running again.
@@ -1291,13 +1297,17 @@ def verify_hidden_scenarios(
         timeout_seconds=config.verifier.timeout_seconds,
         scenarios=read_scenarios(scenarios_path),
     )
-    reopened = reopen_stories(
-        results,
-        load_hs_map(hs_path),
-        plan,
-        session_factory,
-        uuid.UUID(run_id),
-        on_event=on_event,
+    reopened = (
+        reopen_stories(
+            results,
+            load_hs_map(hs_path),
+            plan,
+            session_factory,
+            uuid.UUID(run_id),
+            on_event=on_event,
+        )
+        if reopen
+        else Reopened((), ())
     )
     report = ScenarioReport(label, tuple(results), reopened)
     _write_json(report_path, report.to_json())

@@ -367,9 +367,12 @@ class InputPackFactory(RealAgentFactory):
             self.session_factory,
             label=label,
             on_event=sink,
+            # Decision 0132 (owner): failed scenarios go to the release gate as evidence;
+            # the owner reopens stories there. A reopened story has no build work yet.
+            reopen=False,
         )
         print(f"hidden scenarios passed: {report.passed}; {report.failures}", flush=True)
-        return {"reopened": list(report.reopened.stories)}
+        return {"reopened": []}
 
 
 def run_cost_report(engine: Engine, run_id: str) -> dict[str, Any]:

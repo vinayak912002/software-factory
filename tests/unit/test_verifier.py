@@ -720,3 +720,21 @@ def test_verify_without_a_staging_url_runs_nothing(
     assert executor.calls == 0
     assert raised.value.stop_code == StopCode.PERMISSION
     assert not scenario_report_path(config, RUN, "x").exists()
+
+
+def test_without_reopen_the_failures_are_reported_and_no_story_changes(
+    ready: tuple[FactoryConfig, str], sf: sessionmaker[Session]
+) -> None:
+    """Decision 0132: failed scenarios go to the release gate; the owner reopens there."""
+    config, sha = ready
+    before = statuses(sf)["S-2"]
+    events = Events()
+    report = verify_hidden_scenarios(
+        config, RUN, sha, PLAN, sf, label="noreopen", executor=LocalExecutor(),
+        on_event=events, reopen=False,
+    )
+    assert not report.passed
+    assert report.failures == [{"hs_id": "HS-01", "expected": "'-459.7'", "actual": "'-459.6'"}]
+    assert report.reopened.stories == ()
+    assert statuses(sf)["S-2"] == before
+    assert REOPENED_EVENT not in events.kinds()
