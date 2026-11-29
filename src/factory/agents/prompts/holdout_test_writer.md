@@ -27,6 +27,10 @@ Your context bundle (the JSON file named below) holds IDs and paths only:
   tests; never hard-code an address.
 - `revision`, only on a second or later try: the problems the factory found in your
   previous try. Fix every one of them. Your previous files are gone; write them again.
+- `previous_session`, only when the session before you ran out of room: its `files` are
+  still in the tests folder, and `contextSummary` is its own note of what it did and what
+  is left. Continue from them: do not start over, and do not reread what the summary
+  already settles.
 
 Your tools are `file_editor`, `glob`, and `grep`. You can read only `/holdout`,
 `/api-contract`, `/verifier/tests`, and your bundle. Every other read and every write

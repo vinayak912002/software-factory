@@ -541,12 +541,68 @@ def test_retries_used_up_give_stuck_retry_limit(config: FactoryConfig, sha: str)
 
 
 def test_a_session_that_does_not_finish_is_a_failed_try(config: FactoryConfig, sha: str) -> None:
-    stopped = SessionResult(status=SessionStatus.STOPPED, model="m", stop_reason="max_turns")
-    fake = runner(config, stopped, FakeSession(done(), edits=GOOD_TESTS))
+    failed = SessionResult(status=SessionStatus.FAILED, model="m")
+    fake = runner(config, failed, FakeSession(done(), edits=GOOD_TESTS))
     outcome = run_holdout_writer(RUN, sha, config, runner=fake)
     assert outcome.status == "ok" and outcome.sessions == 2
     assert fake.calls[1].bundle is not None
-    assert fake.calls[1].bundle["revision"]["problems"] == ["the session ended stopped, not done"]
+    assert fake.calls[1].bundle["revision"]["problems"] == ["the session ended failed, not done"]
+
+
+# --- a session that ran out of room is continued (decision 0131) -------------------------
+
+
+def _out_of_room(reason: str = "context_limit") -> SessionResult:
+    return SessionResult(
+        status=SessionStatus.STOPPED,
+        model="m",
+        stop_reason=reason,
+        context_summary="Wrote HS-01; HS-02 left.",
+    )
+
+
+def test_a_context_stop_is_continued_from_its_files(config: FactoryConfig, sha: str) -> None:
+    from factory.release.verifier import CONTINUED_EVENT
+
+    half = {"test_conversion.py": GOOD_TESTS["test_conversion.py"]}
+    fake = runner(
+        config,
+        FakeSession(_out_of_room(), edits=half),
+        FakeSession(done(), edits=GOOD_TESTS),
+    )
+    events = Events()
+    outcome = run_holdout_writer(RUN, sha, config, runner=fake, on_event=events)
+    assert outcome.status == "ok" and outcome.sessions == 2
+    second = fake.calls[1].bundle
+    assert second is not None and "revision" not in second
+    assert second["previous_session"]["files"] == ["test_conversion.py"]
+    assert second["previous_session"]["contextSummary"] == "Wrote HS-01; HS-02 left."
+    assert CONTINUED_EVENT in events.kinds()
+
+
+def test_continuations_use_up_no_tries(config: FactoryConfig, sha: str) -> None:
+    limit = config.limits.attempts_per_check
+    stops = [FakeSession(_out_of_room("max_turns"), edits={}) for _ in range(limit + 1)]
+    fake = runner(config, *stops, FakeSession(done(), edits=GOOD_TESTS))
+    outcome = run_holdout_writer(RUN, sha, config, runner=fake)
+    assert outcome.status == "ok" and outcome.sessions == limit + 2
+
+
+def test_a_rerun_continues_a_saved_context_stop(config: FactoryConfig, sha: str) -> None:
+    first = runner(config, FakeSession(_out_of_room(), edits={"test_conversion.py": "x = 1"}))
+    # A crash after the saved context stop: the next process sees session 1 only.
+    try:
+        run_holdout_writer(RUN, sha, config, runner=first)
+    except Exception:
+        pass
+    again = FakeAgentRunner(
+        {(HOLDOUT_TASK, W, 1): FakeSession(done(), edits=GOOD_TESTS)},
+        workdir=holdout_tests_dir(config, RUN),
+    )
+    outcome = run_holdout_writer(RUN, sha, config, runner=again)
+    assert outcome.status == "ok" and outcome.sessions == 2
+    bundle = again.calls[0].bundle
+    assert bundle is not None and bundle["previous_session"]["attempt"] == 1
 
 
 def test_a_guard_block_stops_the_writer_with_stuck_safety(config: FactoryConfig, sha: str) -> None:

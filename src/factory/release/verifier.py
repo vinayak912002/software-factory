@@ -67,7 +67,7 @@ from factory.agents.openhands_runner import (
     LlmSettings,
     build_llm,
 )
-from factory.agents.runner import AgentRunner, ModelSpec, SessionResult
+from factory.agents.runner import AgentRunner, ModelSpec, SessionResult, continues
 from factory.agents.verifier_guard import (
     HOLDOUT_TOOLS,
     VerifierPolicy,
@@ -118,6 +118,8 @@ STAGING_NOTES_HEADER = (
 #: Events (``on_event`` kinds).
 WRITTEN_EVENT = "holdout_tests_written"
 FAILED_EVENT = "holdout_tests_failed"
+#: A session ran out of room and the next continues from its files (decision 0131).
+CONTINUED_EVENT = "holdout_tests_continued"
 #: Running the tests (E4-S2-T2, decision 0088).
 RUNNER_FILE = "holdout_pytest.py"
 OUTCOMES_FILE = "outcomes.json"
@@ -461,8 +463,13 @@ def holdout_bundle(
     contract: Sequence[str],
     attempt: int,
     problems: Sequence[str] = (),
+    previous_session: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """The writer's bundle: IDs and container paths only, never scenario text."""
+    """The writer's bundle: IDs and container paths only, never scenario text.
+
+    ``previous_session`` (decision 0131) is set when the session before ran out of room
+    (context or turn limit): its files are still in the tests folder, and its own summary
+    says what is left."""
     bundle: dict[str, Any] = {
         "version": BUNDLE_VERSION,
         "role": ROLE.value,
@@ -484,6 +491,8 @@ def holdout_bundle(
     }
     if problems:
         bundle["revision"] = {"attempt": attempt - 1, "problems": list(problems)}
+    if previous_session is not None:
+        bundle["previous_session"] = dict(previous_session)
     return bundle
 
 
@@ -530,15 +539,27 @@ def run_holdout_writer(
     tests = holdout_tests_dir(config, run_id)
     limit = config.limits.attempts_per_check
 
-    sessions = sorted(work.glob("session-*.json"))
-    problems: list[str] = []
-    if sessions:
-        problems = list(json.loads(sessions[-1].read_text(encoding="utf-8"))["problems"])
-    number = len(sessions)
+    saved = [
+        json.loads(p.read_text(encoding="utf-8"))
+        for p in sorted(work.glob("session-*.json"), key=lambda p: int(p.stem.split("-")[1]))
+    ]
+    # Decision 0131 (owner's rule of 0121): a session that ran out of room is continued
+    # by the next one from its files and summary, and is not one of the tries.
+    tries = sum(1 for s in saved if not s.get("continued"))
+    restarts = 0
+    for s in reversed(saved):
+        if not s.get("continued"):
+            break
+        restarts += 1
+    problems: list[str] = list(saved[-1]["problems"]) if saved else []
+    previous: dict[str, Any] | None = saved[-1].get("previous") if saved else None
+    number = len(saved)
+    cap = config.limits.context_restarts
     outcome: HoldoutTests | None = None
-    while number < limit:
+    while tries < limit:
         number += 1
-        _reset(tests)
+        if previous is None:
+            _reset(tests)
         bundle = work / f"bundle-{number}.json"
         _write_json(
             bundle,
@@ -548,11 +569,50 @@ def run_holdout_writer(
                 contract=contract_files(contract),
                 attempt=number,
                 problems=problems,
+                previous_session=previous,
             ),
         )
         result = runner.run_session(ROLE, bundle, HOLDOUT_TASK, model, HoldoutTestReport)
         if on_cost is not None:
             _record_cost(on_cost, run_id, number, model, result)
+        if (
+            continues(result)
+            and from_guard_blocks(result.guard_blocks) is None
+            and (cap is None or restarts < cap)
+        ):
+            restarts += 1
+            previous = {
+                "attempt": number,
+                "files": sorted(
+                    p.relative_to(tests).as_posix() for p in tests.rglob("*") if p.is_file()
+                ),
+                "reason": f"the session stopped at its {result.stop_reason}",
+            }
+            if result.context_summary:
+                previous["contextSummary"] = result.context_summary
+            _write_json(
+                work / f"session-{number}.json",
+                {
+                    "session": number,
+                    "tier": model.tier,
+                    "bundle": str(bundle),
+                    "result": result.model_dump(mode="json"),
+                    "problems": [],
+                    "continued": True,
+                    "previous": previous,
+                },
+            )
+            emit(
+                CONTINUED_EVENT,
+                f"holdout tests {number} stopped at the {result.stop_reason}; the next session "
+                "continues from its files",
+                {"session": number, "files": previous["files"]},
+            )
+            problems = []
+            continue
+        tries += 1
+        restarts = 0
+        previous = None
         stop = from_guard_blocks(result.guard_blocks)
         if stop is not None:
             problems = [stop.reason]
@@ -593,7 +653,7 @@ def run_holdout_writer(
             problems=problems,
             stop=StopSignal(
                 StopCode.RETRY_LIMIT,
-                f"the holdout tests failed their check {number} time(s)",
+                f"the holdout tests failed their check {tries} time(s)",
                 "retry_limit",
                 {"limit": "attempts_per_check", "sessions": number, "problems": problems},
             ),
