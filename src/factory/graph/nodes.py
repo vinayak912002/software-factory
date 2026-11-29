@@ -899,10 +899,11 @@ def story_test_runs(
     config: FactoryConfig, *, executor: Any = None
 ) -> Callable[[str, str, Path], list[dict[str, Any]]]:
     """The merge gate's test runs: every task of the story, run on the worktree's ``HEAD``
-    in the builder container (``run_task_tests``, label ``merge-<head12>``)."""
+    in the builder container (``run_task_tests``, label ``merge-<head12>``), then the
+    whole suite once when ``test_runner.suite_command`` is set (decision 0129)."""
     from factory.graph.worktree import pack_sha
     from factory.jira.importer import read_run_plan
-    from factory.rpi.test_runner import run_task_tests
+    from factory.rpi.test_runner import run_suite_tests, run_task_tests
 
     def runs(run_id: str, story_key: str, worktree: Path) -> list[dict[str, Any]]:
         from factory.graph.worktree import head_commit
@@ -912,7 +913,7 @@ def story_test_runs(
             raise RuntimeError(f"run {run_id} has no plan.json; stage 3 writes it")
         snapshot = config.pack_snapshot_dir(pack_sha(config.pack_path))
         label = f"merge-{head_commit(worktree)[:12]}"
-        return [
+        done = [
             run_task_tests(
                 task,
                 config,
@@ -924,6 +925,16 @@ def story_test_runs(
             ).to_json()
             for task in run_plan.plan.tasks_of(story_key)
         ]
+        suite = run_suite_tests(
+            config,
+            run_id=run_id,
+            story_key=story_key,
+            worktree=worktree,
+            pack_snapshot=snapshot,
+            label=label,
+            executor=executor,
+        )
+        return done if suite is None else [*done, suite]
 
     return runs
 

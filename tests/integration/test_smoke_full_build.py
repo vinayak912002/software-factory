@@ -55,6 +55,7 @@ from factory.checks.limits import BudgetTracker, database_cost_sink
 from factory.checks.test_lock import read_test_lock
 from factory.config import FactoryConfig, load_config
 from factory.db.models import Cost, Escalation, Event, PlanReview, Reviewer, Role
+from factory.db.models import Story as StoryRow
 from factory.db.models import Task as TaskRow
 from factory.escalation.github_issues import plan_approval_issue_path
 from factory.escalation.poll import PlanApprovalGate
@@ -138,11 +139,16 @@ class FullBuildFactory(SmokeFactory):
         run_id = str(context.run_id)
         gate = self.gates.get(run_id)
         if gate is None:
+            # Every task of the run, not only this story's: the gate is kept per run, and
+            # a later story's high-risk task needs its ID too (FT-01 run 8: KeyError on
+            # TLDR-29, whose story came after TLDR-10's; decision 0129).
             with self.session_factory() as session:
                 ids = {
                     row.jira_key: row.id
                     for row in session.scalars(
-                        select(TaskRow).where(TaskRow.story_id == context.story_id)
+                        select(TaskRow)
+                        .join(StoryRow, TaskRow.story_id == StoryRow.id)
+                        .where(StoryRow.run_id == context.run_id)
                     )
                 }
             gate = PlanApprovalGate(self.config, self.session_factory, run_id, ids)

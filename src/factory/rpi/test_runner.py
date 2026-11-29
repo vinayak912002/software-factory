@@ -315,6 +315,74 @@ def log_path(config: FactoryConfig, run_id: str, task: Task, label: str) -> Path
     return folder / f"{task.key}.{label}.log"
 
 
+#: The test ID a suite run reports in its ``tests`` (decision 0129).
+SUITE_ID = "suite"
+
+
+def run_suite_tests(
+    config: FactoryConfig,
+    *,
+    run_id: str,
+    story_key: str,
+    worktree: Path,
+    pack_snapshot: Path,
+    label: str,
+    executor: ContainerExecutor | None = None,
+    fingerprinter: Fingerprinter = error_fingerprint,
+) -> dict[str, Any] | None:
+    """Run ``test_runner.suite_command`` once on ``worktree`` (decision 0129).
+
+    The same container as a task's test run: ``builder.image``, the worktree at
+    ``/workspace``, the pack read-only, ``test_runner.network``. The result has the shape
+    of ``TestRunResult.to_json()``, with one test ``suite`` and no checks, so the merge
+    gate judges it like the other runs. ``None`` when ``suite_command`` is not set.
+    """
+    runner = config.test_runner
+    if runner is None or runner.suite_command is None:
+        return None
+    if not _LABEL.fullmatch(label):
+        raise TestRunError(f"label {label!r} must be lower-case letters, digits, and hyphens")
+    executor = executor or DockerExecutor()
+    out = executor.run(
+        ContainerCommand(
+            image=config.builder.image,
+            mounts=(
+                Mount(worktree, builder_image.WORKSPACE, read_only=False),
+                Mount(pack_snapshot, builder_image.PACK, read_only=True),
+            ),
+            script=runner.suite_command,
+            network=runner.network,
+            timeout_seconds=runner.timeout_seconds,
+        )
+    )
+    result: Result = "fail" if out.timed_out or out.exit_code != 0 else "pass"
+    status = "timed out" if out.timed_out else f"exit {out.exit_code}"
+    path = config.logs_dir(run_id) / story_key / f"{story_key}.suite-{label}.log"
+    _write_atomic(
+        path,
+        f"# suite run {run_id} {story_key} {label}\n\n=== suite: {runner.suite_command}\n"
+        f"{out.output.rstrip()}\n=== suite: {result} ({status})\n",
+    )
+    failures: list[dict[str, Any]] = []
+    if result == "fail":
+        excerpt = _excerpt(out.output)
+        failures.append(
+            {
+                "kind": "test",
+                "name": SUITE_ID,
+                "fingerprint": fingerprinter(excerpt),
+                "excerpt": excerpt,
+            }
+        )
+    return {
+        "log": path.relative_to(config.workspace_root).as_posix(),
+        "passed": result == "pass",
+        "tests": [{"id": SUITE_ID, "result": result}],
+        "checks": {},
+        "failures": failures,
+    }
+
+
 def run_task_tests(
     task: Task,
     config: FactoryConfig,

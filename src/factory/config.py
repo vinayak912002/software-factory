@@ -314,6 +314,10 @@ class TestRunnerConfig(_Section):
     format_code: str | None = Field(default=None, min_length=1)
     #: Which files the two formatters get (path or file-name globs, e.g. ``["*.rs"]``).
     format_globs: list[str] = Field(default_factory=lambda: ["*"], min_length=1)
+    #: Decision 0129: the whole test suite, run once on the story's ``HEAD`` at the merge
+    #: gate (e.g. ``cargo test --all-targets``), so a test that fails only next to the
+    #: others is caught before the push. ``None`` = no suite run.
+    suite_command: str | None = Field(default=None, min_length=1)
 
     @model_validator(mode="after")
     def _check_command(self) -> TestRunnerConfig:

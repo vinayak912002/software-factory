@@ -82,6 +82,7 @@ test_runner:                       # section 7.15, decision 0033
   # format_tests: "rustfmt --edition 2021 {files}"   # decision 0094: formats a stage-4 round's test files before review, commit, and lock
   # format_code: "rustfmt --edition 2021 {files}"    # decision 0100: formats an implementer or fix session's files before the commit
   # format_globs: ["*.rs"]                           # which files both formatters get (default: all)
+  # suite_command: "cargo test --all-targets"         # decision 0129: whole suite once at the merge gate
 staging:                           # stage 7, decision 0085; steps live here, not in the pack
   digest_command: "git rev-parse HEAD"   # last output line names the build; same digest = no redeploy
   steps:                           # run in order, one container each, on the merged app; a failure halts the rest

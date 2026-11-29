@@ -664,3 +664,57 @@ def test_already_formatted_tests_make_no_commit(tmp_path: Path) -> None:
     executor = RecordingExecutor(ContainerOutput(0, ""))  # changes nothing
     assert format_before_lock(config, repo, "S-1", executor=executor) is None
     assert git(repo, "rev-parse", "HEAD").strip() == head
+
+
+# --- the merge gate's suite run (decision 0129) --------------------------------------
+
+
+def test_the_suite_runs_once_and_is_judged_by_its_exit(tmp_path: Path) -> None:
+    from factory.rpi.test_runner import SUITE_ID, run_suite_tests
+
+    config = make_config_with(
+        tmp_path,
+        builder={"image": "factory-builder-rust"},
+        test_runner={**RUNNER, "suite_command": "cargo test --all-targets"},
+    )
+    worktree, pack = tmp_path / "wt", tmp_path / "pack"
+    worktree.mkdir()
+    pack.mkdir()
+    ok = RecordingExecutor(ContainerOutput(0, "test result: ok. 3 passed\n"))
+    run = run_suite_tests(
+        config, run_id=RUN, story_key="S-1", worktree=worktree, pack_snapshot=pack,
+        label="merge-abc", executor=ok,
+    )
+    assert run is not None and run["passed"] and run["tests"] == [{"id": SUITE_ID, "result": "pass"}]
+    [command] = ok.commands
+    assert command.script == "cargo test --all-targets" and command.network == "none"
+    assert (config.workspace_root / run["log"]).is_file()
+
+    bad = RecordingExecutor(ContainerOutput(101, "test ac_048 ... FAILED\n"))
+    failed = run_suite_tests(
+        config, run_id=RUN, story_key="S-1", worktree=worktree, pack_snapshot=pack,
+        label="merge-abc", executor=bad,
+    )
+    assert failed is not None and not failed["passed"]
+    assert failed["failures"][0]["name"] == SUITE_ID
+
+
+def test_no_suite_command_means_no_suite_run(tmp_path: Path) -> None:
+    from factory.rpi.test_runner import run_suite_tests
+
+    config = make_config_with(tmp_path, test_runner=RUNNER)
+    executor = RecordingExecutor(ContainerOutput(0, ""))
+    assert run_suite_tests(
+        config, run_id=RUN, story_key="S-1", worktree=tmp_path, pack_snapshot=tmp_path,
+        label="merge-abc", executor=executor,
+    ) is None
+    assert executor.commands == []
+
+
+def test_a_failed_suite_run_blocks_the_merge_gate() -> None:
+    from factory.release.pr import _test_problems
+
+    passing = {"log": "a.log", "tests": [{"id": "@AC-001", "result": "pass"}], "checks": {"lint": "pass"}}
+    suite = {"log": "s.log", "tests": [{"id": "suite", "result": "fail"}], "checks": {}}
+    assert _test_problems([passing]) == []
+    assert _test_problems([passing, suite]) == ["tests: suite fail (s.log)"]
