@@ -123,3 +123,17 @@ In the generator, TLDR-8 gains `src/fetch.rs` and one checklist item: keep `-`, 
 | `field.json` | `030b183021187708ed5f1dfc0a94039a36de6aec4bd663d0b63f9e09e8f4bddc` (unchanged) |
 | `issueLinkType.json` | `3c79242f9cd54bd0d5366a7737087af1d48dafa780ff04c7685e40ba18eca126` (unchanged) |
 | `search-jql-page-1.json` | `261ae799b8e6b58f0a4f23e29b3ebcc370c185a4b39c90d456ec12deef4a4831` |
+
+## Plan change 2026-11-29 (owner, decision 0133)
+
+FT-01 run `698bb84e-…` failed five hidden scenarios on behaviours that `build-input/` did not describe. The owner approved new rules (BR-06 edited, BR-32 to BR-35), ACs (AC-050 to AC-054), and test-plan rows. In the generator, tasks T4, T5, T7, T8, T15, T16, T17, and T19 carry the new ACs, rules, tests, and checklist items. T17 now skips unsafe zip entries instead of rejecting the bundle. `factory check` → `READY`; the pack's `validate_pack.py` → `READY`.
+
+- Counts, keys, links, and risks are unchanged.
+- Generator SHA-256 `6f39493cad9a10500c401eab90760083fa2dd7c51affb04658a8ccd7a08bd60c`.
+
+| File | SHA-256 |
+|---|---|
+| `recording.json` | `291b8d0d4b02378c241198ae35f6f83aa068c5bd7d76e245666959a8897bc2da` (unchanged) |
+| `field.json` | `030b183021187708ed5f1dfc0a94039a36de6aec4bd663d0b63f9e09e8f4bddc` (unchanged) |
+| `issueLinkType.json` | `3c79242f9cd54bd0d5366a7737087af1d48dafa780ff04c7685e40ba18eca126` (unchanged) |
+| `search-jql-page-1.json` | `e0877c7441c9da33a40b0ceaf37638c16b5da88339aabdb4d696ac3930211b29` |

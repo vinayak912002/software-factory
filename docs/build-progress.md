@@ -79,7 +79,7 @@ Next task: E4-S4-T2
     - HS-01: `--update` skips a missing language bundle.
     - HS-12: unsafe zip entries are skipped. Claude also called TLDR-29's whole-bundle reject "a security improvement" on #54 instead of flagging that it differs from the Python client.
   - **Planned next (owner to approve and order):**
-    1. the owner completes the pack with those rules, ACs, and test-plan rows, in their own words and not from the holdout;
+    1. Done (decision 0133): the pack now states the five behaviours (BR-06 edited; BR-32 to BR-35; AC-050 to AC-054, with test-plan rows and Jira tasks). Claude drafted it and the owner approved it. `factory check` and `validate_pack.py` both → `READY`. Run 9 must be fresh, because the plan changed;
     2. a rebuild path from failed scenarios (0132's follow-up: AC IDs only, with a loop guard);
     3. smaller fixes: trim the release summarizer's bundle; the traceability row with no AC; the harness should escalate, not crash, on staging and holdout failures;
     4. then run 9, fresh.
