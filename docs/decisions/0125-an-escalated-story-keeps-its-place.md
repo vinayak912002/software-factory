@@ -32,3 +32,14 @@ In FT-01 run 8 (`698bb84e-…`):
     - No decision record was written: the answer is about the factory, not the app, and TLDR-18's worktree is removed.
   - TLDR-18's worktree and its branch `story/TLDR-18-render-pages` were removed. Both were at `main`'s tip with no commits of their own. Stage 4 makes them again from a `main` that will hold TLDR-9.
   - TLDR-19's `diagnosis-c54a49d0-….json` and `questions/` were moved to `rpi/TLDR-18/TLDR-19/superseded/`.
+
+## Addendum: stage 5 waits for the active story's tests
+
+- **The side effect.** On the next restart, TLDR-9 merged and TLDR-18 became active. Its stage 4 escalated (#38, a real design question). Because the escalated story now stayed active, the harness's build stage ran TLDR-18's tasks anyway:
+  - TLDR-19 hit the test-lock check again and replayed #33's answer. `resume_task` committed it as a decision record on TLDR-18's branch (`db2aa84`; its subject starts with TLDR-19's key, so it is traceable and was kept);
+  - TLDR-19 then stopped again (`d427f319`, #39).
+- **Fix.** `SmokeFactory.build` skips the active story while its stage-4 outcome (`tests_status`) is not `approved` or `locked` (`_BUILDABLE_TESTS`). Its tasks wait for the answer. A story with no `tests_status` (a state built by hand) is still built. Test: `test_stage_5_waits_while_the_active_storys_tests_are_escalated`, which fails without the fix.
+- **Repair (owner OK'd):**
+  - #39 was answered on GitHub as a factory bug, its row resolved, and TLDR-19 set to `pending`;
+  - TLDR-19's two diagnosis files and `questions/` were moved to `rpi/TLDR-18/TLDR-19/superseded/2/`.
+- **#38 (owner's answer, posted):** `render_page` takes `out: &mut impl std::io::Write` first, so the `:unit` tests capture its bytes in a `Vec<u8>`. This deviates from `06-technical-design.md`'s signature, which is a pack observation for the owner.

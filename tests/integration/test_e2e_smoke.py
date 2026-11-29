@@ -420,6 +420,11 @@ class SmokeFactory:
         for story_key, story in state["stories"].items():
             if story_key != active:
                 continue
+            if story.get("tests_status", "locked") not in _BUILDABLE_TESTS:
+                # Stage 4 has not approved the active story's tests (it escalated): its
+                # tasks wait for the answer. It stays active (decision 0125), so stage 5
+                # must not start them without tests (FT-01 run 8, d427f319).
+                continue
             summary = next(s.summary for s in _plan_stories(self.config) if s.key == story_key)
             worktree = create_worktree(state["run_id"], story_key, self.config, summary=summary)
             runner = self.make_runner(story_key, worktree)
@@ -555,6 +560,9 @@ def task_config(run_id: str, task_key: str) -> RunnableConfig:
 
 
 #: Final RPI status → task status. ``stopped`` (the owner's ``block``) is E2-S4's to map.
+#: Stage-4 outcomes after which stage 5 may build the story's tasks (decision 0125).
+_BUILDABLE_TESTS = frozenset({"approved", "locked"})
+
 _TASK_STATUS: dict[str, Any] = {
     "done": "done",
     "awaiting_approval": "awaiting_approval",
@@ -1213,3 +1221,21 @@ def test_a_plan_approval_answered_later_resumes_in_the_same_process(
     update = factory.build(state)
     assert update["tasks"][AUDIT]["status"] == "done"
     assert (AUDIT, Role.IMPLEMENTER, "cheap") in sessions(factory)[before:]
+
+
+def test_stage_5_waits_while_the_active_storys_tests_are_escalated(
+    config: FactoryConfig, engine: Engine, no_network: None, no_model_calls: None
+) -> None:
+    """FT-01 run 8 (d427f319): the active story's stage 4 escalated; stage 5 must not
+    start its tasks, which would only stop at the test-lock check (decision 0125)."""
+    factory = make_factory(config, engine, InMemorySaver())
+    state = run_to_end(factory, str(uuid.uuid4()))
+    before = len(sessions(factory))
+    waiting = {**state["stories"][STORY], "status": "escalated", "tests_status": "escalated"}
+    again: RunState = {
+        **state,
+        "stories": {**state["stories"], STORY: waiting},
+        "tasks": {k: {**t, "status": "pending", "attempts": 0} for k, t in state["tasks"].items()},
+    }
+    assert factory.build(again) == {"stories": {}, "tasks": {}}
+    assert len(sessions(factory)) == before
