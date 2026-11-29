@@ -48,7 +48,10 @@ from factory.db.models import Task as TaskRow
 from factory.escalation.flow import EscalationFlow
 from factory.escalation.questions import QuestionContext
 from factory.escalation.resume import RecordedAnswers, database_decision_lookup
-from factory.escalation.stop_codes import database_attempt_recorder
+from factory.escalation.stop_codes import (
+    database_attempt_recorder,
+    database_escalation_code_lookup,
+)
 from factory.graph.state import RunState
 from factory.jira.plan_loader import Task, load_plan_from_recording
 from factory.observability.events import EventContext, database_event_sink
@@ -144,6 +147,7 @@ class FaultFactory(SmokeFactory):
             "on_attempt": database_attempt_recorder(self.session_factory, context.task_id),
             "answers": RecordedAnswers(self.session_factory, run_uuid),
             "decision_lookup": database_decision_lookup(self.session_factory),
+            "escalation_code": database_escalation_code_lookup(self.session_factory),
         }
 
 

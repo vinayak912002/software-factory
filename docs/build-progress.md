@@ -13,9 +13,9 @@ Next task: E4-S4-T2
 
 ---
 
-## 2026-11-29 · E4-S4-T2 · Run 8 to #39; fixes 0118–0125 · In progress
+## 2026-11-29 · E4-S4-T2 · Run 8 to #40; fixes 0118–0126 · In progress
 
-- **Commit:** see the "E4-S4-T2 in progress: run 8 fixes 0118–0120" commit and the "E4-S4-T2 in progress: turn limits continue, loops are stuck; kill in the Rust image (0121, 0122)" commit, then the 0123, 0124, and 0125 commits. The owner OK'd each.
+- **Commit:** see the "E4-S4-T2 in progress: run 8 fixes 0118–0120" commit and the "E4-S4-T2 in progress: turn limits continue, loops are stuck; kill in the Rust image (0121, 0122)" commit, then the 0123, 0124, 0125, 0125-addendum, and 0126 commits. The owner OK'd each.
 - **Session start.** The previous session (2026-11-28) started run 8 and wrote decisions 0118–0120 with their code. It did not log or commit them. This session reported the mismatch (§13.3 step 2), and the owner said to go ahead.
 - **Run 8** (`698bb84e-35c9-43fb-8a87-8cb3b65711e7`, fresh on `factory-test` from `29bf112`; status `running`; 54 `costs` rows, 0.51 USD at #29):
   - **TLDR-2 is merged** (PR #20). TLDR-3 and TLDR-4 are done.
@@ -32,7 +32,10 @@ Next task: E4-S4-T2
     - #36: TLDR-10's plan approval (high risk). The owner passed it after Claude checked the reqwest calls it needs exist in the vendored crate.
   - **#33** (`STUCK-POLICY`, TLDR-18/TLDR-19): a factory bug, see 0125.
   - **TLDR-10 is done, and TLDR-9 is merged.**
-  - **TLDR-18** (stage 4): #38 (`STUCK-RETRY-LIMIT`). The writer's two questions were dropped again by the stage-4 gap: the `:unit` tests cannot capture `render_page`'s stdout. The owner chose a writer argument (`out: &mut impl Write`), which is a pack observation. #39 was the 0125 side effect, see its addendum.
+  - **TLDR-18** (stage 4): #38 (`STUCK-RETRY-LIMIT`). The writer's two questions were dropped again by the stage-4 gap: the `:unit` tests cannot capture `render_page`'s stdout. The owner chose a writer argument (`out: &mut impl Write`), which is a pack observation. #39 was the 0125 side effect, see its addendum. TLDR-18's tests were then approved and locked.
+  - **TLDR-19:**
+    - #40 (`STUCK-CONFLICT`): the researcher could not see the #38 answer, because stage-4 answers do not reach the story's task agents. The owner confirmed writer-first.
+    - The critic's third `revise` then reused #39's ID and was resumed with #39's answer. Claude stopped the run (see 0126).
 - **Fixes, each with its decision:**
   - **0118:** a decision record's commit starts with its task's or story's key; the traceability check links older keyless records by their `- Story:` line (#21).
   - **0119:** a story starts only once the stories it waits on are merged (#23; TLDR-6's branch was repaired with a merge of `main`, `ca15efa`, and a new lock).
@@ -51,13 +54,14 @@ Next task: E4-S4-T2
     - the harness's `run_task` invokes a chain that ended `awaiting_approval` again, so an answered plan approval resumes in the same process. #36's `pass` had run nothing;
     - repair: #33 answered and resolved, TLDR-19 `pending`, TLDR-18's empty worktree and branch removed, TLDR-19's diagnosis set aside;
     - addendum: the harness's build skips the active story until its tests are approved or locked (#39).
+  - **0126 (Claude's fix; flag if wrong):** a derived escalation ID whose recorded row has a different stop code is skipped, so an answer is never handed to a stop it was not given for. Repair: the overwritten diagnosis was set aside.
 - **Pack observations for the owner:** `06-technical-design.md:81` (`Vec<u8>` should be `Option<Vec<u8>>`); `08-test-plan.md:63-65` tags three `build_page_url` tests (BR-26) as `@AC-037:unit`, but AC-037 is the `User-Agent` header. The reviewer raised this as question `dcdf2048-…` (`STUCK-CONFLICT`).
-- **Known, not fixed (owner: answer now, fix later):** stage 4 does not read questions raised by the test writer or reviewer. Only the RPI chain imports them. So `dcdf2048` stayed a file under `rpi/TLDR-6/TLDR-6/questions/`, the reviewer's verdict counted as a plain rejection, and the rewrite limit gave #27 a generic question. It happened again for TLDR-9 (`baaed7e6`, #34). Claude recommends fixing it next.
+- **Known, not fixed (owner: answer now, fix later):** stage 4 does not read questions raised by the test writer or reviewer. Only the RPI chain imports them. So `dcdf2048` stayed a file under `rpi/TLDR-6/TLDR-6/questions/`, the reviewer's verdict counted as a plain rejection, and the rewrite limit gave #27 a generic question. It happened again for TLDR-9 (`baaed7e6`, #34) and TLDR-18 (#38). A second gap: stage-4 owner answers do not reach the story's RPI bundles, so #40 asked #38's question again. Claude recommends fixing both next.
 - **#27's answer (owner's choice, option (b)), posted with the owner's OK:** retag the three URL tests for BR-26, add a `@AC-037:unit` test (`ac_037__unit__` in its name) that checks the `User-Agent` through `PageFetcher` against a local mock server, and keep the rest of round 6.
-- **Checks:** before the first commit, unit + fault suites 2052 passed, 2 skipped; after 0121, 2066 passed, 2 skipped; after 0124, 2069 passed, 2 skipped; after 0125, with the two smoke integration files added, 2086 passed, 4 skipped, and 1 failed: `test_e2e_smoke.py::test_smoke_run_completes_stages_0_to_5` (`KeyError` on the SMOKE-3 researcher's record). It already fails at `42941be`, before this session, so it is not from these changes. Earlier sessions ran only the unit and fault suites. It is not fixed; after the 0125 addendum, 2087 passed, 4 skipped, and the same 1 failed; the builder, container-session, and verifier image tests passed (18); `ruff`, `ruff format --check`, and strict `mypy src/` are clean; no CR LF in the changed files.
+- **Checks:** before the first commit, unit + fault suites 2052 passed, 2 skipped; after 0121, 2066 passed, 2 skipped; after 0124, 2069 passed, 2 skipped; after 0125, with the two smoke integration files added, 2086 passed, 4 skipped, and 1 failed: `test_e2e_smoke.py::test_smoke_run_completes_stages_0_to_5` (`KeyError` on the SMOKE-3 researcher's record). It already fails at `42941be`, before this session, so it is not from these changes. Earlier sessions ran only the unit and fault suites. It is not fixed; after the 0125 addendum, 2087 passed, 4 skipped, and the same 1 failed; after 0126, 2090 passed, 4 skipped, and the same 1 failed; the builder, container-session, and verifier image tests passed (18); `ruff`, `ruff format --check`, and strict `mypy src/` are clean; no CR LF in the changed files.
 - **Notes for the next session:**
   - Resume run 8; do not restart it: `FACTORY_TEST_FT01_INPUT=1 FACTORY_FT01_RUN_ID=698bb84e-35c9-43fb-8a87-8cb3b65711e7 uv run --env-file .env pytest tests/fault_injection/test_ft01_input_pack.py -s`.
-  - Expect a TLDR-18 writer round from the #38 answer, then review, lock, and TLDR-19/TLDR-20.
+  - Expect TLDR-19's replay to escalate the critic's third `revise` under a new ID (0126), for the owner.
   - Never rebuild the images while a factory process is running (decision 0121: `ExecutionOutcome` forbids the new `looped` field in an old host process).
   - The stage-4 question gap above still needs a fix with a decision.
 

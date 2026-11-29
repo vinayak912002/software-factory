@@ -82,7 +82,11 @@ from factory.escalation.resume import (
     record_answer,
     resume_task,
 )
-from factory.escalation.stop_codes import EscalationRequest, database_attempt_recorder
+from factory.escalation.stop_codes import (
+    EscalationRequest,
+    database_attempt_recorder,
+    database_escalation_code_lookup,
+)
 from factory.graph.builder import build_graph
 from factory.graph.nodes import Node, make_review_tests_node
 from factory.graph.state import RunState, Stage, new_run_state, validate_run_state
@@ -181,6 +185,7 @@ class InputPackFactory(RealAgentFactory):
             "on_attempt": database_attempt_recorder(sf, context.task_id),
             "answers": RecordedAnswers(sf, context.run_id),
             "decision_lookup": database_decision_lookup(sf),
+            "escalation_code": database_escalation_code_lookup(sf),
         }
 
     def run_task(

@@ -302,6 +302,25 @@ def escalation_id(run_id: str, task_key: str, number: int) -> str:
     return str(uuid.uuid5(ESCALATION_NAMESPACE, f"{run_id}/{task_key}/{number}"))
 
 
+#: The stop code of an escalation already recorded under an ID, or ``None`` (decision 0126).
+EscalationCodeLookup = Callable[[str], str | None]
+
+
+def database_escalation_code_lookup(
+    session_factory: sessionmaker[Session],
+) -> EscalationCodeLookup:
+    """An :data:`EscalationCodeLookup` reading the ``escalations`` row's stop code."""
+
+    def lookup(ident: str) -> str | None:
+        with session_factory() as session:
+            row = session.get(Escalation, uuid.UUID(ident))
+            if row is None or row.stop_code is None:
+                return None
+            return row.stop_code.value
+
+    return lookup
+
+
 def database_escalation_sink(
     session_factory: sessionmaker[Session], context: QuestionContext
 ) -> EscalationSink:
@@ -361,6 +380,7 @@ __all__ = [
     "HYGIENE_GUARD_RULES",
     "STOP_CODES",
     "AttemptRecorder",
+    "EscalationCodeLookup",
     "EscalationRequest",
     "EscalationSink",
     "InfrastructureUnavailableError",
@@ -370,6 +390,7 @@ __all__ = [
     "StopError",
     "StopSignal",
     "database_attempt_recorder",
+    "database_escalation_code_lookup",
     "database_escalation_sink",
     "escalation_id",
     "from_drift",

@@ -113,6 +113,7 @@ from factory.db.models import Role, SessionStatus, StopCode
 from factory.escalation.questions import ImportResult, questions_dir
 from factory.escalation.stop_codes import (
     AttemptRecorder,
+    EscalationCodeLookup,
     EscalationRequest,
     EscalationSink,
     StopCheck,
@@ -419,6 +420,8 @@ class RpiContext:
     drift_findings: Sequence[DriftFinding] = ()
     question_importer: Callable[[Path], ImportResult] | None = None
     on_escalation: EscalationSink | None = None
+    #: The stop code already recorded under a derived escalation ID (decision 0126).
+    escalation_code: EscalationCodeLookup | None = None
     on_attempt: AttemptRecorder | None = None
     on_cost: CostSink | None = None
     on_task_end: Callable[[RpiState], None] | None = None
@@ -1363,13 +1366,22 @@ class _Chain:
         """Record the stop the previous step found and end the task ``escalated``.
 
         The escalation ID is the question's, or derived from the run, task, and the
-        task's escalation number, so a rerun hands on the same request.
+        task's escalation number, so a rerun hands on the same request. A derived ID whose
+        recorded escalation has another stop code belongs to a stop on a path the chain no
+        longer takes, so the next number is used (decision 0126): an answer is never
+        handed to a stop it was not given for.
         """
         number = state["escalations"] + 1
         code = state["stop_code"]
         if code is None:
             raise RuntimeError(f"{state['task_key']}: escalate reached with no stop code")
-        ident = state["question_id"] or escalation_id(state["run_id"], state["task_key"], number)
+        ident = state["question_id"]
+        if ident is None:
+            ident = escalation_id(state["run_id"], state["task_key"], number)
+            lookup = self.ctx.escalation_code
+            while lookup is not None and lookup(ident) not in (None, code):
+                number += 1
+                ident = escalation_id(state["run_id"], state["task_key"], number)
         request = EscalationRequest(
             escalation_id=ident,
             run_id=state["run_id"],
