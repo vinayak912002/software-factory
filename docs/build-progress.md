@@ -13,6 +13,30 @@ Next task: E4-S4-T2
 
 ---
 
+## 2026-11-30 · E4-S4-T2 · Holdout coverage on the real proxy; stage-4 questions and answers (0135) · In progress
+
+- **Commits:** `a9eda84` (0134 addendum), then the "stage 4 reads its sessions' questions" commit (0135).
+- **Session start:** the repository matched the log. The owner started `llm-proxy` only (Langfuse off).
+- **Holdout coverage, first real run (0134 addendum):**
+  - The first call failed with HTTP 400 (`temperature: 0`, which Haiku 5.5 refuses). `temperature` is no longer sent.
+  - On the current pack, 11 of 12 scenarios are covered, including all five of run 8's gaps (0.0015 USD).
+  - **HS-05 is missing:** the pack does not say what happens when writing to the user cache fails. Claude drafted a rule for the owner (BR-36, AC-055; see the session's reply). It is not in the pack yet.
+- **0135 (owner: fix both before run 9; Claude chose the details):**
+  - Stage 4 now checks the story's questions folder after each writer round and reviewer session, the same way the RPI chain does. A question escalates under its own ID and code. The outcome is saved once per session, so a replay stops at the same point.
+  - `answer_story_tests` now records through `record_answer`: the decision file is committed in the worktree and a `decisions` row is written. The story's task bundles therefore get the answer. This closes #27/#34/#38/#52 and #40.
+- **Checks:** unit + fault suites: 2099 passed, 2 skipped (the opt-in real-agent tests). The 4 new tests are in `test_review_tests_node.py`. `ruff`, `ruff format --check`, and strict `mypy src/` are clean. Integration tests were not run; the old `test_smoke_run_completes_stages_0_to_5` failure is still open.
+- **Notes for the next session:**
+  - **Do not start run 9 until the owner says so.** It must be fresh.
+  - **Still planned, for the owner to order:**
+    - the HS-05 pack rule (owner to approve the draft);
+    - the rebuild path from failed scenarios (0132's follow-up);
+    - the smaller fixes: the summarizer bundle, the traceability row with no AC, and the harness escalating on staging and holdout failures.
+  - **Also still open:**
+    - a killed stage-4 writer leaves uncommitted edits;
+    - the smoke stages 0–5 failure;
+    - `D:\docker-backup\docker_data.vhdx` (ask the owner before deleting it).
+  - **Rebuild the builder and verifier images before run 9** (`src/` changed). Never rebuild them while a factory process is running.
+
 ## 2026-11-29 · E4-S4-T2 · Run 8 reached the go or no-go gate and ended no-go; fixes 0118–0132 · In progress
 
 - **Commit:** see the "E4-S4-T2 in progress: run 8 fixes 0118–0120" commit and the "E4-S4-T2 in progress: turn limits continue, loops are stuck; kill in the Rust image (0121, 0122)" commit, then the 0123, 0124, 0125, 0125-addendum, 0126, 0127, 0128, 0129, 0130, 0131, and 0132 commits. The owner OK'd each.

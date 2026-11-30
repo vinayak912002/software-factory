@@ -343,6 +343,10 @@ def _record_story_escalation(
     from factory.db.models import Story as StoryRow
 
     row_id = uuid.UUID(request.escalation_id)
+    # A session's question (decision 0135) keeps its cited IDs and options on the row.
+    asked = request.question_id is not None
+    ids = request.details.get("ids") if asked else None
+    options = request.details.get("options") if asked else None
     with session_factory() as session, session.begin():
         found = session.get(Escalation, row_id)
         if found is not None:
@@ -360,9 +364,9 @@ def _record_story_escalation(
                 kind=EscalationKind.ESCALATION,
                 stop_code=request.code,
                 status=EscalationStatus.OPEN,
-                ids=[],
+                ids=[str(i) for i in ids] if isinstance(ids, list) else [],
                 question=request.reason,
-                options=[],
+                options=[str(o) for o in options] if isinstance(options, list) else [],
             )
         )
     return True, EscalationStatus.OPEN.value

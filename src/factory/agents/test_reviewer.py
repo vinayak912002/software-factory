@@ -64,11 +64,13 @@ from factory.agents.test_writer import (
 from factory.checks.limits import CostEntry, CostSink
 from factory.config import FactoryConfig
 from factory.db.models import Role, SessionStatus, StopCode
+from factory.escalation.questions import questions_dir
 from factory.escalation.stop_codes import (
     ESCALATION_NAMESPACE,
     EscalationRequest,
     StopSignal,
     from_guard_blocks,
+    from_questions,
 )
 from factory.observability.events import EventSink
 from factory.observability.tracing import Tracing
@@ -80,7 +82,7 @@ from factory.records.sink import (
     git_changes,
     snapshot_worktree,
 )
-from factory.spec.index import SpecIndex
+from factory.spec.index import SpecIndex, SpecLookupError
 
 #: The step name in session files, bundle names, events, traces, and escalations.
 STEP = "review_tests"
@@ -543,17 +545,23 @@ def answer_story_tests(
     answer_text: str,
     *,
     author: str,
+    worktree: Path | None = None,
 ) -> Path:
-    """Record the owner's answer to a story's stage-4 escalation (decision 0103).
+    """Record the owner's answer to a story's stage-4 escalation (decisions 0103, 0135).
 
-    The escalation row is resolved with the answer, the story row goes from ``escalated``
-    back to ``ready``, and ``answer-<n>.json`` is written in the story's tests folder.
-    The stage-4 walk reads it at that escalation point and goes on instead of escalating;
-    both bundles carry it as ``owner_answers``. Repeat-safe: the same answer to the same
-    escalation returns its file; a different answer raises :class:`StoryAnswerError`.
+    The answer is recorded like a task's (:func:`~factory.escalation.resume.record_answer`):
+    ``docs/decisions/<escalation-id>.md`` committed alone in the story worktree
+    (``worktree``, default the story's), one ``decisions`` row, the escalation resolved.
+    So the story's task bundles carry it as a decision. The story row goes from
+    ``escalated`` back to ``ready``, and ``answer-<n>.json`` (with the question) is
+    written in the story's tests folder. The stage-4 walk reads it at that escalation
+    point and goes on instead of escalating; both bundles carry it as ``owner_answers``.
+    Repeat-safe: the same answer to the same escalation returns its file; a different
+    answer raises :class:`StoryAnswerError`.
     """
-    from factory.db.models import Escalation, EscalationStatus, StoryStatus
+    from factory.db.models import Escalation, StoryStatus
     from factory.db.models import Story as StoryRow
+    from factory.escalation.resume import ResumeError, record_answer
 
     text = answer_text.strip()
     if not text:
@@ -568,15 +576,30 @@ def answer_story_tests(
         row = session.get(Escalation, uuid.UUID(escalation_id))
         if row is None or row.task_id is not None:
             raise StoryAnswerError(f"no story-level escalation {escalation_id}")
-        row.status = EscalationStatus.RESOLVED
-        row.answer = text
-        row.resolved_at = datetime.now(UTC)
+        question = row.question
         story = session.get(StoryRow, row.story_id) if row.story_id is not None else None
-        if story is not None and story.status == StoryStatus.ESCALATED:
+        was_escalated = story is not None and story.status == StoryStatus.ESCALATED
+        try:
+            record_answer(
+                row.id,
+                text,
+                session,
+                config=config,
+                worktree=worktree,
+                author=author,
+                now=lambda: datetime.now(UTC),
+            )
+        except ResumeError as error:
+            raise StoryAnswerError(str(error)) from error
+        if story is not None and was_escalated:
+            # ``record_answer`` moves it to ``in_progress``; stage 4 picks up a ``ready``
+            # story (decision 0103).
             story.status = StoryStatus.READY
     path = owner_answer_path(config, run_id, story_key, len(existing) + 1)
     path.parent.mkdir(parents=True, exist_ok=True)
-    record = {"escalation_id": escalation_id, "answer": text, "author": author}
+    record: dict[str, Any] = {"escalation_id": escalation_id, "answer": text, "author": author}
+    if question:
+        record["question"] = question
     path.write_bytes((json.dumps(record, indent=2) + "\n").encode("utf-8"))
     return path
 
@@ -661,6 +684,89 @@ def context_summary_of(
     return summary if isinstance(summary, str) and summary else None
 
 
+# --- questions the writer and reviewer raise (decision 0135) -----------------------------
+
+
+def story_questions_dir(config: FactoryConfig, run_id: str, story_key: str) -> Path:
+    """The folder stage-4 sessions write questions to: their ``/questions`` mount.
+
+    Both run with the story key as their task ID, so it is the RPI layout's
+    ``rpi/<story>/<story>/questions/`` (``BuilderContainerExecutor``)."""
+    return questions_dir(config.rpi_dir(run_id, story_key, story_key))
+
+
+def question_checks_path(config: FactoryConfig, run_id: str, story_key: str, session: str) -> Path:
+    """Where ``session``'s question check is saved: ``write-<n>`` or ``review-<n>``."""
+    return config.story_tests_dir(run_id, story_key) / f"{session}.questions.json"
+
+
+def _answered(config: FactoryConfig, run_id: str, story_key: str) -> dict[uuid.UUID, str]:
+    """``{escalation ID: answer}`` of every owner answer the story has, set-aside ones too."""
+    out: dict[uuid.UUID, str] = {}
+    for data in (
+        *read_owner_answers(config, run_id, story_key),
+        *read_superseded_answers(config, run_id, story_key),
+    ):
+        try:
+            out[uuid.UUID(str(data["escalation_id"]))] = str(data["answer"])
+        except (KeyError, ValueError):
+            continue
+    return out
+
+
+def question_stop(
+    config: FactoryConfig,
+    index: SpecIndex,
+    run_id: str,
+    story_key: str,
+    session: str,
+    label: str,
+) -> StopSignal | None:
+    """The stop the story's questions folder calls for after ``session`` (decision 0135).
+
+    The same check as the RPI chain's (:func:`from_questions`): the oldest question with
+    no owner answer stops the chain with its own code and ID, and an invalid file is
+    ``STUCK-SAFETY``. The outcome is saved the first time, so a replayed session stops
+    where it did even after its question was answered (as decision 0112 does for RPI).
+    ``label`` names the session in the stop's reason.
+    """
+    from factory.rpi.nodes import signal_from_json, signal_to_json
+
+    path = question_checks_path(config, run_id, story_key, session)
+    if path.is_file():
+        saved = json.loads(path.read_text(encoding="utf-8")).get("signal")
+        return None if saved is None else signal_from_json(saved)
+
+    def known(ident: str) -> bool:
+        try:
+            index.get_by_id(ident)
+        except SpecLookupError:
+            return False
+        return True
+
+    folder = story_questions_dir(config, run_id, story_key)
+    signal = from_questions(folder, _answered(config, run_id, story_key), known)
+    if signal is not None and signal.detector == "question":
+        signal = StopSignal(
+            signal.code,
+            f"{label} raised a question: {signal.reason}",
+            signal.detector,
+            {**dict(signal.details), "question": signal.reason},
+            question_id=signal.question_id,
+        )
+    _write_json(path, {"session": session, "signal": signal_to_json(signal)})
+    return signal
+
+
+def _wins(question: StopSignal | None, other: StopSignal | None) -> StopSignal | None:
+    """A question stops the chain unless the session's other stop is ``STUCK-SAFETY``."""
+    if question is None:
+        return other
+    if other is not None and other.code == StopCode.SAFETY:
+        return other
+    return question
+
+
 def run_story_tests(
     spec: StoryTestSpec,
     *,
@@ -731,9 +837,21 @@ def run_story_tests(
                 previous_session=previous,
                 **common,
             )
-            stop = _writer_stop(config, written)
+            guard = _writer_stop(config, written)
+            asked = question_stop(
+                config,
+                index,
+                run_id,
+                spec.key,
+                f"write-{writer_attempt}",
+                f"test writer round {writer_attempt}",
+            )
+            stop = _wins(asked, guard)
             committed_guard_stop = (
-                stop is not None and written.status == "written" and written.commit is not None
+                stop is not None
+                and stop is guard
+                and written.status == "written"
+                and written.commit is not None
             )
             if written.commit is not None:
                 last_committed = written
@@ -796,16 +914,30 @@ def run_story_tests(
         review: TestReviewResult | None = None
         reviewer_side = False
         if stop is None and written.status == "written":
+            reviewer_asked: StopSignal | None = None
             for _ in range(tries):
                 review = review_story_tests(
                     spec, attempt=len(reviews) + 1, writer_attempt=writer_attempt, **common
                 )
                 reviews.append(review)
-                if review.status != "invalid":
+                reviewer_asked = question_stop(
+                    config,
+                    index,
+                    run_id,
+                    spec.key,
+                    f"review-{review.attempt}",
+                    f"test reviewer session {review.attempt}",
+                )
+                if reviewer_asked is not None or review.status != "invalid":
                     break
             assert review is not None
-            reviewer_side = review.status in ("invalid", "stopped")
-            if review.status == "invalid":
+            reviewer_side = review.status in ("invalid", "stopped") or reviewer_asked is not None
+            review_safety = review.status == "stopped" and review.stop_code == StopCode.SAFETY.value
+            if reviewer_asked is not None and not review_safety:
+                # Decision 0135: the reviewer's question stops the chain, whatever its
+                # verdict; the answer gives a fresh reviewer the same tests.
+                stop = reviewer_asked
+            elif review.status == "invalid":
                 stop = StopSignal(
                     StopCode.RETRY_LIMIT,
                     f"{tries} test reviewer session(s) gave no usable verdict",
@@ -861,9 +993,11 @@ def run_story_tests(
                 after_answer = True
             continue
         request = EscalationRequest(
-            # Answers set aside under ``superseded/`` still count, so a new escalation
-            # never takes the ID of one already answered (decision 0124).
-            escalation_id=tests_escalation_id(run_id, spec.key, used + superseded_answers),
+            # A question keeps the ID its file carries (decision 0135). Otherwise, answers
+            # set aside under ``superseded/`` still count, so a new escalation never takes
+            # the ID of one already answered (decision 0124).
+            escalation_id=stop.question_id
+            or tests_escalation_id(run_id, spec.key, used + superseded_answers),
             run_id=run_id,
             story_key=spec.key,
             task_key="",
@@ -872,7 +1006,7 @@ def run_story_tests(
             reason=stop.reason,
             detector=stop.detector,
             details=dict(stop.details),
-            question_id=None,
+            question_id=stop.question_id,
         )
         return StoryTestsOutcome("escalated", NEXT_ESCALATE, written, tuple(reviews), request)
 

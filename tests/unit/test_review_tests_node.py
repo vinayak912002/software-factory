@@ -72,6 +72,7 @@ from factory.db.models import (
     StoryStatus,
 )
 from factory.db.models import Story as StoryRow
+from factory.escalation.questions import Question, write_question_file
 from factory.escalation.stop_codes import EscalationRequest
 from factory.graph.builder import compile_graph
 from factory.graph.nodes import NODES, Node, make_import_plan_node, make_review_tests_node
@@ -992,6 +993,7 @@ def test_an_answer_gives_a_reviewer_that_found_no_verdict_fresh_tries(
     assert calls[0].bundle["owner_answers"] == [
         {
             "escalation": str(escalation_rows(engine)[0].id),
+            "question": f"{tries} test reviewer session(s) gave no usable verdict",
             "answer": "The test plan's tags are authoritative.",
         }
     ]
@@ -1284,3 +1286,195 @@ def test_the_review_bundle_lists_earlier_stories_tests_by_path_only(
     assert [t["path"] for t in bundle["tests"]] == ["tests/test_draft.py", TEST_FILE]
     assert bundle["other_test_files"] == ["tests/test_earlier.py"]
     assert "test_ac_099__old" not in json.dumps(bundle)
+
+
+# --- questions the writer and reviewer raise (decision 0135) ------------------------------
+
+
+ASKED = Question(
+    StopCode.CONFLICT, ("BR-01", "AC-001"), "Round half up or half even?", ("up", "even")
+)
+
+
+class AskingRunner(FakeAgentRunner):
+    """A fake runner whose ``(role, attempt)`` session also raises ``question``."""
+
+    def __init__(
+        self,
+        scripts: Mapping[tuple[str, Role, int], SessionResult | FakeSession],
+        workdir: Path,
+        folder: Path,
+        when: tuple[Role, int],
+        question: Question,
+        raised: list[uuid.UUID],
+    ) -> None:
+        super().__init__(scripts, workdir=workdir)
+        self.folder, self.when, self.question, self.raised = folder, when, question, raised
+
+    def run_session(self, role: Role, *args: Any, **kwargs: Any) -> SessionResult:
+        result = super().run_session(role, *args, **kwargs)
+        if (Role(role), self.calls[-1].attempt) == self.when:
+            self.raised.append(write_question_file(self.folder, self.question).escalation_id)
+        return result
+
+
+class AskingStage4(Stage4):
+    def __init__(
+        self,
+        scripts: Mapping[tuple[str, Role, int], SessionResult | FakeSession],
+        folder: Path,
+        when: tuple[Role, int],
+        question: Question = ASKED,
+    ) -> None:
+        super().__init__(scripts)
+        self.folder, self.when, self.question = folder, when, question
+        self.raised: list[uuid.UUID] = []
+
+    def runner_for(self, story_key: str, worktree: Path) -> FakeAgentRunner:
+        runner = AskingRunner(
+            self.scripts, worktree, self.folder, self.when, self.question, self.raised
+        )
+        self.runners.append(runner)
+        return runner
+
+
+def questions_folder(config: FactoryConfig, run_id: str) -> Path:
+    from factory.agents.test_reviewer import story_questions_dir
+
+    return story_questions_dir(config, run_id, STORY)
+
+
+def test_a_writer_question_escalates_with_its_own_id_and_code(
+    config: FactoryConfig,
+    session_factory: sessionmaker[Session],
+    index: SpecIndex,
+    run_id: str,
+    engine: Engine,
+) -> None:
+    state = imported(config, session_factory, index, run_id)
+    folder = questions_folder(config, run_id)
+    assert folder == config.rpi_dir(run_id, STORY, STORY) / "questions"
+    stage4 = AskingStage4({(STORY, Role.TEST_WRITER, 1): wrote()}, folder, (Role.TEST_WRITER, 1))
+    final = run_node(stage4, config, session_factory, index, state)
+
+    assert final["stories"][STORY]["status"] == "escalated"
+    assert stage4.calls() == [(STORY, Role.TEST_WRITER, 1)]  # no review of a stopped round
+    [request] = stage4.escalations
+    [asked] = stage4.raised
+    assert request.escalation_id == request.question_id == str(asked)
+    assert request.code == StopCode.CONFLICT
+    assert request.reason == "test writer round 1 raised a question: Round half up or half even?"
+    [row] = escalation_rows(engine)
+    assert row.id == asked and row.task_id is None and row.status == EscalationStatus.OPEN
+    assert row.ids == ["BR-01", "AC-001"] and row.options == ["up", "even"]
+    assert story_row(engine).status == StoryStatus.ESCALATED
+
+
+def test_an_answered_writer_question_is_a_decision_and_a_rewrite_finding(
+    config: FactoryConfig,
+    session_factory: sessionmaker[Session],
+    index: SpecIndex,
+    run_id: str,
+    engine: Engine,
+) -> None:
+    from factory.agents.test_reviewer import OWNER_ANSWER_CITE
+    from factory.escalation.resume import decision_doc_path, story_decisions
+
+    state = imported(config, session_factory, index, run_id)
+    folder = questions_folder(config, run_id)
+    first = AskingStage4({(STORY, Role.TEST_WRITER, 1): wrote()}, folder, (Role.TEST_WRITER, 1))
+    run_node(first, config, session_factory, index, state)
+    [asked] = first.raised
+
+    answer(config, session_factory, run_id, engine, "Half up, as BR-01 says.")
+    assert story_row(engine).status == StoryStatus.READY
+    # The answer is a decision of the story, so its task bundles carry it (decision 0057).
+    with Session(engine) as db:
+        [entry] = story_decisions(db, uuid.UUID(run_id), STORY)
+    assert entry["escalation_id"] == str(asked) and entry["task_key"] is None
+    assert entry["answer"] == "Half up, as BR-01 says."
+    assert entry["options"] == ["up", "even"]
+    worktree = worktree_of(config, run_id)
+    assert (worktree / decision_doc_path(asked)).is_file()
+    assert _git(worktree, "status", "--porcelain").strip() == ""
+    assert str(asked) in _git(worktree, "log", "-1", "--format=%s")
+
+    # The replayed round 1 still stops at its question; the answer then starts round 2.
+    again = Stage4(
+        {
+            (STORY, Role.TEST_WRITER, 1): rewrote(),
+            (STORY, Role.TEST_REVIEWER, 1): verdict("approve"),
+        }
+    )
+    final = run_node(again, config, session_factory, index, state)
+    assert final["stories"][STORY]["tests_status"] == "approved"
+    assert [c.role for r in again.runners for c in r.calls] == [
+        Role.TEST_WRITER,
+        Role.TEST_REVIEWER,
+    ]
+    [bundle] = again.writer_bundles()
+    assert bundle["revision"]["findings"] == [
+        {"cites": OWNER_ANSWER_CITE, "text": "Half up, as BR-01 says."}
+    ]
+    assert bundle["owner_answers"] == [
+        {
+            "escalation": str(asked),
+            "question": "test writer round 1 raised a question: Round half up or half even?",
+            "answer": "Half up, as BR-01 says.",
+        }
+    ]
+
+
+def test_a_reviewer_question_stops_even_an_approval_and_its_answer_gets_a_fresh_reviewer(
+    config: FactoryConfig,
+    session_factory: sessionmaker[Session],
+    index: SpecIndex,
+    run_id: str,
+    engine: Engine,
+) -> None:
+    state = imported(config, session_factory, index, run_id)
+    folder = questions_folder(config, run_id)
+    first = AskingStage4(
+        {
+            (STORY, Role.TEST_WRITER, 1): wrote(),
+            (STORY, Role.TEST_REVIEWER, 1): verdict("approve"),
+        },
+        folder,
+        (Role.TEST_REVIEWER, 1),
+    )
+    final = run_node(first, config, session_factory, index, state)
+    assert final["stories"][STORY]["status"] == "escalated"
+    assert first.locked == []
+    [request] = first.escalations
+    assert request.question_id == str(first.raised[0])
+    assert request.reason.startswith("test reviewer session 1 raised a question: ")
+
+    answer(config, session_factory, run_id, engine, "Half up.")
+    again = Stage4({(STORY, Role.TEST_REVIEWER, 1): verdict("approve")})
+    done = run_node(again, config, session_factory, index, state)
+    assert done["stories"][STORY]["tests_status"] == "approved"
+    # Only a fresh reviewer ran, on the same tests; the writer's round was reused.
+    assert [c.role for r in again.runners for c in r.calls] == [Role.TEST_REVIEWER]
+    [bundle] = again.reviewer_bundles()
+    assert bundle["owner_answers"][0]["answer"] == "Half up."
+
+
+def test_a_question_citing_an_unknown_id_is_stuck_safety(
+    config: FactoryConfig,
+    session_factory: sessionmaker[Session],
+    index: SpecIndex,
+    run_id: str,
+    engine: Engine,
+) -> None:
+    state = imported(config, session_factory, index, run_id)
+    folder = questions_folder(config, run_id)
+    bad = Question(StopCode.MISSING_INFO, ("BR-99",), "What does BR-99 say?", ())
+    stage4 = AskingStage4(
+        {(STORY, Role.TEST_WRITER, 1): wrote()}, folder, (Role.TEST_WRITER, 1), bad
+    )
+    final = run_node(stage4, config, session_factory, index, state)
+    assert final["stories"][STORY]["status"] == "escalated"
+    [request] = stage4.escalations
+    assert request.code == StopCode.SAFETY and request.detector == "invalid_question"
+    assert request.question_id is None
+    assert request.escalation_id == tests_escalation_id(run_id, STORY)

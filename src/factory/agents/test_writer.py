@@ -231,8 +231,14 @@ def story_bundle(
         *read_reopens(config, run_id, spec.key),
     ]
     if answers:
+        # An answer to a session's question carries the question (decision 0135).
         bundle["owner_answers"] = [
-            {"escalation": a["escalation_id"], "answer": a["answer"]} for a in answers
+            {
+                "escalation": a["escalation_id"],
+                **({"question": a["question"]} if a.get("question") else {}),
+                "answer": a["answer"],
+            }
+            for a in answers
         ]
     return bundle
 
