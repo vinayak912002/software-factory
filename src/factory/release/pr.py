@@ -69,6 +69,8 @@ GATE_STOP: Final = StopCode.POLICY
 CONFLICT_STOP: Final = StopCode.CONFLICT
 
 _STORY_KEY = re.compile(r"[A-Z][A-Z0-9_]*-[0-9]+")
+#: A pull request's ID: the story's key, or ``<story>-r<n>`` for rebuild round ``n``.
+_PR_ID = re.compile(r"(?P<story>[A-Z][A-Z0-9_]*-[0-9]+)(?:-r(?P<round>[1-9][0-9]*))?")
 _ROUND_FILE = re.compile(r"round-([1-9][0-9]*)\.json")
 
 PrState = Literal["open", "closed"]
@@ -105,26 +107,55 @@ class PrSpec:
     base: str
     ac_ids: tuple[str, ...]
     tasks: tuple[PrTask, ...]
+    rebuild_round: int | None = None
+    """Set for a rebuild round's pull request (``<story>-r<n>``, decision 0137)."""
 
     def __post_init__(self) -> None:
         if not _STORY_KEY.fullmatch(self.story_key):
             raise PrError(f"story key {self.story_key!r} is not a Jira key")
 
     @classmethod
-    def from_plan(cls, plan: Any, story_key: str, *, run_id: str, branch: str, base: str) -> PrSpec:
-        """The spec of ``story_key`` in ``plan`` (a :class:`~factory.jira.JiraPlan`)."""
+    def from_plan(
+        cls,
+        plan: Any,
+        story_key: str,
+        *,
+        run_id: str,
+        branch: str,
+        base: str,
+        rebuild_round: int | None = None,
+    ) -> PrSpec:
+        """The spec of ``story_key`` in ``plan`` (a :class:`~factory.jira.JiraPlan`).
+
+        A rebuild round's pull request lists only the round's fix task, ``<story>-R<n>``,
+        which must be in ``plan`` (``RunPlan.full_plan()``).
+        """
         story = next((s for s in plan.stories if s.key == story_key), None)
         if story is None:
             raise PrError(f"the plan has no story {story_key}")
-        tasks = tuple(PrTask(t.key, t.summary, tuple(t.ac_ids)) for t in plan.tasks_of(story_key))
+        own = plan.tasks_of(story_key)
+        if rebuild_round is not None:
+            key = f"{story_key}-R{rebuild_round}"
+            own = tuple(t for t in own if t.key == key)
+            if not own:
+                raise PrError(f"the plan has no rebuild task {key}")
+        tasks = tuple(PrTask(t.key, t.summary, tuple(t.ac_ids)) for t in own)
         acs: list[str] = []
         for task in tasks:
             acs += [ac for ac in task.ac_ids if ac not in acs]
-        return cls(run_id, story_key, story.summary, branch, base, tuple(acs), tasks)
+        return cls(run_id, story_key, story.summary, branch, base, tuple(acs), tasks, rebuild_round)
+
+    @property
+    def pr_id(self) -> str:
+        """``<story>``, or ``<story>-r<n>`` for a rebuild round."""
+        return pr_id(self.story_key, self.rebuild_round)
 
     @property
     def title(self) -> str:
-        return f"{self.story_key} {' '.join(self.summary.split())}"
+        title = f"{self.story_key} {' '.join(self.summary.split())}"
+        if self.rebuild_round is not None:
+            title += f" (rebuild round {self.rebuild_round})"
+        return title
 
     def body(self) -> str:
         acs = ", ".join(self.ac_ids) if self.ac_ids else "none"
@@ -147,7 +178,7 @@ class PrSpec:
         return "\n".join(lines) + "\n"
 
     def to_json(self) -> dict[str, Any]:
-        return {
+        data: dict[str, Any] = {
             "run_id": self.run_id,
             "story_key": self.story_key,
             "summary": self.summary,
@@ -158,24 +189,51 @@ class PrSpec:
                 {"key": t.key, "summary": t.summary, "ac_ids": list(t.ac_ids)} for t in self.tasks
             ],
         }
+        if self.rebuild_round is not None:
+            data["rebuild_round"] = self.rebuild_round
+        return data
 
 
-def pr_path(config: FactoryConfig, run_id: str, story_key: str) -> Path:
-    """``<workspace_root>/runs/<run-id>/github/prs/<story>.json``."""
-    if not _STORY_KEY.fullmatch(story_key):
-        raise PrError(f"story key {story_key!r} is not a Jira key")
-    return github_dir(config, run_id) / PRS_DIR / f"{story_key}.json"
+def pr_id(story_key: str, rebuild_round: int | None = None) -> str:
+    """A pull request's ID: ``<story>``, or ``<story>-r<n>`` for rebuild round ``n``."""
+    return story_key if rebuild_round is None else f"{story_key}-r{rebuild_round}"
 
 
-def read_pr(config: FactoryConfig, run_id: str, story_key: str) -> dict[str, Any] | None:
-    """The story's pull request file, or ``None``."""
-    path = pr_path(config, run_id, story_key)
+def pr_path(config: FactoryConfig, run_id: str, ident: str) -> Path:
+    """``<workspace_root>/runs/<run-id>/github/prs/<id>.json``; ``ident`` is :func:`pr_id`."""
+    if not _PR_ID.fullmatch(ident):
+        raise PrError(f"pull request ID {ident!r} is not a Jira key or <key>-r<n>")
+    return github_dir(config, run_id) / PRS_DIR / f"{ident}.json"
+
+
+def read_pr(config: FactoryConfig, run_id: str, ident: str) -> dict[str, Any] | None:
+    """The pull request file of ``ident`` (a story key or :func:`pr_id`), or ``None``."""
+    path = pr_path(config, run_id, ident)
     if not path.is_file():
         return None
     data: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
     if data.get("format") != PR_FORMAT:
         raise PrError(f"{path} is not a {PR_FORMAT} file")
     return data
+
+
+def latest_pr(config: FactoryConfig, run_id: str, story_key: str) -> dict[str, Any] | None:
+    """The story's newest pull request file: its highest rebuild round's, else its first.
+
+    Evidence reads this one (decision 0137): a rebuilt story's code is the round's merge.
+    """
+    folder = github_dir(config, run_id) / PRS_DIR
+    rounds: list[int] = []
+    if folder.is_dir():
+        for path in folder.glob(f"{story_key}-r*.json"):
+            match = _PR_ID.fullmatch(path.stem)
+            if match and match["story"] == story_key and match["round"]:
+                rounds.append(int(match["round"]))
+    for number in sorted(rounds, reverse=True):
+        found = read_pr(config, run_id, pr_id(story_key, number))
+        if found is not None:
+            return found
+    return read_pr(config, run_id, story_key)
 
 
 def pr_link(config: FactoryConfig, data: Mapping[str, Any]) -> str:
@@ -314,7 +372,7 @@ def create_story_pr(
     ``refs/heads/<base>``), so the pull request has a branch to target (decision 0096).
     An existing remote ``base`` is never pushed to: merges reach it only through the API.
     """
-    path = pr_path(config, spec.run_id, spec.story_key)
+    path = pr_path(config, spec.run_id, spec.pr_id)
     if path.exists():
         return path, False
     if spec.base != config.app_default_branch:
@@ -324,7 +382,7 @@ def create_story_pr(
     data: dict[str, Any] = {
         "format": PR_FORMAT,
         "kind": "pull_request",
-        "id": spec.story_key,
+        "id": spec.pr_id,
         "title": spec.title,
         "body": spec.body(),
         "base": spec.base,
@@ -566,16 +624,19 @@ def merge_pr(
     repo: Repository | None = None,
     push: Pusher | None = None,
     test_paths: Sequence[str] | None = None,
+    rebuild_round: int | None = None,
 ) -> MergeResult:
     """Merge the story's pull request if :func:`check_merge_gate` passes.
 
     A merged pull request returns ``merged`` and checks nothing again. A failed gate
     returns ``blocked`` and merges nothing; the gate is saved in the file either way.
+    ``rebuild_round`` picks the round's pull request (``<story>-r<n>``).
     """
-    path = pr_path(config, run_id, story_key)
-    data = read_pr(config, run_id, story_key)
+    ident = pr_id(story_key, rebuild_round)
+    path = pr_path(config, run_id, ident)
+    data = read_pr(config, run_id, ident)
     if data is None:
-        raise PrError(f"{story_key} has no pull request; create_story_pr first")
+        raise PrError(f"{ident} has no pull request; create_story_pr first")
     if data.get("merged") is True:
         return MergeResult("merged", path, data.get("merge_commit"), None)
     gate = check_merge_gate(
@@ -657,8 +718,10 @@ __all__ = [
     "check_merge_gate",
     "cleanup_worktree",
     "create_story_pr",
+    "latest_pr",
     "latest_review_round",
     "merge_pr",
+    "pr_id",
     "pr_link",
     "pr_path",
     "read_pr",

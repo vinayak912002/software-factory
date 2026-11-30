@@ -105,7 +105,9 @@ class BundleSpec:
     ``workspace_root``. ``previous_session`` is the handoff record of the session the
     context limit just ended, for the fresh session of the same step (decision 0039).
     ``decisions`` are the owner's answers to the story's escalations (decision 0057);
-    add one with :meth:`append_decision`.
+    add one with :meth:`append_decision`. ``rebuild`` is set for a rebuild round's fix
+    task (decision 0137): ``{round, acs: [{id, category}]}``, never an HS ID or scenario
+    words (``RebuildRound.for_builders``).
     """
 
     jira_key: str
@@ -120,6 +122,7 @@ class BundleSpec:
     handoff_records: Sequence[Mapping[str, Any]] = ()
     previous_session: Mapping[str, Any] | None = None
     decisions: Sequence[Mapping[str, Any]] = ()
+    rebuild: Mapping[str, Any] | None = None
 
     def __post_init__(self) -> None:
         for name in ("subtasks", "done_criteria", "files", "dependency_task_ids"):
@@ -190,6 +193,7 @@ BUNDLE_KEY_ORDER: tuple[str, ...] = (
     "step",
     "run_id",
     "task",
+    "rebuild",
     "previous_session",
     "revision",
     "critic_findings",
@@ -428,6 +432,11 @@ class BundleBuilder:
         decisions = [
             _json_copy(d, f"decision {i}", problems) for i, d in enumerate(spec.decisions, 1)
         ]
+        rebuild = (
+            _json_copy(spec.rebuild, "the rebuild round", problems)
+            if spec.rebuild is not None
+            else None
+        )
         design = self._design_sections(spec, problems)
         test_log = self._test_log(spec.test_log_path, problems)
         if problems:
@@ -453,6 +462,8 @@ class BundleBuilder:
             bundle["previous_session"] = previous
         if decisions:
             bundle["decisions"] = decisions
+        if rebuild is not None:
+            bundle["rebuild"] = rebuild
         return bundle
 
     def design_sections(self, files: Sequence[str], linked_ids: Sequence[str]) -> list[JsonObject]:

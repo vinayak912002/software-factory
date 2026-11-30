@@ -420,3 +420,14 @@ def test_same_jira_keys_in_two_runs_go_to_their_own_rows(db: Session) -> None:
         row = db.get(SessionRecordRow, row_id)
         assert row is not None
         assert (row.run_id, row.story_id, row.task_id) == (run_id, *_ids(db, "SMOKE-3", run_id))
+
+
+def test_a_rebuild_tasks_session_name() -> None:
+    """A rebuild round's fix task ``<story>-R<n>`` names its sessions (decision 0137)."""
+    text = session_name(RUN, "SMOKE-2", "SMOKE-2-R1", Role.RESEARCHER, 1)
+    assert parse_session(text).task_key == "SMOKE-2-R1"
+    for bad in ("SMOKE-2-R0", "SMOKE-2-r1", "SMOKE-2-R1-R1"):
+        with pytest.raises(SessionNameError):
+            parse_session(f"{RUN}/SMOKE-2/{bad}/researcher/1")
+    with pytest.raises(SessionNameError):  # a story is never a rebuild key
+        parse_session(f"{RUN}/SMOKE-2-R1/-/test_writer/1")

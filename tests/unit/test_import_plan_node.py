@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import uuid
 from collections.abc import Iterator
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -230,6 +231,14 @@ def test_run_plan_json_round_trips(config: FactoryConfig) -> None:
     assert run_plan.findings
     again = RunPlan.from_json(json.loads(json.dumps(run_plan.to_json())))
     assert again == run_plan
+    # With a rebuild round's fix task (decision 0137), and from a file written before
+    # the ``rebuild`` list existed.
+    fix = replace(run_plan.plan.tasks[0], key="SMOKE-2-R1", id="rebuild-1")
+    rebuilt = run_plan.with_rebuild_task(fix)
+    assert rebuilt.with_rebuild_task(fix) is rebuilt
+    assert RunPlan.from_json(json.loads(json.dumps(rebuilt.to_json()))) == rebuilt
+    older = {k: v for k, v in run_plan.to_json().items() if k != "rebuild"}
+    assert RunPlan.from_json(older).rebuild == ()
 
 
 def test_import_plan_refuses_a_plan_that_fails_a_check(config: FactoryConfig) -> None:

@@ -90,7 +90,7 @@ import uuid
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, Literal, NotRequired, Protocol, TypedDict
+from typing import TYPE_CHECKING, Any, Literal, NotRequired, Protocol, TypedDict
 
 from pydantic import BaseModel, TypeAdapter
 
@@ -161,6 +161,9 @@ from factory.rpi.test_runner import (
 )
 from factory.spec.bundles import BundleBuilder, BundleSpec
 from factory.spec.index import SpecIndex, SpecLookupError
+
+if TYPE_CHECKING:
+    from factory.release.rebuild import RebuildRound
 
 logger = logging.getLogger(__name__)
 
@@ -463,6 +466,8 @@ INTERRUPTED_EVENT = "implement_interrupted"
 NO_CHANGE_EVENT = "implement_no_change"
 #: Event written when such a task's tests pass: done with no commit (decision 0115).
 ALREADY_SATISFIED_EVENT = "task_already_satisfied"
+#: ``StopSignal.details["limit"]`` when a rebuild task's tests pass before its fix (0137).
+REBUILD_TEST_PASSES_LIMIT = "rebuild_test_passes"
 
 
 class RpiNode(Protocol):
@@ -546,7 +551,16 @@ class _Chain:
         if self.ctx.decision_lookup is not None:
             for decision in self.ctx.decision_lookup(state["run_id"], self.ctx.task):
                 spec = spec.append_decision(decision)
+        found = self.rebuild_round(state)
+        if found is not None:
+            spec = replace(spec, rebuild=found.for_builders())
         return spec
+
+    def rebuild_round(self, state: RpiState) -> RebuildRound | None:
+        """The rebuild round whose fix task this chain runs (decision 0137), else ``None``."""
+        from factory.release.rebuild import round_of_task
+
+        return round_of_task(self.ctx.config, state["run_id"], self.ctx.task.key)
 
     def bundles(self, state: RpiState) -> BundleBuilder:
         return BundleBuilder(
@@ -1013,6 +1027,18 @@ class _Chain:
             sessions = {**state["sessions"], "implement": n}
             return self.stop(state, history_violation(error), sessions=sessions)
         if sha is None:
+            if self.rebuild_round(state) is not None:
+                # A rebuild task must change code (decision 0137): its tests passed while
+                # an independent check failed, so "already satisfied" means nothing here.
+                self.emit(
+                    NO_CHANGE_EVENT,
+                    f"{state['task_key']}: implement session {n} changed none of the plan's "
+                    "files; a rebuild task must change code, so the try failed",
+                    {"session": n, "rebuild": True},
+                )
+                return self.retry(
+                    state, "implement", n, "a rebuild task's session changed no plan file"
+                )
             self.emit(
                 NO_CHANGE_EVENT,
                 f"{state['task_key']}: implement session {n} changed none of the plan's "
@@ -1092,9 +1118,26 @@ class _Chain:
     # --- nodes ----------------------------------------------------------------------
 
     def baseline_tests(self, state: RpiState) -> RpiUpdate:
-        """§7.15 step 1: failures are expected; only the log is kept."""
+        """§7.15 step 1: failures are expected; only the log is kept.
+
+        A rebuild task's tests must fail here, before its fix (decision 0137): the reopened
+        tests are meant to show the failure an independent check found. When every test
+        passes, the task stops with ``STUCK-POLICY`` (``limit: rebuild_test_passes``).
+        """
         data = self.tests(state, "baseline")
-        return {"latest_log": data["log"], "next_step": "research"}
+        update: RpiUpdate = {"latest_log": data["log"], "next_step": "research"}
+        found = self.rebuild_round(state)
+        if found is not None and not any(t.get("result") != "pass" for t in data["tests"]):
+            acs = [a.id for a in found.acs]
+            signal = StopSignal(
+                StopCode.POLICY,
+                f"rebuild round {found.number}: the task's tests pass before any fix, so they "
+                f"do not show the failure the independent check of {', '.join(acs)} found",
+                "check",
+                {"limit": REBUILD_TEST_PASSES_LIMIT, "round": found.number, "ac_ids": acs},
+            )
+            return self.stop(state, signal, latest_log=data["log"])
+        return update
 
     def research(self, state: RpiState) -> RpiUpdate:
         n, result, record = self.session(

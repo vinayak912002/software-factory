@@ -1034,11 +1034,11 @@ This plan covers all six epics for building the software factory. Each task is s
 - **Depends on:** E4-S2-T4
 - **Brief sections:** 7.6, 7.9, 7.14
 - **Subtasks:**
-  - [ ] The fix task in `plan.json` (`rebuild` list; no Jira issue; risk from the story's tasks)
-  - [ ] Rebuild bundle (`rebuild: {round, acs}`); no change = failed try; first test run before the commit must fail, else `STUCK-POLICY`
-  - [ ] New story branch and worktree from `main`; second PR file; merge gate and traceability accept `<story>-R<n>`
-  - [ ] Staging and hidden scenarios rerun under a new label; evidence uses the newest PR and lists the rounds
-  - [ ] Smoke fault test (rebuild passes; rebuild still failing escalates)
+  - [x] The fix task in `plan.json` (`rebuild` list; no Jira issue; risk from the story's tasks)
+  - [x] Rebuild bundle (`rebuild: {round, acs}`); no change = failed try; first test run before the commit must fail, else `STUCK-POLICY`
+  - [x] New story branch and worktree from `main`; second PR file; merge gate and traceability accept `<story>-R<n>`
+  - [x] Staging and hidden scenarios rerun under a new label; evidence uses the newest PR and lists the rounds
+  - [x] Smoke fault test (rebuild passes; rebuild still failing escalates)
 
 ---
 

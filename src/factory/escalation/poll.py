@@ -620,6 +620,28 @@ class PlanApprovalGate:
             id_key="approval_id",
         )
 
+    def task_id(self, task_key: str) -> uuid.UUID:
+        """``tasks.id`` of ``task_key``: from ``task_ids``, else the run's task row.
+
+        A rebuild round's fix task (decision 0137) gets its row after the gate was made.
+        """
+        if task_key in self.task_ids:
+            return self.task_ids[task_key]
+        from sqlalchemy import select
+
+        from factory.db.models import Story as StoryRow
+        from factory.db.models import Task as TaskRow
+
+        with self.session_factory() as session:
+            found = session.scalar(
+                select(TaskRow.id)
+                .join(StoryRow, TaskRow.story_id == StoryRow.id)
+                .where(StoryRow.run_id == uuid.UUID(self.run_id), TaskRow.jira_key == task_key)
+            )
+        if found is None:
+            raise KeyError(f"run {self.run_id} has no task {task_key}")
+        return found
+
     def __call__(self, task_key: str, plan_round: int) -> OwnerApproval | None:
         approval_id = f"{task_key}.plan-{plan_round}"
         path = plan_approval_issue_path(self.config, self.run_id, approval_id)
@@ -644,7 +666,7 @@ class PlanApprovalGate:
         )
         record_verdict(
             self.session_factory,
-            self.task_ids[task_key],
+            self.task_id(task_key),
             VerdictRecord(
                 task_key=task_key,
                 round=plan_round,

@@ -145,6 +145,17 @@ class JiraPlan:
         return tuple(t for t in self.tasks if t.story_key == story_key)
 
 
+#: A rebuild round's fix task (decision 0137): ``<story>-R<n>``, such as ``TLDR-25-R1``.
+#: It has no Jira issue; no Jira key has this form.
+REBUILD_TASK_KEY = re.compile(r"(?P<story>[A-Z][A-Z0-9_]*-[0-9]+)-R(?P<round>[1-9][0-9]*)")
+
+
+def parse_rebuild_task_key(key: str) -> tuple[str, int] | None:
+    """``(story key, round)`` for a rebuild task's key, else ``None``."""
+    match = REBUILD_TASK_KEY.fullmatch(key)
+    return (match["story"], int(match["round"])) if match else None
+
+
 def search_query(
     project_key: str, field_ids: Iterable[str], next_page_token: str | None = None
 ) -> dict[str, str]:

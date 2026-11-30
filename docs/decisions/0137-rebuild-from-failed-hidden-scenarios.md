@@ -1,7 +1,7 @@
 # 0137 · A failed hidden scenario rebuilds its story: tests first, then a fix, once
 
 - Date: 2026-11-30
-- Status: Accepted (design). The owner chose the four points below on 2026-11-30, each Claude's recommendation. Claude chose the mechanics (flag if wrong). Not built yet: plan change E4-S2-T4 and E4-S2-T5.
+- Status: Accepted (design). The owner chose the four points below on 2026-11-30, each Claude's recommendation. Claude chose the mechanics (flag if wrong). Built: E4-S2-T4 and E4-S2-T5 (addenda below).
 - Task: plan change (follow-up to decision 0132)
 - Brief sections: 7.6, 7.9, 7.10, 7.14
 
@@ -86,3 +86,19 @@ There is one hard fact behind any fix. The story's locked tests passed while the
 - **Order within a new round:** story row `needs_rebuild`, then the reopen, then the round file. A story with no lock raises `ReopenError` after its row changed; the rerun finishes the round once the cause is fixed.
 - **Left for E4-S2-T5:** the FT-01 input-pack harness still passes `reopen=False`, since a round has no fix task yet. A later no-go reopen of a story that already had a rebuild round would pick the `-r<n>` branch again; E4-S2-T5 must handle that.
 - The stage-4 test is in `tests/unit/test_reopen_tests.py`, which holds the locked-story fixtures (importing them into `test_review_tests_node.py` would be circular).
+
+## Addendum, 2026-11-30: E4-S2-T5 built (Claude, flag if wrong)
+
+- **When the fix task appears.** A new round adds `<story>-R<n>` when it is planned at stage 7 (`plan_rebuild` → `jira.importer.add_rebuild_task`): `plan.json`'s `rebuild` list and a `pending` row. Stage 5 runs it only after stage 4 has re-locked the tests. `rebuild_update` joins it to the story's `task_keys` and the run state's `tasks`, and drops the story's `review_status`, `pr_url`, and `fix_status`, which belong to the first, merged pull request.
+- **Its fields, where the design left room:**
+  - `tests`: only the ACs' plain tags. A plain tag already selects every slice of its AC, so adding the unit slices would run the same tests twice.
+  - `id`: `rebuild-<n>`, so the commit subject is `<story>-R<n> rebuild-<n>: Fix after an independent check: AC-xxx`.
+  - `risk`: `high` when none of the tasks carrying the ACs has a risk (only test fixtures lack one).
+  - `layer`: the carrying tasks' layer when they share one, else none.
+- **`rebuild` is in every bundle of the fix task,** not only the research note's: the planner and implementer need the same facts, and they hold no HS ID or scenario words.
+- **"Must fail first"** means at least one of the task's tests does not pass in the baseline run. A failing check (lint, types) alone does not count.
+- **The round's lifetime.** `current_round` is the story's latest round whose pull request (`<story>-r<n>`) is not merged. Stages 4 to 6 and the harnesses' stage 5 use `story_worktree`, which puts the story on that round's branch while it is set. After the merge it is unset, so a later no-go reopen behaves as before (decision 0091) and never picks the merged `-r<n>` branch again.
+- **The second pull request** lists only the fix task. Stage 6 picks it by the current round; evidence picks each story's newest one (`pr.latest_pr`). A round whose pull request is not merged yet makes the evidence pack incomplete ("pull request not merged").
+- **Supporting changes:** session names and traceability accept the `-R<n>` key (traceability only with `RunPlan.full_plan()`); `JiraProgress` writes nothing for its events; `PlanApprovalGate.task_id` reads a task row added after the gate was made (the run's gate is kept per run).
+- **FT-01 input-pack harness:** `reopen=True`, and the staging stage returns `rebuild_update`. An open rebuild escalation is answered with `answer_rebuild_escalation`, then the run resumes at `staging`.
+- **Fault test** (`test_hidden_scenarios.py::test_a_failed_scenario_rebuilds_its_story_once`): the smoke executor's AC-003 tests pass only when `convert.py` names BR-02's check. The fix that restores the check passes HS-02 on the new `main`. The comment-only fix passes its tests, fails HS-02 again, and escalates `rebuild_rounds`.

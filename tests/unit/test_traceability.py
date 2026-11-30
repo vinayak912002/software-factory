@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -256,6 +257,20 @@ def test_factory_commit_subjects_link() -> None:
 
     assert unlinked == []
     assert [key for _, key in linked] == ["APP-2", "APP-3", "APP-2", "APP-3"]
+
+
+def test_a_rebuild_tasks_commit_links_through_the_full_plan() -> None:
+    """Decision 0137: ``<story>-R<n>`` is a task of the run plan's ``rebuild`` list."""
+    fix = replace(T1, key="APP-2-R1", id="rebuild-1", ac_ids=("AC-001",))
+    commits = [Commit("e" * 40, "APP-2-R1 rebuild-1: Fix after a check", ("src/app/convert.py",))]
+    full = RunPlan("APP", "h", PLAN, rebuild=(fix,)).full_plan()
+
+    linked, unlinked = link_commits(commits, full, "APP-2")
+    assert unlinked == [] and [key for _, key in linked] == ["APP-2-R1"]
+
+    # Without the rebuild task in the plan the key is unknown, not cut to ``APP-2``.
+    linked, unlinked = link_commits(commits, PLAN, "APP-2")
+    assert linked == [] and "APP-2-R1 is not a story or task" in unlinked[0].reason
 
 
 DECISION_ID = "c61bcfce-07ee-49f1-a14e-6d075535cb77"

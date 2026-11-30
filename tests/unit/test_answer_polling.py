@@ -713,3 +713,25 @@ def test_high_risk_task_opens_the_issue_waits_and_continues_on_the_owner_pass(
     assert update["next_step"] == "implement"
     assert update["approved_plan"] == waiting["plan"]
     assert owner_reviews(engine) == [(1, Verdict.PASS, [], None)]
+
+
+def test_the_gate_finds_a_task_row_added_after_it_was_made(
+    config: FactoryConfig,  # noqa: F811  (the chain's fixture)
+    engine: Engine,
+) -> None:
+    """A rebuild round's fix task gets its row after the run's gate exists (0137)."""
+    run_id = uuid.uuid4()
+    with sessionmaker(engine)() as session, session.begin():
+        task = TaskRow(
+            story=StoryRow(run=RunRow(id=run_id), jira_key=STORY, title="s"),
+            jira_key=f"{STORY}-R1",
+            title="fix",
+            risk=Risk.HIGH,
+        )
+        session.add(task)
+        session.flush()
+        expected = task.id
+    gate = PlanApprovalGate(config, sessionmaker(engine), str(run_id), {})
+    assert gate.task_id(f"{STORY}-R1") == expected
+    with pytest.raises(KeyError, match="no task"):
+        gate.task_id(f"{STORY}-R2")

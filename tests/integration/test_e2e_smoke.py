@@ -88,7 +88,7 @@ from factory.graph.state import (
     validate_run_state,
 )
 from factory.graph.story_order import active_story
-from factory.graph.worktree import create_worktree, ensure_app_clone, snapshot_pack
+from factory.graph.worktree import ensure_app_clone, snapshot_pack
 from factory.jira.importer import read_run_plan
 from factory.jira.plan_loader import Task, load_plan_from_recording
 from factory.jira.tracker import JiraProgress
@@ -96,6 +96,7 @@ from factory.observability.events import EventContext, EventObserver, database_e
 from factory.observability.tracing import Tracing, traced_stage_nodes
 from factory.records.schema import session_name
 from factory.records.sink import database_handoff_lookup, database_record_sink
+from factory.release.rebuild import story_worktree
 from factory.rpi.implement import database_commit_sink
 from factory.rpi.nodes import (
     OwnerApproval,
@@ -412,6 +413,8 @@ class SmokeFactory:
         plan = {t.key: t for t in load_plan_from_recording(self.config.jira).tasks}
         run_plan = read_run_plan(self.config, state["run_id"])
         drifted = set(run_plan.drifted_tasks()) if run_plan is not None else set()
+        if run_plan is not None:  # rebuild rounds' fix tasks (decision 0137)
+            plan.update({t.key: t for t in run_plan.rebuild})
         stories: dict[str, StoryState] = {}
         tasks: dict[str, TaskState] = {}
         ensure_app_clone(self.config)
@@ -426,7 +429,8 @@ class SmokeFactory:
                 # must not start them without tests (FT-01 run 8, d427f319).
                 continue
             summary = next(s.summary for s in _plan_stories(self.config) if s.key == story_key)
-            worktree = create_worktree(state["run_id"], story_key, self.config, summary=summary)
+            # On a rebuild round's -r<n> branch while the round is open (decision 0137).
+            worktree = story_worktree(self.config, state["run_id"], story_key, summary=summary)
             runner = self.make_runner(story_key, worktree)
             current = {k: state["tasks"][k] for k in story["task_keys"]}
             with self.story_span(state["run_id"], story_key):

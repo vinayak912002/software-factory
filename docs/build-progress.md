@@ -6,12 +6,37 @@
 | E1 | Done | 16 of 16 |
 | E2 | Done | 13 of 13 |
 | E3 | Done | 13 of 13 |
-| E4 | In progress | 8 of 13 |
+| E4 | In progress | 9 of 13 |
 | E5 | Not started | 0 of 9 |
 
-Next task: E4-S2-T5
+Next task: E4-S4-T2
 
 ---
+
+## 2026-11-30 · E4-S2-T5 · Rebuild fix task, second PR, and re-verifying (0137) · Done
+
+- **Commit:** "E4-S2-T5: a rebuild round's fix task merges through its own PR (0137)".
+- **Session start:** the repository matched the log (clean, `59ac5e7`).
+- **Built** (mechanics in decision 0137's second addendum, flag if wrong):
+  - A new rebuild round adds its fix task `<story>-R<n>` to `plan.json`'s new `rebuild` list (`jira.importer.add_rebuild_task`), with a `pending` row. It has no Jira issue, and the recording, its hash, and `plan/plan.md` are untouched. `rebuild_update` joins it to the story and drops the first PR's review and link.
+  - The fix task's bundles carry `rebuild: {round, acs}`. A session that changes no plan file is a failed try. A baseline where every test passes stops `STUCK-POLICY` (`limit: rebuild_test_passes`).
+  - Stages 4 to 6 and the harnesses' stage 5 work on the round's `-r<n>` branch while its PR is not merged (`rebuild.current_round`, `story_worktree`). The second PR is `github/prs/<story>-r<n>.json`. The merge gate and traceability use `RunPlan.full_plan()`, and evidence uses each story's newest PR and lists the rounds.
+  - Supporting changes: session names accept `-R<n>`; the Jira tracker skips the fix task's events; `PlanApprovalGate` finds a task row added after it was made.
+  - FT-01 input-pack harness: `reopen=True` plus `rebuild_update`; a rebuild escalation is answered, then the run resumes at `staging`.
+  - User manual §8.4a and the file layout; `CLAUDE.md`.
+- **Done-when checks:**
+  - `uv run pytest tests/fault_injection/test_hidden_scenarios.py` → 4 passed.
+    - With BR-02's check removed on `main`, HS-02 fails, and the story is rebuilt once: stage-4 writer and reviewer, then the `SMOKE-2-R1` chain (its baseline failed), then a second code review. It is merged through `SMOKE-2-r1`, and HS-02 passes on the new `main`.
+    - The comment-only fix passes its tests, fails HS-02 again, and escalates `rebuild_rounds` once. No round 2 is planned.
+  - The full unit and fault suites: see Checks.
+- **Checks:** unit + fault suites: 2139 passed, 2 skipped (the opt-in real-agent tests). `ruff check src/`, `ruff format --check src/`, and strict `mypy src/` are clean. Strict mypy on the changed test files reports only the old `test_e2e_smoke.py` error. Smoke integration files `test_smoke_full_build.py` + `test_e2e_smoke.py`: 16 passed, 2 skipped, and 1 failed, the old `test_smoke_run_completes_stages_0_to_5` (`KeyError` on the SMOKE-3 researcher's record).
+- **Notes for the next session:**
+  - **Next: E4-S4-T2,** items 6–9 of the agreed order: trim the release summarizer's bundle; rebuild the images (`src/` changed); `factory check --holdout-coverage` three times; run 9, fresh.
+  - **Do not start run 9 until the owner says so.**
+  - The FT-01 input-pack harness's rebuild path (`answer_rebuild`, `rebuild_update`) has not run with real agents yet; run 9 is its first use.
+  - Still open: a killed stage-4 writer leaves uncommitted edits; the smoke stages 0–5 failure; the `test_e2e_smoke.py:1241` mypy error (was line 1237); BR-27 has no AC (owner); delete `D:\docker-backup\docker_data.vhdx` after run 9.
+  - Never rebuild the images while a factory process is running.
+
 
 ## 2026-11-30 · E4-S4-T2 · FT-01's final check reads ACs, not the "no AC" BR rows (0140) · In progress
 

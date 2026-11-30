@@ -42,8 +42,10 @@ from typing import Any, Final, Literal
 from factory.agents.guard_checks import DEFAULT_TEST_PATHS, matches_entries
 from factory.jira.plan_loader import JiraPlan, Task
 
-#: A Jira issue key at the start of a commit subject, e.g. ``SMOKE-3`` in ``SMOKE-3 T1: x``.
-_LEADING_KEY: Final = re.compile(r"([A-Z][A-Z0-9_]*-[0-9]+)(?![A-Za-z0-9_-])")
+#: A Jira issue key at the start of a commit subject, e.g. ``SMOKE-3`` in ``SMOKE-3 T1: x``,
+#: or a rebuild round's fix task, ``SMOKE-2-R1`` (decision 0137; in the plan only when it is
+#: given ``RunPlan.full_plan()``).
+_LEADING_KEY: Final = re.compile(r"([A-Z][A-Z0-9_]*-[0-9]+(?:-R[1-9][0-9]*)?)(?![A-Za-z0-9_-])")
 #: An owner decision record, ``docs/decisions/<escalation-id>.md`` (decision 0057).
 _DECISION_FILE: Final = re.compile(
     r"docs/decisions/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.md"

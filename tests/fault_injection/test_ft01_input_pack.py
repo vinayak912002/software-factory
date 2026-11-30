@@ -101,12 +101,18 @@ from factory.graph.builder import build_graph
 from factory.graph.nodes import Node, make_review_tests_node
 from factory.graph.state import RunState, Stage, new_run_state, validate_run_state
 from factory.graph.worktree import snapshot_holdout, snapshot_pack
+from factory.jira.importer import read_run_plan
 from factory.jira.plan_loader import Task, load_plan_from_recording
 from factory.observability.events import EventContext, database_event_sink
 from factory.observability.tracing import Tracing
 from factory.records.sink import database_record_sink
 from factory.release.evidence import evidence_dir
 from factory.release.gate import make_evidence_gate_node, release_escalation_id
+from factory.release.rebuild import (
+    answer_rebuild_escalation,
+    rebuild_escalation_id,
+    rebuild_update,
+)
 from factory.release.staging import StagingError, deploy_to_staging, stop_staging_service
 from factory.release.summary import SUMMARY_TASK, SessionSummarizer, summary_policy
 from factory.release.verifier import (
@@ -410,15 +416,18 @@ class InputPackFactory(RealAgentFactory):
                 self.session_factory,
                 label=label,
                 on_event=sink,
-                # Decision 0132 (owner): failed scenarios go to the release gate as
-                # evidence; the owner reopens stories there. A reopened story has no
-                # build work yet.
-                reopen=False,
+                # Decision 0137: failed scenarios plan one rebuild round per story (tests
+                # first, then a fix task), and a second failure escalates.
+                reopen=True,
             )
         except ScenarioUnavailableError as exc:
             raise Stage7Error(SCENARIOS_STEP, exc.stop_code, str(exc)) from exc
         print(f"hidden scenarios passed: {report.passed}; {report.failures}", flush=True)
-        return {"reopened": []}
+        if report.rebuild is None:
+            return {"reopened": []}
+        rounds = [f"{r.task_key} ({', '.join(a.id for a in r.acs)})" for r in report.rebuild.rounds]
+        print(f"rebuild rounds: {rounds or 'none'}", flush=True)
+        return dict(rebuild_update(state, report.rebuild))
 
     def answer_stage7(self, run_id: str, stop: Stage7Error) -> None:
         """Open (or reuse) the stop's issue, wait for the owner's answer, record it."""
@@ -642,6 +651,14 @@ def drive(graph: Any, factory: InputPackFactory, run_id: str) -> RunState:
                 graph.invoke(Command(goto="build", update={"status": "running"}), thread)
                 continue
             stories = open_story_escalations(factory, run_id)
+            rebuilds = [(i, k) for i, k in stories if i == rebuild_escalation_id(run_id, k)]
+            if rebuilds:
+                # Rebuild rounds used up (decision 0137): the answer lets stage 7 go on.
+                update = answer_rebuild(factory, state, rebuilds)
+                graph.invoke(
+                    Command(goto="staging", update={"status": "running", **update}), thread
+                )
+                continue
             if stories:
                 update = answer_story(factory, state, stories)
                 graph.invoke(Command(goto="tests", update={"status": "running", **update}), thread)
@@ -757,6 +774,47 @@ def answer_story(
     return {"stories": stories}
 
 
+def answer_rebuild(
+    factory: InputPackFactory, state: RunState, escalated: list[tuple[str, str]]
+) -> dict[str, Any]:
+    """Wait for the owner's answer on each rebuild escalation, then record it (0137)."""
+    config, run_id = factory.config, state["run_id"]
+    stories: dict[str, Any] = {}
+    for escalation_id, story_key in escalated:
+        path = escalation_issue_path(config, run_id, escalation_id)
+        if not path.is_file():
+            with factory.session_factory() as db:
+                row = db.get(Escalation, uuid.UUID(escalation_id))
+                assert row is not None and row.stop_code is not None
+                code, reason = row.stop_code, row.question or "rebuild rounds used up"
+            factory.story_issue(
+                EscalationRequest(
+                    escalation_id=escalation_id,
+                    run_id=run_id,
+                    story_key=story_key,
+                    task_key="",
+                    step="rebuild",
+                    code=code,
+                    reason=reason,
+                    detector="retry_limit",
+                    details={},
+                    question_id=None,
+                )
+            )
+        issue = json.loads(path.read_text(encoding="utf-8"))
+        where = where_to_answer(config, path, "Answer: <your answer>")
+        print(f"\n*** ESCALATION NEEDS AN ANSWER: {issue['title']}\n*** {where}\n", flush=True)
+        while (found := check_issue(path, config).answer) is None:
+            time.sleep(APPROVAL_POLL_SECONDS)
+        print(answer_received(story_key, found), flush=True)
+        answer_rebuild_escalation(
+            config, factory.session_factory, run_id, story_key, found.text, author=found.author
+        )
+        print(f"answered {story_key}'s rebuild escalation; stage 7 runs again", flush=True)
+        stories[story_key] = {**state["stories"][story_key], "status": "done"}
+    return {"stories": stories}
+
+
 def open_task_escalations(factory: InputPackFactory, run_id: str) -> list[tuple[str, str]]:
     """``(escalation id, task key)`` of the run's open task escalations, oldest first."""
     with factory.session_factory() as db:
@@ -786,6 +844,9 @@ def answer_and_resume(
     goto = "build"
     config, run_id = factory.config, state["run_id"]
     plan = {t.key: t for t in load_plan_from_recording(config.jira).tasks}
+    run_plan = read_run_plan(config, run_id)
+    if run_plan is not None:  # rebuild rounds' fix tasks (decision 0137)
+        plan.update({t.key: t for t in run_plan.rebuild})
     snapshot = snapshot_pack(config.pack_path, config)
     stories: dict[str, Any] = {}
     tasks: dict[str, Any] = {}

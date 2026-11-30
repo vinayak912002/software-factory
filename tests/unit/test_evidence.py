@@ -56,6 +56,7 @@ from factory.release.evidence import (
     evidence_dir,
     label_summary,
     merge_log_path,
+    render_markdown,
     traceability_table,
 )
 from factory.release.pr import create_story_pr
@@ -522,3 +523,48 @@ def test_table_marks_failing_missing_and_unplanned_requirements(
     # No story ran: every AC is still listed, as missing.
     empty = traceability_table(index, run_plan.plan, [], {}, None)
     assert {r["result"] for r in empty} == {"missing"}
+
+
+# --- rebuild rounds (E4-S2-T5, decision 0137) -------------------------------------------
+
+
+def test_a_rebuilt_story_uses_its_newest_pull_request_and_lists_the_round(
+    config: FactoryConfig, session_factory: sessionmaker[Session], index: SpecIndex, run_id: str
+) -> None:
+    from factory.release.pr import pr_path, read_pr
+    from factory.release.rebuild import RebuildAc, RebuildRound, round_path
+
+    released(config, session_factory, index, run_id)
+    found = RebuildRound(STORY, 1, (RebuildAc("AC-001", "crashed"),), "abc", ("HS-01",))
+    _write(round_path(config, run_id, STORY, 1), found.to_json())
+    first = read_pr(config, run_id, STORY)
+    assert first is not None
+    second = {**first, "id": f"{STORY}-r1", "merged": False, "merge_commit": None}
+    _write(pr_path(config, run_id, f"{STORY}-r1"), second)
+
+    # Open: the story's newest pull request is not merged yet.
+    with pytest.raises(EvidenceError, match="pull request not merged"):
+        _collect(config, session_factory, run_id)
+
+    _write(
+        pr_path(config, run_id, f"{STORY}-r1"),
+        {**second, "merged": True, "merge_commit": "f" * 40},
+    )
+    facts = _collect(config, session_factory, run_id).facts
+    [story] = facts["stories"]
+    assert story["pull_request"] == f"{STORY}-r1" and story["merge_commit"] == "f" * 40
+    assert f"files/prs/{STORY}-r1.json" in [f["path"] for f in facts["files"]]
+    assert facts["rebuild_rounds"] == [
+        {
+            "story": STORY,
+            "round": 1,
+            "task": f"{STORY}-R1",
+            "report": "abc",
+            "acs": [{"id": "AC-001", "category": "crashed"}],
+            "merged": True,
+            "merge_commit": "f" * 40,
+        }
+    ]
+    assert "HS-01" not in json.dumps(facts["rebuild_rounds"])
+    markdown = render_markdown({**facts, "summary": {"text": f"{SUMMARY_LABEL} x"}})
+    assert f"| {STORY} | 1 | {STORY}-R1 | abc | AC-001 (crashed) |" in markdown

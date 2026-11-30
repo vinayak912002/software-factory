@@ -13,6 +13,7 @@ import subprocess
 import sys
 import uuid
 from collections.abc import Callable, Iterator
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -57,8 +58,10 @@ from factory.db.models import Task as TaskRow
 from factory.escalation.stop_codes import from_guard_blocks
 from factory.graph.builder import compile_rpi_graph
 from factory.graph.worktree import head_commit
+from factory.jira.plan_loader import Task
 from factory.observability.events import EventContext, database_event_sink
 from factory.records.schema import SessionRecord, session_name
+from factory.release.rebuild import RebuildAc, RebuildRound, round_path
 from factory.rpi.implement import (
     COMMIT_EVENT,
     IMPLEMENT_TOOL_NAMES,
@@ -75,6 +78,7 @@ from factory.rpi.implement import (
 from factory.rpi.nodes import (
     ALREADY_SATISFIED_EVENT,
     NO_CHANGE_EVENT,
+    REBUILD_TEST_PASSES_LIMIT,
     RpiContext,
     RpiState,
     make_rpi_nodes,
@@ -124,7 +128,9 @@ class Impl:
         outcomes: list[str] | None = None,
         during: During | None = None,
         commit_tasks: bool = True,
+        task: Task | None = None,
     ) -> None:
+        self.task = task or make_task()
         self.config = config
         self.db = db
         self.worktree, snapshot = dirs
@@ -142,7 +148,7 @@ class Impl:
         self.ctx = RpiContext(
             config=config,
             index=index,
-            task=make_task(),
+            task=self.task,
             runner=self,
             worktree=self.worktree,
             pack_snapshot=snapshot,
@@ -173,7 +179,7 @@ class Impl:
         return result
 
     def start(self) -> RpiState:
-        state = new_rpi_state(RUN_ID, STORY, KEY)
+        state = new_rpi_state(RUN_ID, STORY, self.task.key)
         return validate_rpi_state(self.graph.invoke(state, self.thread))
 
     def before(self, step: str) -> RpiState:
@@ -184,7 +190,7 @@ class Impl:
         raise AssertionError(f"the chain never reached {step}")
 
     def rpi_dir(self) -> Path:
-        return self.config.rpi_dir(RUN_ID, STORY, KEY)
+        return self.config.rpi_dir(RUN_ID, STORY, self.task.key)
 
     def commit_sha(self) -> str | None:
         with self.db() as session:
@@ -257,7 +263,10 @@ def db(engine: Engine) -> sessionmaker[Session]:
     make = sessionmaker(engine)
     with make() as session, session.begin():
         story = StoryRow(run=RunRow(id=uuid.UUID(RUN_ID)), jira_key=STORY, title="Cache")
-        story.tasks = [TaskRow(jira_key=KEY, title="Expire cached pages", risk=Risk.LOW)]
+        story.tasks = [
+            TaskRow(jira_key=KEY, title="Expire cached pages", risk=Risk.LOW),
+            TaskRow(jira_key=REBUILD_KEY, title="Fix after an independent check", risk=Risk.LOW),
+        ]
         session.add(story)
     return make
 
@@ -679,6 +688,80 @@ def test_no_change_with_failing_tests_goes_up_the_ladder(
     assert NO_CHANGE_EVENT in kinds and ALREADY_SATISFIED_EVENT not in kinds
 
 
+# --- a rebuild round's fix task (E4-S2-T5, decision 0137) ---------------------------------
+
+REBUILD_KEY = f"{STORY}-R1"
+
+
+def rebuild_impl(
+    config: FactoryConfig,
+    index: SpecIndex,
+    dirs: tuple[Path, Path],
+    db: sessionmaker[Session],
+    *implements: SessionResult | FakeSession,
+    outcomes: list[str] | None = None,
+) -> Impl:
+    """The chain of ``<story>-R1``, with its round file (AC-001, ``wrong output``)."""
+    found = RebuildRound(STORY, 1, (RebuildAc("AC-001", "wrong output"),), "r1", ("HS-01",))
+    path = round_path(config, RUN_ID, STORY, 1)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(found.to_json()), encoding="utf-8")
+    task = replace(
+        make_task(), key=REBUILD_KEY, id="rebuild-1", summary="Fix after an independent check"
+    )
+    scripted = {(REBUILD_KEY, role, n): s for (_key, role, n), s in script(*implements).items()}
+    return Impl(config, index, dirs, scripted, db, outcomes=outcomes, task=task)
+
+
+def test_a_rebuild_tasks_bundles_carry_the_round_and_nothing_else(
+    config: FactoryConfig, index: SpecIndex, dirs: tuple[Path, Path], db: sessionmaker[Session]
+) -> None:
+    impl = rebuild_impl(config, index, dirs, db, edit("// expiry\n"))
+    final = impl.start()
+    assert final["status"] == "done", final["stop_reason"]
+    assert impl.commits and impl.commits[0].task_key == REBUILD_KEY
+    subject = log(impl.worktree, "-1", "--format=%s")[0]
+    assert subject.startswith(f"{REBUILD_KEY} rebuild-1: ")
+    bundles = [call.bundle for call in impl.fake.calls]
+    for bundle in bundles:
+        assert bundle is not None
+        assert bundle["rebuild"] == {
+            "round": 1,
+            "acs": [{"id": "AC-001", "category": "wrong output"}],
+        }
+        assert "HS-01" not in json.dumps(bundle)
+    # Keys in order: the task, then the round (decision 0113's order).
+    assert bundles[0] is not None
+    keys = list(bundles[0])
+    assert keys.index("rebuild") == keys.index("task") + 1
+
+
+def test_a_rebuild_task_that_changes_nothing_fails_the_try(
+    config: FactoryConfig, index: SpecIndex, dirs: tuple[Path, Path], db: sessionmaker[Session]
+) -> None:
+    """No "already satisfied" for a rebuild task: its tests passed while a check failed."""
+    impl = rebuild_impl(config, index, dirs, db, done(), done(), done())
+    final = impl.start()
+    assert final["status"] == "escalated"
+    assert final["stop_code"] == StopCode.RETRY_LIMIT.value
+    assert final["test_runs"] == 0  # no test run follows a session that changed nothing
+    assert impl.kinds().count(NO_CHANGE_EVENT) == 3
+    assert ALREADY_SATISFIED_EVENT not in impl.kinds()
+    assert impl.commits == []
+
+
+def test_a_rebuild_task_whose_tests_pass_before_the_fix_stops_with_policy(
+    config: FactoryConfig, index: SpecIndex, dirs: tuple[Path, Path], db: sessionmaker[Session]
+) -> None:
+    impl = rebuild_impl(config, index, dirs, db, edit("// expiry\n"), outcomes=["pass"])
+    final = impl.start()
+    assert final["status"] == "escalated"
+    assert final["stop_code"] == StopCode.POLICY.value
+    assert final["stop_details"]["limit"] == REBUILD_TEST_PASSES_LIMIT
+    assert final["stop_details"]["ac_ids"] == ["AC-001"]
+    assert impl.fake.calls == []  # stopped before research
+
+
 def test_the_commit_is_repeat_safe(
     config: FactoryConfig, index: SpecIndex, dirs: tuple[Path, Path], db: sessionmaker[Session]
 ) -> None:
@@ -783,6 +866,9 @@ def test_the_commit_sink_needs_the_task_row(db: sessionmaker[Session]) -> None:
     sink(TaskCommit(RUN_ID, STORY, KEY, 1, "a" * 40))
     sink(TaskCommit(RUN_ID, STORY, KEY, 1, "a" * 40))  # again: no change
     with db() as session:
-        assert session.scalars(select(TaskRow.commit_sha)).one() == "a" * 40
+        assert (
+            session.scalars(select(TaskRow.commit_sha).where(TaskRow.jira_key == KEY)).one()
+            == "a" * 40
+        )
     with pytest.raises(ImplementError, match="no task row PROJ-9"):
         sink(TaskCommit(RUN_ID, STORY, "PROJ-9", 1, "b" * 40))

@@ -485,7 +485,13 @@ A story's locked tests can pass while a hidden scenario linked to it fails. So a
 2. Each story gets **one rebuild round**, `runs/<run>/rebuild/<story>/round-1.json`. It holds the round's ACs and categories, the hidden-scenario report it came from, and the HS IDs (for you only: nothing passes them to a builder). The story goes to `needs_rebuild`.
 3. The factory reopens the story's locked tests itself (`tests/<story>/reopen-<n>.json`, author `factory`; the old lock kept as `lock-<n>.superseded.json`), with one finding per failed AC: "An independent check of AC-xxx failed (<category>). Add or change a test for AC-xxx that the current code fails…".
 4. The run goes back to stage 4 for that story, on a new branch `story/<id>-<slug>-r1` from the default branch: the test writer adds the test, a fresh reviewer must approve it, and it is locked again. The usual rewrite limit applies.
-5. A fix task `<story>-R1` then makes the test pass, through its own PR, and staging and the hidden scenarios run again (E4-S2-T5, not built yet).
+5. A fix task `<story>-R1` then runs the normal RPI chain on that branch (decision 0137, E4-S2-T5):
+   - It is in the run's `plan/plan.json` under `rebuild`, not in Jira: the recording, its hash, and `plan/plan.md` are untouched, and Jira gets no status change for it. Its ACs are the round's, its BRs those of the story's tasks that carry them, its files every file of the story's tasks, its tests the ACs' plain tags (`@AC-xxx`). Its risk is the highest of the tasks that carry those ACs, so a high-risk fix still asks for your plan approval (`<story>-R1.plan-<n>`).
+   - Every bundle of the task has `rebuild: {round, acs: [{id, category}]}`, never an HS ID or scenario words.
+   - Its first test run (the baseline, before any fix) must fail: if every test passes, the new test does not show the failure, and the task stops `STUCK-POLICY` with `limit: rebuild_test_passes`.
+   - An implementation session that changes no plan file is a failed try (no "already satisfied"); three in a row give `STUCK-RETRY-LIMIT`.
+   - Stage 6 reviews the round's branch and opens a second PR, `github/prs/<story>-r1.json`, with the usual review, fix rounds, merge gate, and traceability (commit subjects may start with `<story>-R1`).
+6. After the merge, staging deploys the new default branch and the hidden scenarios run again under the new commit's label. The guard applies to that report: a scenario still failing gives the escalation below. The evidence pack uses each story's newest PR and lists the rebuild rounds.
 
 The same report twice changes nothing. **One round per story:** if an AC of a rebuilt story still fails a scenario afterwards, no second round is planned. The story escalates once, `STUCK-RETRY-LIMIT` with `limit: rebuild_rounds`; the issue lists the rounds and the categories, never scenario text, and the run stops at staging until you answer (section 9.4). An escalated story is never rebuilt.
 
@@ -621,6 +627,7 @@ The factory repository never holds generated app code or run output. The app liv
     reports/hidden-scenarios/       <label>.json per hidden-scenario run: each HS ID, expected, actual, passed; reopened stories
     reports/evidence/               the evidence pack: pack.json, evidence.md, files/ (copies of its sources)
     rebuild/<story>/round-<n>.json  each rebuild round from failed hidden scenarios: ACs, categories, report, HS IDs
+    plan/plan.json "rebuild"        the rebuild rounds' fix tasks (<story>-R<n>), which have no Jira issue
     staging/checkout/               the merged app, checked out for the staging steps
     release/release-<n>.json        each go/no-go round's recorded answer and outcome
     release/summary/                the evidence summary sessions' bundles and results

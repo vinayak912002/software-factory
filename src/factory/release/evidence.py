@@ -57,7 +57,7 @@ from factory.config import FactoryConfig
 from factory.db.models import Decision, Escalation, Run, Story, Task
 from factory.graph.worktree import WorkspaceError, commit_paths
 from factory.observability.events import EventSink
-from factory.release.pr import PrError, read_pr
+from factory.release.pr import PrError, latest_pr, pr_path, read_pr
 from factory.release.staging import StagingError, current_deploy, read_deploy
 from factory.release.verifier import (
     HoldoutError,
@@ -444,7 +444,8 @@ def collect_evidence(
     if run_plan is not None:
         for story in run_plan.plan.stories:
             try:
-                pr = read_pr(config, run_id, story.key)
+                # The newest pull request: a rebuild round's, once it exists (0137).
+                pr = latest_pr(config, run_id, story.key)
             except PrError as exc:
                 missing.append(f"{story.key}: {exc}")
                 continue
@@ -458,10 +459,11 @@ def collect_evidence(
             if not isinstance(gate, Mapping):
                 missing.append(f"{story.key}: pull request has no merge gate")
                 continue
-            source = config.runs_dir(run_id) / "github" / "prs" / f"{story.key}.json"
-            files.append(EvidenceFile(f"prs/{story.key}.json", source))
+            ident = str(pr.get("id") or story.key)
+            source = pr_path(config, run_id, ident)
+            files.append(EvidenceFile(f"prs/{ident}.json", source))
             head = str(gate.get("head") or pr.get("head_sha") or "")
-            for task in run_plan.plan.tasks_of(story.key):
+            for task in run_plan.story_tasks(story.key):
                 log = merge_log_path(config, run_id, story.key, task.key, head)
                 found = log.is_file()
                 if found:
@@ -473,6 +475,7 @@ def collect_evidence(
                 {
                     "key": story.key,
                     "summary": story.summary,
+                    "pull_request": ident,
                     "branch": pr.get("head"),
                     "head": head,
                     "merge_commit": pr.get("merge_commit"),
@@ -499,7 +502,7 @@ def collect_evidence(
 
     decisions, escalations = _history(db_session, run_uuid)
     spec = index if index is not None else _spec_index(config, run.pack_sha)
-    table = traceability_table(spec, run_plan.plan, stories, hs_map, scenarios)
+    table = traceability_table(spec, run_plan.full_plan(), stories, hs_map, scenarios)
     tests_passed = all(r == "pass" for s in stories for r in s["tests"].values())
     facts: dict[str, Any] = {
         "format": EVIDENCE_FORMAT,
@@ -522,6 +525,7 @@ def collect_evidence(
         "stories": stories,
         "test_logs": test_logs,
         "traceability": table,
+        "rebuild_rounds": _rebuild_rounds(config, run_id, run_plan),
         "decisions": decisions,
         "escalations": escalations,
         "files": [
@@ -534,6 +538,29 @@ def collect_evidence(
         ],
     }
     return Evidence(run_id, facts, tuple(files))
+
+
+def _rebuild_rounds(config: FactoryConfig, run_id: str, run_plan: Any) -> list[dict[str, Any]]:
+    """Each story's rebuild rounds (decision 0137): the round, its fix task, the report it
+    came from, the failed ACs and their categories, and its pull request's merge."""
+    from factory.release.rebuild import read_rounds, rebuild_pr_id
+
+    out: list[dict[str, Any]] = []
+    for story in run_plan.plan.stories:
+        for found in read_rounds(config, run_id, story.key):
+            pr = read_pr(config, run_id, rebuild_pr_id(story.key, found.number))
+            out.append(
+                {
+                    "story": story.key,
+                    "round": found.number,
+                    "task": found.task_key,
+                    "report": found.report,
+                    "acs": [a.to_json() for a in found.acs],
+                    "merged": bool(pr and pr.get("merged") is True),
+                    "merge_commit": (pr or {}).get("merge_commit"),
+                }
+            )
+    return out
 
 
 # --- summary ----------------------------------------------------------------------------
@@ -643,6 +670,18 @@ def render_markdown(data: Mapping[str, Any]) -> str:
             f"| {_cell(s['key'])} | `{_cell(s['merge_commit'])}` | {_cell(s['review_round'])}"
             f" | {'ok' if s['gate_ok'] else 'not ok'} | {passed} of {len(results)} passed |"
         )
+    lines += ["", "## Rebuild rounds", ""]
+    if data.get("rebuild_rounds"):
+        lines += ["| Story | Round | Task | Report | Failed ACs | Merge commit |"]
+        lines.append("|---|---|---|---|---|---|")
+        for r in data["rebuild_rounds"]:
+            acs = [f"{a['id']} ({a['category']})" for a in r["acs"]]
+            lines.append(
+                f"| {_cell(r['story'])} | {r['round']} | {_cell(r['task'])} | {_cell(r['report'])}"
+                f" | {_cell(acs)} | `{_cell(r['merge_commit'])}` |"
+            )
+    else:
+        lines.append("None.")
     lines += ["", "## Staging deploys", "", "| Deploy | Status | Commit | Digest | Failed |"]
     lines.append("|---|---|---|---|---|")
     for d in data["staging"]["deploys"]:

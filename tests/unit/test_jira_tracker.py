@@ -541,3 +541,13 @@ def test_run_level_events_reach_the_observer_without_keys(
         sessionmaker(engine), EventContext(rows.run_id), "run_started", "", {}, observer=seen.append
     )
     assert (seen[0].story_key, seen[0].task_key) == (None, None)
+
+
+def test_a_rebuild_tasks_events_change_nothing_in_jira(
+    config: FactoryConfig, progress: JiraProgress
+) -> None:
+    """A rebuild round's fix task ``<story>-R<n>`` has no Jira issue (decision 0137)."""
+    fix = f"{STORY}-R1"
+    assert progress(started("research", task=fix)) == []
+    assert progress(ev("rpi_task_done", task=fix, step="test_run")) == []
+    assert not (jira_dir(config, RUN) / "changes.jsonl").exists()

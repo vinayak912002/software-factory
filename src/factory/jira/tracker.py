@@ -46,7 +46,7 @@ from pathlib import Path
 from typing import Any, Final, Literal, Protocol
 
 from factory.config import FactoryConfig
-from factory.jira.plan_loader import JiraPlan
+from factory.jira.plan_loader import JiraPlan, parse_rebuild_task_key
 from factory.observability.events import RecordedEvent
 
 JIRA_DIR: Final = "jira"
@@ -498,6 +498,8 @@ class JiraProgress:
         own = story_event_change(event)
         if own is not None:
             return [own] if self.tracker.write(own) else []
+        if event.task_key is not None and parse_rebuild_task_key(event.task_key) is not None:
+            return []  # a rebuild round's fix task has no Jira issue (decision 0137)
         change = task_change(event, self.links)
         if change is None:
             return []

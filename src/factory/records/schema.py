@@ -49,6 +49,8 @@ NO_TASK = "-"
 _TRIMMED = "trimmed"
 
 _JIRA_KEY = re.compile(r"[A-Z][A-Z0-9_]*-[1-9]\d*")
+#: A task: a Jira key, or a rebuild round's fix task ``<story>-R<n>`` (decision 0137).
+_TASK_KEY = re.compile(r"[A-Z][A-Z0-9_]*-[1-9]\d*(?:-R[1-9]\d*)?")
 _SHA = re.compile(r"[0-9a-f]{40}")
 _TEST_TAG = re.compile(r"@AC-\d+(?::[a-z0-9-]+)?")
 
@@ -118,7 +120,7 @@ def parse_session(text: str) -> SessionName:
         raise SessionNameError(f"session {text!r}: run must be written as {str(run_id)!r}")
     if not _JIRA_KEY.fullmatch(story):
         raise SessionNameError(f"session {text!r}: story {story!r} is not a Jira key")
-    if task != NO_TASK and not _JIRA_KEY.fullmatch(task):
+    if task != NO_TASK and not _TASK_KEY.fullmatch(task):
         raise SessionNameError(f"session {text!r}: task {task!r} is not a Jira key or {NO_TASK!r}")
     try:
         role_value = Role(role)

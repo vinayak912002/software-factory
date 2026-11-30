@@ -178,9 +178,9 @@ def make_import_plan_node(
                 stories[story.key] = {
                     "jira_key": story.key,
                     "status": rows.stories[story.key].status.value,
-                    "task_keys": [t.key for t in run_plan.plan.tasks_of(story.key)],
+                    "task_keys": [t.key for t in run_plan.story_tasks(story.key)],
                 }
-            for task in run_plan.plan.tasks:
+            for task in (*run_plan.plan.tasks, *run_plan.rebuild):
                 row = rows.tasks[task.key]
                 tasks[task.key] = {
                     "jira_key": task.key,
@@ -333,14 +333,16 @@ class _StorySetup:
             yield spec, current, worktree
 
     def rebuild_round(self, run_id: str, story_key: str, story: StoryState) -> int | None:
-        """The story's rebuild round while it is ``needs_rebuild`` (decision 0137), else
-        ``None``. A rebuilt story's tests go on a new ``-r<n>`` branch from the default
-        branch; a no-go reopen (decision 0091) plans no round and keeps the old branch."""
-        from factory.release.rebuild import latest_round
+        """The story's rebuild round still being built (decision 0137), else ``None``.
 
-        if story["status"] != "needs_rebuild":
-            return None
-        found = latest_round(self.config, run_id, story_key)
+        A rebuilt story's tests, fix, and pull request go on a new ``-r<n>`` branch from
+        the default branch. Once the round's pull request is merged the round is over, so
+        a later no-go reopen (decision 0091), which plans no round, never picks it again
+        (``factory.release.rebuild.current_round``).
+        """
+        from factory.release.rebuild import current_round
+
+        found = current_round(self.config, run_id, story_key)
         return found.number if found is not None else None
 
     def rel(self, path: Path) -> str:
@@ -648,8 +650,9 @@ def make_review_code_node(
         round_path,
     )
     from factory.agents.test_writer import StoryTestSpec
-    from factory.graph.worktree import create_worktree, ensure_app_clone, head_commit
+    from factory.graph.worktree import ensure_app_clone, head_commit
     from factory.jira.importer import read_run_plan
+    from factory.release.rebuild import story_worktree
 
     setup = _StorySetup(config, session_factory, index, on_record, on_event)
 
@@ -666,7 +669,7 @@ def make_review_code_node(
             if current is None or current["status"] in _NO_TESTS or not ready(state, story.key):
                 continue
             ensure_app_clone(config)
-            worktree = create_worktree(run_id, story.key, config, summary=story.summary)
+            worktree = story_worktree(config, run_id, story.key, summary=story.summary)
             spec = StoryTestSpec.from_plan(run_plan.plan, story.key, setup.spec_index())
             round_no = review_round_for(config, run_id, story.key, head_commit(worktree))
             events = setup.story_events(run_id, story.key)
@@ -751,8 +754,9 @@ def make_fix_node(
         round_path,
     )
     from factory.agents.test_writer import StoryTestSpec
-    from factory.graph.worktree import create_worktree, ensure_app_clone
+    from factory.graph.worktree import ensure_app_clone
     from factory.jira.importer import read_run_plan
+    from factory.release.rebuild import story_worktree
 
     setup = _StorySetup(config, session_factory, index, on_record, on_event)
 
@@ -777,7 +781,7 @@ def make_fix_node(
             if review is None or review.status != "changes_requested":
                 continue
             ensure_app_clone(config)
-            worktree = create_worktree(run_id, story.key, config, summary=story.summary)
+            worktree = story_worktree(config, run_id, story.key, summary=story.summary)
             spec = StoryTestSpec.from_plan(run_plan.plan, story.key, setup.spec_index())
             events = setup.story_events(run_id, story.key)
             fix = fix_story_code(
@@ -944,7 +948,7 @@ def story_test_runs(
                 label=label,
                 executor=executor,
             ).to_json()
-            for task in run_plan.plan.tasks_of(story_key)
+            for task in run_plan.story_tasks(story_key)
         ]
         suite = run_suite_tests(
             config,
@@ -1006,7 +1010,7 @@ def make_merge_node(
     """
     from factory.db.models import StopCode
     from factory.escalation.stop_codes import EscalationRequest
-    from factory.graph.worktree import create_worktree, ensure_app_clone, head_branch, head_commit
+    from factory.graph.worktree import ensure_app_clone, head_branch, head_commit
     from factory.jira.importer import read_run_plan
     from factory.jira.tracker import STORY_MERGED_EVENT, STORY_PR_OPENED_EVENT
     from factory.records.render import load_story_records, render_story_progress
@@ -1017,9 +1021,11 @@ def make_merge_node(
         cleanup_worktree,
         create_story_pr,
         merge_pr,
+        pr_id,
         pr_link,
         read_pr,
     )
+    from factory.release.rebuild import current_round, story_worktree
 
     setup = _StorySetup(config, session_factory, None, None, on_event)
     runs_for = test_runs if test_runs is not None else story_test_runs(config, executor=executor)
@@ -1042,7 +1048,11 @@ def make_merge_node(
                 continue
             events = setup.story_events(run_id, story.key)
             story_id = setup.story_id(run_id, story.key)
-            saved = read_pr(config, run_id, story.key)
+            # A rebuild round's own pull request while the round is open (decision 0137).
+            found = current_round(config, run_id, story.key)
+            rebuild_round = found.number if found is not None else None
+            ident = pr_id(story.key, rebuild_round)
+            saved = read_pr(config, run_id, ident)
             if saved is not None and saved.get("merged") is True:
                 link = pr_link(config, saved)
                 events(
@@ -1056,23 +1066,24 @@ def make_merge_node(
                 continue
 
             ensure_app_clone(config)
-            worktree = create_worktree(run_id, story.key, config, summary=story.summary)
+            worktree = story_worktree(config, run_id, story.key, summary=story.summary)
             with session_factory() as session:
                 groups = load_story_records(
-                    session, run_id, story.key, [t.key for t in run_plan.plan.tasks_of(story.key)]
+                    session, run_id, story.key, [t.key for t in run_plan.story_tasks(story.key)]
                 )
             write_progress(
                 worktree, story.key, render_story_progress(story.key, story.summary, groups)
             )
             spec = PrSpec.from_plan(
-                run_plan.plan,
+                run_plan.full_plan(),
                 story.key,
                 run_id=run_id,
                 branch=head_branch(worktree),
                 base=config.app_default_branch,
+                rebuild_round=rebuild_round,
             )
             create_story_pr(spec, config, worktree=worktree, repo=repo, push=push)
-            link = pr_link(config, read_pr(config, run_id, story.key) or {})
+            link = pr_link(config, read_pr(config, run_id, ident) or {})
             story_state: StoryState = {**current, "pr_url": link}
             if "pr_url" not in current:
                 events(
@@ -1090,11 +1101,12 @@ def make_merge_node(
                     story.key,
                     config,
                     run_id=run_id,
-                    plan=run_plan.plan,
+                    plan=run_plan.full_plan(),
                     worktree=worktree,
                     test_runs=runs_for(run_id, story.key, worktree),
                     repo=repo,
                     push=push,
+                    rebuild_round=rebuild_round,
                 )
             except MergeConflictError as exc:
                 code, reason = StopCode.CONFLICT, str(exc)

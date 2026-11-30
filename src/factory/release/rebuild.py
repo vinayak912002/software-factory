@@ -31,7 +31,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Final, Literal
+from typing import TYPE_CHECKING, Any, Final, Literal, cast
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
@@ -45,8 +45,8 @@ from factory.observability.events import EventSink
 if TYPE_CHECKING:
     from factory.escalation.resume import RecordedDecision
     from factory.graph.nodes import StageUpdate
-    from factory.graph.state import EscalationRef, RunState, StoryState
-    from factory.jira.plan_loader import JiraPlan
+    from factory.graph.state import EscalationRef, RiskValue, RunState, StoryState, TaskState
+    from factory.jira.plan_loader import JiraPlan, Task
     from factory.release.verifier import HsMapEntry, ScenarioResult
 
 REBUILD_FORMAT: Final = "factory-rebuild/1"
@@ -203,6 +203,96 @@ def latest_round(config: FactoryConfig, run_id: str, story_key: str) -> RebuildR
     return rounds[-1] if rounds else None
 
 
+def rebuild_pr_id(story_key: str, number: int) -> str:
+    """The round's pull request: ``<story>-r<n>`` (``github/prs/<story>-r<n>.json``)."""
+    return f"{story_key}-r{number}"
+
+
+def current_round(config: FactoryConfig, run_id: str, story_key: str) -> RebuildRound | None:
+    """The story's rebuild round still being built: its latest round whose pull request
+    is not merged, else ``None``.
+
+    While it is set, stages 4 to 6 work on the round's ``-r<n>`` branch and pull request.
+    Once that pull request is merged, the story is back on its first branch's names, so a
+    later no-go reopen (decision 0091), which plans no round, never picks a merged
+    ``-r<n>`` branch again.
+    """
+    from factory.release.pr import read_pr
+
+    found = latest_round(config, run_id, story_key)
+    if found is None:
+        return None
+    pr = read_pr(config, run_id, rebuild_pr_id(story_key, found.number))
+    if pr is not None and pr.get("merged") is True:
+        return None
+    return found
+
+
+def round_of_task(config: FactoryConfig, run_id: str, task_key: str) -> RebuildRound | None:
+    """The rebuild round whose fix task is ``task_key``, or ``None`` for any other task."""
+    from factory.jira.plan_loader import parse_rebuild_task_key
+
+    parsed = parse_rebuild_task_key(task_key)
+    if parsed is None:
+        return None
+    path = round_path(config, run_id, *parsed)
+    if not path.is_file():
+        raise RebuildError(f"{task_key} is a rebuild task, but {path} does not exist")
+    return RebuildRound.from_json(json.loads(path.read_text(encoding="utf-8")))
+
+
+def story_worktree(config: FactoryConfig, run_id: str, story_key: str, *, summary: str) -> Path:
+    """The story's worktree, on the current rebuild round's ``-r<n>`` branch when there is
+    one (:func:`current_round`), else on its first branch."""
+    from factory.graph.worktree import create_worktree
+
+    found = current_round(config, run_id, story_key)
+    return create_worktree(
+        run_id,
+        story_key,
+        config,
+        summary=summary,
+        rebuild_round=found.number if found is not None else None,
+    )
+
+
+_RISK_ORDER: Final = {"low": 0, "medium": 1, "high": 2}
+
+
+def rebuild_task(plan: JiraPlan, found: RebuildRound) -> Task:
+    """The round's fix task ``<story>-R<n>`` (decision 0137). It has no Jira issue.
+
+    - ``ac_ids``: the round's ACs; ``br_ids``: the BRs of the story's tasks that carry
+      them; ``test_ids``: the ACs' plain tags (each selects every slice of its AC);
+    - ``files``: every file of the story's tasks; no dependencies, no checklist;
+    - ``risk``: the highest among the story's tasks that carry those ACs, so a high-risk
+      fix still gets the owner's plan approval.
+    """
+    from factory.jira import plan_loader as loader
+
+    acs = [ac.id for ac in found.acs]
+    own = plan.tasks_of(found.story_key)
+    carrying = [t for t in own if set(t.ac_ids) & set(acs)] or list(own)
+    files = list(dict.fromkeys(f for t in own for f in t.files))
+    brs = list(dict.fromkeys(b for t in carrying for b in t.br_ids))
+    risks = [t.risk for t in carrying if t.risk in _RISK_ORDER]
+    layers = list(dict.fromkeys(t.layer for t in carrying if t.layer))
+    return loader.Task(
+        key=found.task_key,
+        id=f"rebuild-{found.number}",
+        summary="Fix after an independent check: " + ", ".join(acs),
+        story_key=found.story_key,
+        layer=layers[0] if len(layers) == 1 else None,
+        risk=max(risks, key=lambda r: _RISK_ORDER[r]) if risks else "high",
+        files=tuple(files),
+        ac_ids=tuple(acs),
+        br_ids=tuple(brs),
+        test_ids=tuple(loader.TestId(ac) for ac in acs),
+        depends_on=(),
+        checklist=(),
+    )
+
+
 def _write_json(path: Path, data: Mapping[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_name(f".{path.name}.tmp")
@@ -275,6 +365,8 @@ class RebuildPlan:
     answered: tuple[str, ...] = ()
     skipped: tuple[str, ...] = ()
     unmapped_acs: tuple[str, ...] = ()
+    tasks: tuple[Task, ...] = ()
+    """Each round's fix task (:func:`rebuild_task`), in the order of ``rounds``."""
 
     @property
     def stories(self) -> tuple[str, ...]:
@@ -402,7 +494,13 @@ def plan_rebuild(
                 escalations.append(request)
                 new_escalation = True
             else:
+                from factory.jira.importer import add_rebuild_task
+
                 row.status = StoryStatus.NEEDS_REBUILD
+                draft = RebuildRound(
+                    key, len(earlier) + 1, failure.acs, report_label, failure.scenarios
+                )
+                add_rebuild_task(rebuild_task(plan, draft), config, run_id, session)
                 new_escalation = False
         if new_escalation:
             emit(
@@ -447,6 +545,7 @@ def plan_rebuild(
         tuple(answered),
         tuple(skipped),
         tuple(unmapped),
+        tuple(rebuild_task(plan, r) for r in rounds),
     )
 
 
@@ -467,8 +566,29 @@ def rebuild_update(state: RunState, rebuild: RebuildPlan) -> StageUpdate:
             story["status"] = status
             stories[key] = story
 
+    tasks: dict[str, TaskState] = {}
     for found in rebuild.rounds:
         with_status(found.story_key, "needs_rebuild")
+        story = stories.get(found.story_key)
+        if story is None:
+            continue
+        # The round's fix task joins the story; stage 6 reviews, opens, and merges the
+        # round's own pull request, so the first one's review and link are dropped.
+        if found.task_key not in story["task_keys"]:
+            story["task_keys"] = [*story["task_keys"], found.task_key]
+        story.pop("review_status", None)
+        story.pop("pr_url", None)
+        story.pop("fix_status", None)
+        task = next((t for t in rebuild.tasks if t.key == found.task_key), None)
+        if task is not None and found.task_key not in state["tasks"]:
+            tasks[found.task_key] = {
+                "jira_key": found.task_key,
+                "story_key": found.story_key,
+                "status": "pending",
+                "risk": cast("RiskValue", task.risk),
+                "depends_on": [],
+                "attempts": 0,
+            }
     for request in rebuild.escalations:
         with_status(request.story_key, "escalated")
         refs[request.escalation_id] = {
@@ -493,6 +613,8 @@ def rebuild_update(state: RunState, rebuild: RebuildPlan) -> StageUpdate:
     }
     if stories:
         update["stories"] = stories
+    if tasks:
+        update["tasks"] = tasks
     if refs:
         update["escalations"] = refs
     if rebuild.waiting:
@@ -571,14 +693,19 @@ __all__ = [
     "StoryFailure",
     "ac_finding",
     "answer_rebuild_escalation",
+    "current_round",
     "failure_category",
     "latest_round",
     "plan_rebuild",
     "read_rounds",
     "rebuild_dir",
     "rebuild_escalation_id",
+    "rebuild_pr_id",
+    "rebuild_task",
     "rebuild_task_key",
     "rebuild_update",
+    "round_of_task",
     "round_path",
     "story_failures",
+    "story_worktree",
 ]

@@ -36,6 +36,7 @@ from factory.db.models import StopCode, StoryStatus
 from factory.db.models import Story as StoryRow
 from factory.escalation.stop_codes import from_error
 from factory.graph.worktree import pack_sha, snapshot_holdout, snapshot_pack
+from factory.jira.importer import RunPlan, write_run_plan
 from factory.jira.plan_loader import Epic, JiraPlan, Story, Task
 from factory.release import holdout_pytest
 from factory.release.verifier import (
@@ -642,6 +643,8 @@ def _lock(config: FactoryConfig) -> Path:
     lock = config.runs_dir(RUN) / "tests" / "S-2" / "lock.json"
     lock.parent.mkdir(parents=True)
     lock.write_text('{"format": "factory-test-lock/1"}\n', encoding="utf-8")
+    # A new rebuild round adds its fix task to the run plan (decision 0137).
+    write_run_plan(RunPlan("S", "hash", PLAN), config, RUN)
     return lock
 
 

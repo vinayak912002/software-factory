@@ -30,7 +30,7 @@ import os
 import re
 import uuid
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Final
 
@@ -108,6 +108,28 @@ class RunPlan:
     jira_file_hash: str
     plan: JiraPlan
     findings: tuple[DriftFinding, ...] = ()
+    rebuild: tuple[Task, ...] = ()
+    """Rebuild rounds' fix tasks (``<story>-R<n>``, decision 0137), in the order they
+    were added. They have no Jira issue: ``plan`` stays the recording's plan."""
+
+    def story_tasks(self, story_key: str) -> tuple[Task, ...]:
+        """The story's Jira tasks in plan order, then its rebuild tasks."""
+        return (
+            *self.plan.tasks_of(story_key),
+            *(t for t in self.rebuild if t.story_key == story_key),
+        )
+
+    def full_plan(self) -> JiraPlan:
+        """The Jira plan with the rebuild tasks after its own tasks (merge gate, evidence)."""
+        if not self.rebuild:
+            return self.plan
+        return replace(self.plan, tasks=(*self.plan.tasks, *self.rebuild))
+
+    def with_rebuild_task(self, task: Task) -> RunPlan:
+        """This plan with ``task`` in ``rebuild``; the same plan when it is there already."""
+        if any(t.key == task.key for t in self.rebuild):
+            return self
+        return replace(self, rebuild=(*self.rebuild, task))
 
     def drifted_tasks(self) -> dict[str, tuple[DriftFinding, ...]]:
         """Task key → the findings that name the task or one of its ACs, in plan order."""
@@ -146,6 +168,7 @@ class RunPlan:
                 {"stop_code": f.stop_code, "subject": f.subject, "message": f.message}
                 for f in self.findings
             ],
+            "rebuild": [_task_json(t) for t in self.rebuild],
         }
 
     @classmethod
@@ -162,7 +185,8 @@ class RunPlan:
         findings = tuple(
             DriftFinding(f["stop_code"], f["subject"], f["message"]) for f in data["drift"]
         )
-        return cls(str(data["project_key"]), str(data["jira_file_hash"]), plan, findings)
+        rebuild = tuple(_task_from_json(t) for t in data.get("rebuild", []))
+        return cls(str(data["project_key"]), str(data["jira_file_hash"]), plan, findings, rebuild)
 
 
 def _task_json(task: Task) -> dict[str, Any]:
@@ -411,7 +435,7 @@ def persist_plan(run_plan: RunPlan, run: Run, session: Session) -> PlanRows:
             session.add(story_row)
             session.flush()
         stories[story.key] = story_row
-        for task in run_plan.plan.tasks_of(story.key):
+        for task in run_plan.story_tasks(story.key):
             row = session.scalar(
                 select(TaskRow).where(
                     TaskRow.story_id == story_row.id, TaskRow.jira_key == task.key
@@ -437,6 +461,53 @@ def persist_plan(run_plan: RunPlan, run: Run, session: Session) -> PlanRows:
             rows[task.key] = row
     session.flush()
     return PlanRows(stories, rows)
+
+
+def add_rebuild_task(task: Task, config: FactoryConfig, run_id: str, session: Session) -> RunPlan:
+    """Add a rebuild round's fix task to the run (decision 0137); returns the new plan.
+
+    The task goes into ``plan.json``'s ``rebuild`` list and gets a ``pending`` row in its
+    story. The Jira recording, its hash, and ``plan/plan.md`` are untouched. Repeat-safe:
+    a task already in the list, or a row already there, is left as it is. Flushes only.
+    """
+    run_plan = read_run_plan(config, run_id)
+    if run_plan is None:
+        raise PlanImportError([f"run {run_id} has no plan.json; stage 3 writes it"])
+    if task.story_key not in {s.key for s in run_plan.plan.stories}:
+        raise PlanImportError([f"{task.key}: the plan has no story {task.story_key}"])
+    if task.risk is None:
+        raise PlanImportError([f"{task.key}: has no risk"])
+    updated = run_plan.with_rebuild_task(task)
+    if updated is not run_plan:
+        write_run_plan(updated, config, run_id)
+    story_row = session.scalar(
+        select(StoryRow).where(
+            StoryRow.run_id == uuid.UUID(run_id), StoryRow.jira_key == task.story_key
+        )
+    )
+    if story_row is None:
+        raise PlanImportError([f"{task.key}: story {task.story_key} has no row in run {run_id}"])
+    found = session.scalar(
+        select(TaskRow).where(TaskRow.story_id == story_row.id, TaskRow.jira_key == task.key)
+    )
+    if found is None:
+        session.add(
+            TaskRow(
+                story=story_row,
+                jira_key=task.key,
+                title=task.summary,
+                risk=Risk(task.risk),
+                status=TaskStatus.PENDING,
+                layer=task.layer,
+                files=list(task.files),
+                test_ids=[str(t) for t in task.test_ids],
+                linked_ids=[*task.ac_ids, *task.br_ids],
+                depends_on=list(task.depends_on),
+                subtasks=[c.text for c in task.checklist],
+            )
+        )
+        session.flush()
+    return updated
 
 
 def drift_escalation_id(run_id: str, subject: str) -> str:
@@ -558,6 +629,7 @@ __all__ = [
     "PlanImportError",
     "PlanRows",
     "RunPlan",
+    "add_rebuild_task",
     "commit_plan_to_app",
     "drift_escalation_id",
     "drift_escalations",

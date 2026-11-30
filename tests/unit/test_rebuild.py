@@ -33,23 +33,33 @@ from test_verifier import (  # noqa: F401  (pytest fixtures used by name)
 
 from factory.config import FactoryConfig
 from factory.db.models import Decision, Escalation, EscalationStatus, StopCode, StoryStatus
+from factory.db.models import Task as TaskRow
 from factory.escalation.reopen import FACTORY_AUTHOR, ReopenError
 from factory.graph.builder import next_stage
 from factory.graph.state import RunState, new_run_state
 from factory.graph.story_order import active_story
-from factory.graph.worktree import ensure_app_clone
+from factory.graph.worktree import commit_file, ensure_app_clone, head_branch
+from factory.jira.importer import RunPlan, read_run_plan, write_run_plan
+from factory.jira.plan_loader import JiraPlan, Task, TestId
+from factory.release.pr import PrSpec, create_story_pr, pr_path
 from factory.release.rebuild import (
     ESCALATED_EVENT,
     PLANNED_EVENT,
     REBUILD_LIMIT,
+    RebuildAc,
     RebuildPlan,
+    RebuildRound,
     answer_rebuild_escalation,
+    current_round,
     failure_category,
     plan_rebuild,
     read_rounds,
     rebuild_escalation_id,
+    rebuild_task,
     rebuild_update,
+    round_of_task,
     round_path,
+    story_worktree,
 )
 from factory.release.verifier import REOPENED_EVENT, ScenarioResult
 
@@ -72,6 +82,7 @@ def config(tmp_path: Path, pack: Path) -> FactoryConfig:
         lock = config.story_tests_dir(RUN, story) / "lock.json"
         lock.parent.mkdir(parents=True)
         lock.write_text(f'{{"format": "factory-test-lock/1", "story": "{story}"}}\n', "utf-8")
+    write_run_plan(RunPlan("S", "hash", PLAN), config, RUN)
     return config
 
 
@@ -299,3 +310,120 @@ def test_an_answer_needs_a_rebuild_escalation(
     with pytest.raises(RebuildError, match="no rebuild escalation"):
         answer_rebuild_escalation(config, sf, RUN, "S-2", "go on")
     assert uuid.UUID(rebuild_escalation_id(RUN, "S-2"))
+
+
+# --- the fix task, its branch, and its pull request (E4-S2-T5) ----------------------------
+
+
+def test_a_new_round_adds_its_fix_task_to_the_run_plan(
+    config: FactoryConfig, sf: sessionmaker[Session], engine: Any
+) -> None:
+    planned = plan(config, sf)
+    again = plan(config, sf)
+
+    run_plan = read_run_plan(config, RUN)
+    assert run_plan is not None
+    assert [t.key for t in run_plan.rebuild] == ["S-2-R1", "S-5-R1"]
+    assert run_plan.plan == PLAN  # the Jira plan itself is untouched
+    fix = run_plan.rebuild[0]
+    assert fix.story_key == "S-2" and fix.ac_ids == ("AC-001",)
+    assert fix.test_ids == (TestId("AC-001"),)
+    assert fix.summary == "Fix after an independent check: AC-001"
+    assert fix.depends_on == () and fix.checklist == ()
+    assert [t.key for t in run_plan.story_tasks("S-2")] == ["S-3", "S-4", "S-2-R1"]
+    assert [t.key for t in run_plan.full_plan().tasks_of("S-5")] == ["S-6", "S-5-R1"]
+    assert [t.key for t in planned.tasks] == ["S-2-R1", "S-5-R1"] == [t.key for t in again.tasks]
+    with Session(engine) as db:
+        rows = {r.jira_key: r for r in db.scalars(select(TaskRow))}
+    assert set(rows) == {"S-2-R1", "S-5-R1"}  # once each, after two plans
+    assert rows["S-2-R1"].status.value == "pending"
+    assert rows["S-2-R1"].linked_ids == ["AC-001"]
+
+
+def test_the_stage_update_joins_the_fix_task_and_drops_the_old_review(
+    config: FactoryConfig, sf: sessionmaker[Session]
+) -> None:
+    state = run_state()
+    state["stories"]["S-2"].update(
+        {"review_status": "clean", "review_round": 1, "pr_url": "runs/x/github/prs/S-2.json"}
+    )
+    update = rebuild_update(state, plan(config, sf))
+
+    story = update["stories"]["S-2"]
+    assert story["task_keys"] == ["S-3", "S-4", "S-2-R1"]
+    assert "review_status" not in story and "pr_url" not in story
+    assert story["review_round"] == 1  # numbering goes on from the first review
+    assert update["tasks"]["S-2-R1"] == {
+        "jira_key": "S-2-R1",
+        "story_key": "S-2",
+        "status": "pending",
+        "risk": "high",  # no task of the story carries a risk
+        "depends_on": [],
+        "attempts": 0,
+    }
+
+
+def test_the_fix_task_takes_the_highest_risk_of_the_tasks_carrying_its_acs() -> None:
+    def task(key: str, risk: str, acs: tuple[str, ...], files: tuple[str, ...]) -> Task:
+        return Task(key, key, key, "S-2", "core", risk, files, acs, ("BR-1",), (), (), ())
+
+    jira = JiraPlan(
+        epics=PLAN.epics,
+        stories=PLAN.stories[:1],
+        tasks=(
+            task("S-3", "low", ("AC-001",), ("src/a.py",)),
+            task("S-4", "medium", ("AC-002",), ("src/b.py", "src/a.py")),
+            task("S-5", "high", ("AC-009",), ("src/c.py",)),
+        ),
+    )
+    found = RebuildRound("S-2", 1, (RebuildAc("AC-001", "crashed"),), "r", ("HS-01",))
+    fix = rebuild_task(jira, found)
+    assert fix.risk == "low"  # S-5 is high, but carries none of the round's ACs
+    assert fix.files == ("src/a.py", "src/b.py", "src/c.py")
+    assert fix.br_ids == ("BR-1",) and fix.layer == "core"
+    assert fix.id == "rebuild-1" and fix.key == "S-2-R1"
+
+
+def test_round_of_task_reads_only_rebuild_tasks(
+    config: FactoryConfig, sf: sessionmaker[Session]
+) -> None:
+    plan(config, sf)
+    found = round_of_task(config, RUN, "S-5-R1")
+    assert found is not None and found.for_builders() == {
+        "round": 1,
+        "acs": [{"id": "AC-003", "category": "not run"}],
+    }
+    assert round_of_task(config, RUN, "S-6") is None
+
+
+def test_the_round_is_current_until_its_pull_request_is_merged(
+    config: FactoryConfig, sf: sessionmaker[Session]
+) -> None:
+    assert current_round(config, RUN, "S-2") is None
+    plan(config, sf)
+    found = current_round(config, RUN, "S-2")
+    assert found is not None and found.number == 1
+
+    worktree = story_worktree(config, RUN, "S-2", summary="conversion")
+    assert head_branch(worktree) == "story/S-2-conversion-r1"
+    (worktree / "fix.txt").write_text("fix\n", encoding="utf-8")
+    commit_file(worktree, "fix.txt", "S-2-R1 rebuild-1: fix")
+    run_plan = read_run_plan(config, RUN)
+    assert run_plan is not None
+    spec = PrSpec.from_plan(
+        run_plan.full_plan(),
+        "S-2",
+        run_id=RUN,
+        branch=head_branch(worktree),
+        base="main",
+        rebuild_round=1,
+    )
+    assert [t.key for t in spec.tasks] == ["S-2-R1"]
+    path, opened = create_story_pr(spec, config, worktree=worktree)
+    assert opened and path == pr_path(config, RUN, "S-2-r1")
+    data = json.loads(path.read_text("utf-8"))
+    assert data["id"] == "S-2-r1" and data["spec"]["rebuild_round"] == 1
+    assert current_round(config, RUN, "S-2") is not None  # open, not merged
+
+    path.write_text(json.dumps({**data, "merged": True}), encoding="utf-8")
+    assert current_round(config, RUN, "S-2") is None
