@@ -39,7 +39,7 @@ import json
 import os
 import time
 import uuid
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -854,6 +854,21 @@ def answer_and_resume(
     return {"stories": stories, "tasks": tasks}, goto
 
 
+def ac_results(rows: Sequence[Mapping[str, Any]]) -> tuple[dict[str, str], list[str]]:
+    """The evidence pack's traceability rows as ``{AC: result}``, and the BRs that no AC
+    names (their rows have ``ac: None`` and result ``no AC``), which are not ACs."""
+    results: dict[str, str] = {}
+    no_ac: list[str] = []
+    for row in rows:
+        if row["ac"] is None:
+            no_ac.append(str(row["requirement"]))
+            continue
+        ac, result = str(row["ac"]), str(row["result"])
+        # An AC naming two BRs has one row per BR, all with the same result.
+        assert results.setdefault(ac, result) == result, (ac, results[ac], result)
+    return results, no_ac
+
+
 @pytest.mark.skipif(not ENABLED, reason="set FACTORY_TEST_FT01_INPUT=1 (real agents, spend)")
 def test_ft01_input_pack_reaches_go_or_no_go(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(test_smoke_full_build, "SESSION_CAP", SESSION_CAP)
@@ -918,7 +933,9 @@ def test_ft01_input_pack_reaches_go_or_no_go(monkeypatch: pytest.MonkeyPatch) ->
     # Every AC of the pack passes; every verdict holds.
     pack = json.loads((evidence_dir(config, run_id) / "pack.json").read_text(encoding="utf-8"))
     acs = {i for i in build_spec_index(config.pack_path).all_ids() if i.startswith("AC-")}
-    results = {row["ac"]: row["result"] for row in pack["traceability"]}
+    results, no_ac = ac_results(pack["traceability"])
+    if no_ac:  # reported, not failed: FT-01 checks the ACs (decision 0140)
+        print(f"BRs that no AC names (traceability rows 'no AC'): {no_ac}", flush=True)
     assert set(results) == acs, sorted(acs ^ set(results))
     assert set(results.values()) == {"pass"}, {a: r for a, r in results.items() if r != "pass"}
     verdicts = dict(pack["verdicts"])
