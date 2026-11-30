@@ -13,6 +13,27 @@ Next task: E4-S4-T2
 
 ---
 
+## 2026-11-30 · E4-S4-T2 · Items 6–8: summary digest (0141), images rebuilt, holdout coverage ×3 · In progress
+
+- **Commit:** "E4-S4-T2 follow-up: the release summary reads a digest of the facts (0141)" (`9a6e266`).
+- **Session start:** the repository matched the log (clean, `30329cd`).
+- **Item 6 (decision 0141; what the digest keeps is Claude's, flag if wrong):**
+  - The summary session now reads `summary_facts(facts)`, not the whole facts. It keeps every verdict and everything that is not passing, and only counts what passes. There are no commit lists, file hashes, or paths, and escalation text is cut to 300 characters.
+  - The evidence pack and its `facts_hash` are unchanged.
+  - On run 8's facts the bundle goes from 148 575 to 31 352 bytes (3 166 to 760 lines). In run 8 it overflowed the context on all three tries.
+- **Item 7:** `factory-builder`, `factory-verifier`, and `factory-builder-rust` were rebuilt from `9a6e266`.
+  - The vendored `ipnet` is still 2.12.2, and `kill` is present.
+  - Image tests (builder, container session, verifier): 18 passed.
+- **Item 8:** `factory check --holdout-coverage` ran three times. Each call gave `READY`, with all 12 scenarios covered and none `partial` (0.0047 USD in total). Only the cited ACs varied (HS-04, HS-06). The checklist warnings are the known keyword hints.
+- **Checks:** unit + fault suites: 2140 passed, 2 skipped (the opt-in real-agent tests). `ruff check src/`, `ruff format --check src/`, and strict `mypy src/` are clean; no CR LF in the diff.
+- **Notes for the next session:**
+  - **Next: item 9, run 9, fresh.** **Do not start it until the owner says so.**
+    - Command: `FACTORY_TEST_FT01_INPUT=1 uv run --env-file .env pytest tests/fault_injection/test_ft01_input_pack.py -s`.
+    - Before it: `staging-net` exists, `llm-proxy` is healthy, and Langfuse is up if traces are wanted.
+  - Run 9 is the first real use of the rebuild path (`answer_rebuild`, `rebuild_update`) and of the summary digest.
+  - Still open: a killed stage-4 writer leaves uncommitted edits; the smoke stages 0–5 failure; the `test_e2e_smoke.py:1241` mypy error; BR-27 has no AC (owner); delete `D:\docker-backup\docker_data.vhdx` after run 9.
+  - Never rebuild the images while a factory process is running.
+
 ## 2026-11-30 · E4-S2-T5 · Rebuild fix task, second PR, and re-verifying (0137) · Done
 
 - **Commit:** "E4-S2-T5: a rebuild round's fix task merges through its own PR (0137)".
