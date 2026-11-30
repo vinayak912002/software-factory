@@ -10,17 +10,23 @@ quickly.
 
 Your context bundle (the JSON file named below) holds:
 
-- `facts`: the evidence pack's facts, all from tool output:
+- `facts`: a digest of the evidence pack's facts, all from tool output. What passes is
+  counted; what does not pass is listed:
   - `commit` and `image_digest`: what is deployed on staging;
   - `verdicts`: the pack's checks (staging, hidden scenarios, stories merged, merge gates,
     tests, traceability, requirements passing, open escalations);
-  - `staging`: the current deploy and every earlier deploy;
-  - `hidden_scenarios`: each scenario's ID and whether it passed (the scenarios' text is
-    withheld from you on purpose);
-  - `stories`: each story's merge, review round, gate, and test results;
-  - `traceability`: one row per requirement and AC, with its result;
-  - `decisions` and `escalations`: the run's owner answers and stops;
-  - `files`: the copied source files and their SHA-256.
+  - `staging`: the current deploy's status and any step not passing, and every deploy's
+    status and failed step;
+  - `hidden_scenarios`: each scenario's ID and whether it passed, and the failures (the
+    scenarios' text is withheld from you on purpose);
+  - `stories`: each story's merge, review round, gate, number of passing tests, tests not
+    passing, and traceability problems;
+  - `traceability`: the number of requirement and AC rows, the count per result, and in
+    `not_passing` each row whose result is not `pass` or that has a failed hidden scenario;
+  - `escalations`: the run's stops and owner answers (long text is cut and ends with
+    `[cut]`); `decisions`: owner decisions not already shown under an escalation;
+  - `files` and `test_logs`: counts only;
+  - `rebuild_rounds`, if present: stories rebuilt after failed hidden scenarios.
 - `previous_problems`: why the factory refused your last try, if there was one. Fix exactly
   those.
 - `max_chars`: the longest summary the factory accepts.

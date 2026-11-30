@@ -10,7 +10,8 @@ The owner's choice (decision 0091):
 - **Role and tier:** ``release_summarizer``, ``models.roles`` (``cheap`` in the shipped
   configs).
 - **Read only.** The only tool is the SDK's ``read_file`` (:func:`summary_tools`), and the
-  guard policy has nothing editable (:func:`summary_policy`). The bundle is the facts:
+  guard policy has nothing editable (:func:`summary_policy`). The bundle is a digest of
+  the facts (:func:`summary_facts`, decision 0141):
   ``runs/<run>/release/summary/bundle-<n>.json``.
 - **Cost:** a run-level session, ``costs.session`` =
   :func:`~factory.checks.limits.run_session_name` (``<run>/-/-/release_summarizer/<n>``),
@@ -54,6 +55,9 @@ SUMMARY_TOOL_NAMES: Final = ("read_file",)
 MAX_SUMMARY_CHARS: Final = 1500
 #: The label the factory adds; a summary that writes it itself is refused.
 _LABEL_START: Final = "AI-written"
+#: Questions, answers, and decision titles longer than this are cut in the bundle.
+TEXT_CHARS: Final = 300
+CUT_MARK: Final = " [cut]"
 
 SESSION_FAILED_EVENT: Final = "release_summary_failed"
 BLOCKED_EVENT: Final = "release_summary_blocked"
@@ -98,17 +102,164 @@ def summary_policy(config: FactoryConfig) -> GuardPolicy:
     return policy
 
 
+def _cut(text: Any, limit: int = TEXT_CHARS) -> Any:
+    """``text`` cut to ``limit`` characters with a marker; non-strings unchanged."""
+    if isinstance(text, str) and len(text) > limit:
+        return text[:limit].rstrip() + CUT_MARK
+    return text
+
+
+def _staging_digest(staging: Mapping[str, Any]) -> dict[str, Any]:
+    current = staging.get("current") or {}
+    failed = [
+        s.get("name")
+        for s in current.get("steps") or []
+        if isinstance(s, Mapping) and s.get("result") not in ("pass", None)
+    ]
+    return {
+        "current": {
+            "deploy": current.get("deploy"),
+            "status": current.get("status"),
+            "commit": current.get("commit"),
+            "steps_not_passing": failed,
+        },
+        "deploys": [
+            {k: d.get(k) for k in ("deploy", "status", "commit", "failed_step", "failed_check")}
+            for d in staging.get("deploys") or []
+            if isinstance(d, Mapping)
+        ],
+    }
+
+
+def _scenarios_digest(scenarios: Mapping[str, Any]) -> dict[str, Any]:
+    out = {k: v for k, v in scenarios.items() if k != "scenarios"}
+    out["scenarios"] = [
+        {"hs_id": s.get("hs_id"), "passed": s.get("passed")}
+        for s in scenarios.get("scenarios") or []
+        if isinstance(s, Mapping)
+    ]
+    return out
+
+
+def _story_digest(story: Mapping[str, Any]) -> dict[str, Any]:
+    tests = story.get("tests") or {}
+    trace = story.get("traceability") or {}
+    return {
+        "key": story.get("key"),
+        "summary": story.get("summary"),
+        "merged": bool(story.get("merge_commit")),
+        "merge_commit": story.get("merge_commit"),
+        "review_round": story.get("review_round"),
+        "gate_ok": story.get("gate_ok"),
+        "tests_passing": sum(1 for r in tests.values() if r == "pass"),
+        "tests_not_passing": sorted(t for t, r in tests.items() if r != "pass"),
+        "traceability": {
+            "ok": trace.get("ok"),
+            "passing_acs": len(trace.get("passing_acs") or []),
+            "missing_acs": list(trace.get("missing_acs") or []),
+            "not_passing_acs": list(trace.get("not_passing_acs") or []),
+            "unlinked_commits": len(trace.get("unlinked_commits") or []),
+        },
+    }
+
+
+def _traceability_digest(table: list[Any]) -> dict[str, Any]:
+    counts: dict[str, int] = {}
+    rows: list[dict[str, Any]] = []
+    for row in table:
+        if not isinstance(row, Mapping):
+            continue
+        result = str(row.get("result"))
+        counts[result] = counts.get(result, 0) + 1
+        failed_hs = [
+            h.get("hs_id")
+            for h in row.get("hidden_scenarios") or []
+            if isinstance(h, Mapping) and h.get("passed") is False
+        ]
+        if result != "pass" or failed_hs:
+            rows.append(
+                {
+                    "requirement": row.get("requirement"),
+                    "ac": row.get("ac"),
+                    "result": result,
+                    "stories": list(row.get("stories") or []),
+                    "failed_hidden_scenarios": failed_hs,
+                }
+            )
+    return {"rows": sum(counts.values()), "by_result": counts, "not_passing": rows}
+
+
+def summary_facts(facts: Mapping[str, Any]) -> dict[str, Any]:
+    """The digest of the evidence facts that the summary session reads.
+
+    The full facts outgrew the session's context in run 8 (a 148 KB bundle, three
+    context stops). The digest keeps every verdict and everything that is not passing,
+    and drops what the summary does not need: commit lists, file hashes, test log paths,
+    issue paths, and long question and answer text (cut to :data:`TEXT_CHARS`). A decision
+    whose escalation is listed is left out, since the escalation carries its answer. Keys
+    the digest does not know are passed through unchanged. The evidence pack itself is
+    unchanged.
+    """
+    out: dict[str, Any] = {}
+    escalation_ids: set[str] = set()
+    for key, value in facts.items():
+        if key == "staging" and isinstance(value, Mapping):
+            out[key] = _staging_digest(value)
+        elif key == "hidden_scenarios" and isinstance(value, Mapping):
+            out[key] = _scenarios_digest(value)
+        elif key == "stories" and isinstance(value, list):
+            out[key] = [_story_digest(s) for s in value if isinstance(s, Mapping)]
+        elif key == "traceability" and isinstance(value, list):
+            out[key] = _traceability_digest(value)
+        elif key == "escalations" and isinstance(value, list):
+            items = [e for e in value if isinstance(e, Mapping)]
+            escalation_ids = {str(e.get("id")) for e in items}
+            out[key] = [
+                {
+                    "id": e.get("id"),
+                    "kind": e.get("kind"),
+                    "stop_code": e.get("stop_code"),
+                    "status": e.get("status"),
+                    "story": e.get("story"),
+                    "task": e.get("task"),
+                    "ids": list(e.get("ids") or []),
+                    "question": _cut(e.get("question")),
+                    "answer": _cut(e.get("answer")),
+                }
+                for e in items
+            ]
+        elif key == "files" and isinstance(value, list):
+            out[key] = {"count": len(value)}
+        elif key == "test_logs" and isinstance(value, list):
+            out[key] = {
+                "count": len(value),
+                "missing": sum(
+                    1 for t in value if isinstance(t, Mapping) and t.get("found") is False
+                ),
+            }
+        elif key != "decisions":
+            out[key] = value
+    decisions = facts.get("decisions")
+    if isinstance(decisions, list):
+        out["decisions"] = [
+            {"title": _cut(d.get("title")), "answer": _cut(d.get("answer"))}
+            for d in decisions
+            if isinstance(d, Mapping) and str(d.get("escalation_id")) not in escalation_ids
+        ]
+    return out
+
+
 def summary_bundle(
     facts: Mapping[str, Any], *, run_id: str, attempt: int, problems: list[str]
 ) -> dict[str, Any]:
-    """What the session reads: the evidence facts, and why the last try was refused."""
+    """What the session reads: the facts' digest, and why the last try was refused."""
     return {
         "role": ROLE.value,
         "run_id": run_id,
         "attempt": attempt,
         "max_chars": MAX_SUMMARY_CHARS,
         "previous_problems": list(problems),
-        "facts": dict(facts),
+        "facts": summary_facts(facts),
     }
 
 
@@ -222,6 +373,7 @@ __all__ = [
     "check_summary",
     "summary_bundle",
     "summary_dir",
+    "summary_facts",
     "summary_policy",
     "summary_tools",
 ]

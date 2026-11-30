@@ -82,10 +82,13 @@ from factory.release.summary import (
     ROLE,
     SESSION_FAILED_EVENT,
     SUMMARY_TASK,
+    TEXT_CHARS,
     ReleaseSummary,
     SessionSummarizer,
     SummaryError,
+    summary_bundle,
     summary_dir,
+    summary_facts,
     summary_policy,
     summary_tools,
 )
@@ -689,6 +692,168 @@ def test_a_failing_summarizer_leaves_the_issue_saying_not_available(
     gate = gate_for(config, session_factory, run_id, pack.pack_path)
     body = json.loads(gate.issue_path.read_text(encoding="utf-8"))["body"]
     assert f"{SUMMARY_LABEL} not available" in body
+
+
+def _big_facts() -> dict[str, Any]:
+    """Facts shaped like run 8's: 10 stories, 64 table rows, 28 long escalations."""
+    commits = [f"{n:040x}" for n in range(8)]
+    long_text = "x" * 1500
+    stories = [
+        {
+            "key": f"P-{n}",
+            "summary": f"Story {n}",
+            "branch": f"story/P-{n}",
+            "head": commits[0],
+            "merge_commit": commits[1],
+            "merged_at": "2026-11-29T00:00:00+00:00",
+            "review_round": 1,
+            "gate_ok": True,
+            "tests": {f"@AC-{n:03d}": "pass", f"@AC-{n:03d}:unit": "fail" if n == 3 else "pass"},
+            "traceability": {
+                "ok": n != 4,
+                "passing_acs": [f"AC-{n:03d}"],
+                "missing_acs": ["AC-099"] if n == 4 else [],
+                "not_passing_acs": [],
+                "unlinked_commits": [],
+                "linked_commits": commits,
+                "acs": [{"ac": f"AC-{n:03d}", "commits": commits, "test_files": ["t.rs"] * 5}] * 6,
+            },
+        }
+        for n in range(10)
+    ]
+    table = [
+        {
+            "requirement": f"BR-{n:02d}",
+            "ac": f"AC-{n:03d}",
+            "stories": ["P-1"],
+            "tasks": ["P-2"],
+            "commits": commits,
+            "test_files": ["tests/a.rs", "tests/b.rs"],
+            "tests": [{"id": f"@AC-{n:03d}", "result": "pass"}],
+            "result": "pass",
+            "hidden_scenarios": [{"hs_id": "HS-01", "passed": n != 5}],
+        }
+        for n in range(63)
+    ] + [
+        {
+            "requirement": "BR-99",
+            "ac": None,
+            "stories": [],
+            "tasks": [],
+            "commits": [],
+            "test_files": [],
+            "tests": [],
+            "result": "no AC",
+            "hidden_scenarios": [],
+        }
+    ]
+    escalations = [
+        {
+            "id": f"00000000-0000-0000-0000-{n:012d}",
+            "kind": "escalation",
+            "stop_code": "STUCK-CONFLICT",
+            "status": "resolved",
+            "story": "P-1",
+            "task": "P-2",
+            "ids": ["AC-001"],
+            "question": long_text,
+            "issue_ref": "D:\\" + "a\\" * 80 + "issue.json",
+            "answer": long_text,
+            "created_at": "2026-11-28T00:00:00+00:00",
+            "resolved_at": "2026-11-28T01:00:00+00:00",
+        }
+        for n in range(28)
+    ]
+    decisions = [
+        {
+            "id": f"d{n}",
+            "escalation_id": e["id"],
+            "title": "answer",
+            "answer": long_text,
+            "doc_path": "docs/decisions/x.md",
+            "created_at": "2026-11-28T00:00:00+00:00",
+        }
+        for n, e in enumerate(escalations)
+    ] + [
+        {
+            "id": "release",
+            "escalation_id": None,
+            "title": "release decision",
+            "answer": "no-go",
+            "doc_path": None,
+            "created_at": "2026-11-28T00:00:00+00:00",
+        }
+    ]
+    return {
+        "format": "factory-evidence/1",
+        "run_id": "r",
+        "commit": commits[0],
+        "image_digest": commits[0],
+        "verdicts": {"tests_passed": True, "requirements_passing": False},
+        "staging": {
+            "current": {
+                "deploy": 2,
+                "status": "deployed",
+                "commit": commits[0],
+                "steps": [{"name": "build", "result": "pass", "command": "c" * 200}],
+            },
+            "deploys": [
+                {"deploy": 1, "status": "failed", "failed_step": "build", "record": "x"},
+                {"deploy": 2, "status": "deployed", "failed_step": None, "record": "y"},
+            ],
+        },
+        "hidden_scenarios": {
+            "passed": False,
+            "failures": [{"hs_id": "HS-01", "expected": "0", "actual": "1"}],
+            "scenarios": [
+                {"hs_id": f"HS-{n:02d}", "passed": n != 1, "expected": "e" * 50, "actual": "a"}
+                for n in range(1, 13)
+            ],
+        },
+        "stories": stories,
+        "test_logs": [
+            {"story": "P-1", "task": "P-2", "log": "l" * 80, "found": n != 0} for n in range(20)
+        ],
+        "traceability": table,
+        "rebuild_rounds": [{"story": "P-5", "round": 1}],
+        "decisions": decisions,
+        "escalations": escalations,
+        "files": [
+            {"path": f"files/{n}", "sha256": "f" * 64, "source": "s" * 80} for n in range(36)
+        ],
+    }
+
+
+def test_the_summary_bundle_is_a_digest_that_keeps_what_is_not_passing() -> None:
+    facts = _big_facts()
+    full = len(json.dumps(facts, indent=2, sort_keys=True))
+    bundle = summary_bundle(facts, run_id="r", attempt=1, problems=[])
+    size = len(json.dumps(bundle, indent=2, sort_keys=True))
+    assert size < full / 3 and size < 40_000
+    digest = bundle["facts"]
+    assert digest["verdicts"] == facts["verdicts"] and digest["commit"] == facts["commit"]
+    assert digest["rebuild_rounds"] == facts["rebuild_rounds"]
+    assert digest["files"] == {"count": 36} and digest["test_logs"] == {"count": 20, "missing": 1}
+    assert digest["staging"]["deploys"][0]["failed_step"] == "build"
+    assert digest["hidden_scenarios"]["failures"] == facts["hidden_scenarios"]["failures"]
+    assert {s["hs_id"]: s["passed"] for s in digest["hidden_scenarios"]["scenarios"]}[
+        "HS-01"
+    ] is False
+    story3, story4 = digest["stories"][3], digest["stories"][4]
+    assert story3["tests_not_passing"] == ["@AC-003:unit"] and story3["tests_passing"] == 1
+    assert story4["traceability"]["missing_acs"] == ["AC-099"] and story4["merged"] is True
+    trace = digest["traceability"]
+    assert trace["rows"] == 64 and trace["by_result"] == {"pass": 63, "no AC": 1}
+    assert [(r["ac"], r["result"], r["failed_hidden_scenarios"]) for r in trace["not_passing"]] == [
+        ("AC-005", "pass", ["HS-01"]),
+        (None, "no AC", []),
+    ]
+    first = digest["escalations"][0]
+    assert "issue_ref" not in first and first["stop_code"] == "STUCK-CONFLICT"
+    assert first["question"].endswith("[cut]") and len(first["question"]) <= TEXT_CHARS + 6
+    # Only the decision with no listed escalation is kept.
+    assert digest["decisions"] == [{"title": "release decision", "answer": "no-go"}]
+    assert summary_facts({"run_id": "r", "new_key": [1]}) == {"run_id": "r", "new_key": [1]}
 
 
 def test_the_fake_runner_scripts_the_summary_role(config: FactoryConfig, run_id: str) -> None:
