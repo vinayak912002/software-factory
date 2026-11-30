@@ -6,10 +6,10 @@
 | E1 | Done | 16 of 16 |
 | E2 | Done | 13 of 13 |
 | E3 | Done | 13 of 13 |
-| E4 | In progress | 7 of 11 |
+| E4 | In progress | 7 of 13 |
 | E5 | Not started | 0 of 9 |
 
-Next task: E4-S4-T2
+Next task: E4-S2-T4
 
 ---
 
@@ -25,11 +25,16 @@ Next task: E4-S4-T2
   - Stage 4 now checks the story's questions folder after each writer round and reviewer session, the same way the RPI chain does. A question escalates under its own ID and code. The outcome is saved once per session, so a replay stops at the same point.
   - `answer_story_tests` now records through `record_answer`: the decision file is committed in the worktree and a `decisions` row is written. The story's task bundles therefore get the answer. This closes #27/#34/#38/#52 and #40.
 - **Checks:** unit + fault suites: 2099 passed, 2 skipped (the opt-in real-agent tests). The 4 new tests are in `test_review_tests_node.py`. `ruff`, `ruff format --check`, and strict `mypy src/` are clean. Integration tests were not run; the old `test_smoke_run_completes_stages_0_to_5` failure is still open.
+- **Plan change (decision 0137, owner chose all four points):** failed hidden scenarios rebuild their story.
+  - Builders see only AC IDs and a derived category.
+  - Tests first: the locked tests are reopened, then one fix task `<story>-R<n>` runs on a new branch from `main`.
+  - One automatic round per story; a second failure escalates `STUCK-RETRY-LIMIT` (`rebuild_rounds`).
+  - New tasks E4-S2-T4 and E4-S2-T5 (E4: 7 of 13). Next task: E4-S2-T4. E4-S4-T2 (run 9) waits for E4-S2-T5.
 - **Notes for the next session:**
-  - **Do not start run 9 until the owner says so.** It must be fresh.
+  - **Start E4-S2-T4** from decision 0137. Its mechanics are Claude's (flag if wrong).
+  - **Do not start run 9 until the owner says so.** It must be fresh, and it comes after E4-S2-T5.
   - **Still planned, for the owner to order:**
     - HS-07: whether to add a rule (owner);
-    - the rebuild path from failed scenarios (0132's follow-up);
     - the smaller fixes: the summarizer bundle, the traceability row with no AC, and the harness escalating on staging and holdout failures.
   - **Also still open:**
     - a killed stage-4 writer leaves uncommitted edits;

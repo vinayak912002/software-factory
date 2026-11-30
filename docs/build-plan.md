@@ -990,6 +990,56 @@ This plan covers all six epics for building the software factory. Each task is s
   - [x] FT-11 test: kill SMOKE-4's implementation session mid-way; resume; assert plan → critique → approval → implement, discarded work, no escalation or issue, no duplicate rows, run completes
   - [x] Unlabelled test: smoke pack built and merged, BR-02's check removed on `main`, staging stand-in, holdout writer and `verify_hidden_scenarios`; assert HS-02 fails, story reopened, release paused; with the check kept, all pass
 
+#### E4-S2-T4. Rebuild rounds from failed scenarios: categories, guard, tests reopened (plan change, decision 0137)
+- **Goal:** A hidden-scenario report with failures plans one rebuild round per affected story, carrying only AC IDs and a derived category. The story's locked tests are reopened with one finding per failed AC. A second failure after a round escalates `STUCK-RETRY-LIMIT` (`limit: rebuild_rounds`). This replaces decision 0132's interim "failures only go to the gate".
+- **Files:**
+  - `src/factory/release/rebuild.py` (new: `failure_category`, `plan_rebuild`, `REBUILD_ROUNDS`, `rebuild_escalation_id`, round files);
+  - `src/factory/release/verifier.py` (`reopen=True` plans rounds);
+  - `src/factory/escalation/reopen.py` (a factory reopen with no escalation);
+  - `src/factory/graph/story_order.py` (`needs_rebuild` is active for stage 4);
+  - `tests/unit/test_rebuild.py`, `tests/unit/test_review_tests_node.py`;
+  - `docs/user-manual.md`.
+- **Done when:**
+  - `uv run pytest tests/unit/test_rebuild.py tests/unit/test_review_tests_node.py` passes.
+  - A failed report writes `rebuild/<story>/round-1.json` and `tests/<story>/reopen-<n>.json`, with no HS ID or scenario word in the findings.
+  - Stage 4 rewrites, reviews, and re-locks the story's tests.
+  - A second failing report for the same story's AC escalates once and plans no round 2.
+  - The same report twice changes nothing.
+- **Depends on:** E4-S2-T2, decision 0105
+- **Brief sections:** 7.6, 7.9, 7.10
+- **Subtasks:**
+  - [ ] `failure_category` and the round file (`factory-rebuild/1`), repeat-safe
+  - [ ] Guard: one round per story, then a story-level `STUCK-RETRY-LIMIT` escalation; an answer lets the run go on to the gate
+  - [ ] A factory reopen of the locked tests (`escalation_id: null`, author `factory`, findings per AC) consumed by `run_story_tests`
+  - [ ] `needs_rebuild` stories are active for stage 4; the router goes from `staging` to `tests` for them
+  - [ ] Unit tests; user manual (what a rebuild round is, and what the escalation asks)
+
+#### E4-S2-T5. Rebuild fix task, second PR, and re-verifying (plan change, decision 0137)
+- **Goal:** After the tests are re-locked, one fix task `<story>-R<n>` runs the normal RPI chain on a new branch from `main` and merges through its own PR. Staging and the hidden scenarios run again on the new `main`. A rebuild task must change code, and its reopened tests must fail before the fix.
+- **Files:**
+  - `src/factory/jira/importer.py` (the `rebuild` list in `plan.json`);
+  - `src/factory/rpi/nodes.py`, `src/factory/rpi/implement.py` (no "already satisfied" for a rebuild task; must fail first);
+  - `src/factory/spec/bundles.py` (`rebuild` in the bundle);
+  - `src/factory/graph/worktree.py` (`-r<n>` branch);
+  - `src/factory/release/pr.py` (`<story>-r<n>` PR);
+  - `src/factory/checks/traceability.py` (the `R<n>` key);
+  - `src/factory/release/evidence.py` (newest PR per story; rebuild rounds);
+  - `src/factory/jira/tracker.py` (skip keys with no Jira issue);
+  - `tests/fault_injection/test_hidden_scenarios.py`;
+  - unit tests per file.
+- **Done when:**
+  - `uv run pytest tests/fault_injection/test_hidden_scenarios.py` passes. With BR-02's check removed on `main`, HS-02 fails, the story is rebuilt once (tests first, then the fix), merged again, and HS-02 passes at the gate.
+  - The variant whose fix leaves the check out escalates `rebuild_rounds`.
+  - The full unit and fault suites pass.
+- **Depends on:** E4-S2-T4
+- **Brief sections:** 7.6, 7.9, 7.14
+- **Subtasks:**
+  - [ ] The fix task in `plan.json` (`rebuild` list; no Jira issue; risk from the story's tasks)
+  - [ ] Rebuild bundle (`rebuild: {round, acs}`); no change = failed try; first test run before the commit must fail, else `STUCK-POLICY`
+  - [ ] New story branch and worktree from `main`; second PR file; merge gate and traceability accept `<story>-R<n>`
+  - [ ] Staging and hidden scenarios rerun under a new label; evidence uses the newest PR and lists the rounds
+  - [ ] Smoke fault test (rebuild passes; rebuild still failing escalates)
+
 ---
 
 ### E4-S3. Evidence pack
