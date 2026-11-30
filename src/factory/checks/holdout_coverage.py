@@ -175,7 +175,9 @@ def proxy_completer(config: FactoryConfig, *, timeout_seconds: int = 300) -> Com
     key = config.env.llm_proxy_admin_key.get_secret_value()
 
     def complete(model: str, messages: list[dict[str, str]]) -> tuple[str, Mapping[str, Any]]:
-        payload = {"model": model, "messages": messages, "max_tokens": 4000, "temperature": 0}
+        # No ``temperature``: Haiku 5.5 (every tier, decision 0083) accepts only the
+        # default, and the proxy refuses any other value with HTTP 400 (decision 0134).
+        payload = {"model": model, "messages": messages, "max_tokens": 4000}
         request = urllib.request.Request(
             url,
             json.dumps(payload).encode("utf-8"),

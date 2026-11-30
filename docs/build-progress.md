@@ -83,7 +83,7 @@ Next task: E4-S4-T2
     2. a rebuild path from failed scenarios (0132's follow-up: AC IDs only, with a loop guard);
     3. smaller fixes: trim the release summarizer's bundle; the traceability row with no AC; the harness should escalate, not crash, on staging and holdout failures;
     4. then run 9, fresh.
-  - **Done (decision 0134, owner chose these two checks):** `factory check` prints the pack checklist's warnings, and `factory check --holdout-coverage` makes one model call listing which spec IDs state each hidden scenario. On the pre-0133 pack, the checklist flags all five of run 8's gaps. **The coverage check has not run against the real proxy yet:** Docker was stopped. Run it once with `llm-proxy` up before run 9.
+  - **Done (decision 0134, owner chose these two checks):** `factory check` prints the pack checklist's warnings, and `factory check --holdout-coverage` makes one model call listing which spec IDs state each hidden scenario. On the pre-0133 pack, the checklist flags all five of run 8's gaps. **2026-11-30: first real run.** The call first failed with HTTP 400 (`temperature: 0`, which Haiku 5.5 refuses); `temperature` is no longer sent (0134 addendum). On the current pack 11 of 12 scenarios are covered, including all five of run 8's gaps (0.0015 USD). **HS-05 is missing** (partly BR-05): the spec does not say what happens when writing to the user cache fails. A pack change is the owner's.
   - **Also still open:**
     - the stage-4 question gap (#27, #34, #38, #52) and stage-4 answers not reaching the RPI bundles (#40);
     - the older `test_smoke_run_completes_stages_0_to_5` failure;

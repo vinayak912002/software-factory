@@ -45,9 +45,12 @@ FT-01 run 8 cost 2.43 USD and many hours. Its last stage found five hidden scena
 - **It is for the owner only.** The output names scenario behaviour, so nothing feeds it to a builder session, and the user manual says not to copy it into the pack word for word.
 - **It never fails readiness,** and it runs only when asked.
 
-### Not yet run against the real proxy
+### First run against the real proxy (2026-11-30)
 
-Docker was stopped when this was built, so the coverage check has been tested only with a fake model. Run it once with `llm-proxy` up, on the pack before and after 0133: the pre-0133 copy is in Claude's scratchpad for this session, or can be rebuilt from 0133's list.
+- **The first call failed with HTTP 400.** The request sent `temperature: 0`, and the proxy refused it: Haiku 5.5, which serves every tier (decision 0083), accepts only the default temperature. The fake model never checked this. Fix: the request no longer sends `temperature`. Claude chose this (flag if wrong); the alternative, `drop_params` in the proxy config, would silently drop other parameters too.
+- **On the current (post-0133) pack:** 11 of 12 scenarios are covered, including all five of run 8's gaps (HS-01 by BR-34/AC-053, HS-03 by BR-32/AC-051, HS-09 by BR-06/AC-050, HS-11 by BR-33/AC-052, HS-12 by BR-35/AC-054). One call, 0.0015 USD; report `<workspace_root>/reports/holdout-coverage/533b2709255e.json`.
+- **One new gap, for the owner:** HS-05 is `missing` (partly BR-05). The spec does not say what happens when writing to the user cache fails. Run 8 passed HS-05, so the builders happened to get it right, but nothing in `build-input/` asks for it. A pack change is the owner's.
+- **Not run on the pre-0133 pack.** That copy was in the earlier session's scratchpad, which is gone. It could be rebuilt from 0133's list, but that would only confirm the check finds gaps the checklist already flagged.
 
 ### Not done
 
