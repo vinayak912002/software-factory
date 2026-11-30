@@ -170,6 +170,50 @@ def map_path(config: FactoryConfig, run_id: str) -> Path:
     return config.verifier_dir(run_id) / MAP_FILE
 
 
+def read_writer_retries(config: FactoryConfig, run_id: str) -> list[dict[str, Any]]:
+    """The writer's ``retry-<k>.json`` files (decision 0139), oldest first."""
+    work = writer_dir(config, run_id)
+    paths = sorted(work.glob("retry-*.json"), key=lambda p: int(p.stem.split("-")[1]))
+    return [json.loads(p.read_text(encoding="utf-8")) for p in paths]
+
+
+def retry_holdout_writer(
+    config: FactoryConfig, run_id: str, *, answer: str, author: str | None = None
+) -> Path | None:
+    """Let :func:`run_holdout_writer` try again after the owner answered its escalation.
+
+    Moves the saved ``failed`` or ``stopped`` ``result.json`` to
+    ``result-<k>.superseded.json`` and writes ``retry-<k>.json`` (``after_session``, the
+    answer, its author). The next run counts its tries only from the sessions after it,
+    numbers its sessions on from the old ones (so each cost row stays its own), and
+    gives the first session the old problems plus the answer. Returns the retry file,
+    or ``None`` when there is no failed result to retry (a repeat, or nothing ran).
+    Decision 0139.
+    """
+    work = writer_dir(config, run_id)
+    result_path = work / "result.json"
+    if not result_path.is_file():
+        return None
+    saved = json.loads(result_path.read_text(encoding="utf-8"))
+    if saved.get("status") == "ok":
+        raise HoldoutError("the holdout tests were written; there is nothing to retry")
+    text = answer.strip()
+    if not text:
+        raise HoldoutError("the answer is empty")
+    retries = read_writer_retries(config, run_id)
+    sessions = len(list(work.glob("session-*.json")))
+    if retries and int(retries[-1]["after_session"]) == sessions:
+        k = int(retries[-1]["retry"])  # interrupted after the retry file: finish it
+    else:
+        k = len(retries) + 1
+        _write_json(
+            work / f"retry-{k}.json",
+            {"retry": k, "after_session": sessions, "answer": text, "author": author},
+        )
+    result_path.replace(work / f"result-{k}.superseded.json")
+    return work / f"retry-{k}.json"
+
+
 # --------------------------------------------------------------------------- scenarios
 
 
@@ -540,10 +584,16 @@ def run_holdout_writer(
     tests = holdout_tests_dir(config, run_id)
     limit = config.limits.attempts_per_check
 
-    saved = [
+    every = [
         json.loads(p.read_text(encoding="utf-8"))
         for p in sorted(work.glob("session-*.json"), key=lambda p: int(p.stem.split("-")[1]))
     ]
+    number = len(every)
+    # Decision 0139: after an owner's answer to the writer's escalation, only the
+    # sessions since the newest retry count; the first one starts with an empty folder.
+    retries = read_writer_retries(config, run_id)
+    start = int(retries[-1]["after_session"]) if retries else 0
+    saved = every[start:]
     # Decision 0131 (owner's rule of 0121): a session that ran out of room is continued
     # by the next one from its files and summary, and is not one of the tries.
     tries = sum(1 for s in saved if not s.get("continued"))
@@ -554,7 +604,11 @@ def run_holdout_writer(
         restarts += 1
     problems: list[str] = list(saved[-1]["problems"]) if saved else []
     previous: dict[str, Any] | None = saved[-1].get("previous") if saved else None
-    number = len(saved)
+    if retries and not saved:
+        problems = [
+            *(every[-1]["problems"] if every else []),
+            f"The owner's answer to the escalation: {retries[-1]['answer']}",
+        ]
     cap = config.limits.context_restarts
     outcome: HoldoutTests | None = None
     while tries < limit:
@@ -1435,7 +1489,9 @@ __all__ = [
     "map_path",
     "name_part",
     "read_scenarios",
+    "read_writer_retries",
     "reopen_stories",
+    "retry_holdout_writer",
     "run_hidden_scenarios",
     "run_holdout_writer",
     "scenario_docker_args",

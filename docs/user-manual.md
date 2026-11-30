@@ -400,6 +400,7 @@ FACTORY_TEST_FT01_INPUT=1 uv run --env-file .env pytest \
 - Each run has its own workspace, `<workspace_root>/ft01/<run>/`. To rerun a run after a crash, set `FACTORY_FT01_RUN_ID=<run>`: saved sessions are reused, not paid for again.
 - No new session starts once the run has spent `FACTORY_FT01_SPEND_CAP_USD` (default 5). `limits.budget_usd` must stay equal to the pack's autonomy policy, or readiness stops the run.
 - When a high-risk task's plan needs your approval, the test prints the issue file. Answer in it as in section 9.3 (`"answer": {"author": "<you>", "body": "pass"}` and `"state": "closed"`). The test sees the answer within 30 seconds and goes on.
+- If stage 7 cannot go on (a failed staging deploy or health check, a holdout writer that failed its tries, or a hidden-scenario run that cannot start), the test opens a `STAGE-7` escalation issue and prints its file (decision 0139). Fix the cause, then answer with `Answer: <what you changed>` and close it. The test records the answer and runs stage 7 again. For a holdout writer stop, the writer starts fresh tries, and your answer is given to it. To end the run instead, stop the process.
 - It never answers the release issue. Go or no-go is yours.
 - The cost report is `runs/<run>/reports/cost.json`.
 

@@ -62,6 +62,8 @@ from factory.release.verifier import (
     leaked_scenarios,
     map_path,
     read_scenarios,
+    read_writer_retries,
+    retry_holdout_writer,
     run_holdout_writer,
     serve,
     stage_api_contract,
@@ -642,6 +644,90 @@ def test_an_interrupted_run_counts_its_saved_sessions(config: FactoryConfig, sha
     assert call.bundle is not None and call.bundle["attempt"] == limit
     problems = call.bundle["revision"]["problems"]
     assert any(p.startswith("test_audit.py repeats") for p in problems)
+
+
+# --- a retry after the owner's answer (decision 0139) -------------------------------------
+
+
+def _used_up(config: FactoryConfig, sha: str) -> int:
+    limit = config.limits.attempts_per_check
+    sessions = [FakeSession(done(), edits={"test_audit.py": LEAKY}) for _ in range(limit)]
+    outcome = run_holdout_writer(RUN, sha, config, runner=runner(config, *sessions))
+    assert outcome.status == "failed"
+    return limit
+
+
+def test_a_retry_after_the_answer_starts_fresh_tries_numbered_on(
+    config: FactoryConfig, sha: str, engine: Engine
+) -> None:
+    limit = _used_up(config, sha)
+    path = retry_holdout_writer(config, RUN, answer="Use fewer words.", author="owner")
+    work = writer_dir(config, RUN)
+    assert path == work / "retry-1.json"
+    assert read_writer_retries(config, RUN) == [
+        {"retry": 1, "after_session": limit, "answer": "Use fewer words.", "author": "owner"}
+    ]
+    assert not (work / "result.json").exists()
+    assert json.loads((work / "result-1.superseded.json").read_text())["status"] == "failed"
+
+    make = sessionmaker(engine)
+    with make() as db, db.begin():
+        db.add(RunRow(id=uuid.UUID(RUN)))
+    scripts = {
+        (HOLDOUT_TASK, W, 1): FakeSession(done(), edits={"test_audit.py": LEAKY}),
+        (HOLDOUT_TASK, W, 2): FakeSession(done(), edits=GOOD_TESTS),
+    }
+    fake = FakeAgentRunner(scripts, workdir=holdout_tests_dir(config, RUN))
+    sink = database_cost_sink(make, uuid.UUID(RUN))
+    outcome = run_holdout_writer(RUN, sha, config, runner=fake, on_cost=sink)
+
+    assert outcome.status == "ok" and outcome.sessions == limit + 2
+    first = fake.calls[0].bundle
+    assert first is not None and first["attempt"] == limit + 1
+    problems = first["revision"]["problems"]
+    assert problems[-1] == "The owner's answer to the escalation: Use fewer words."
+    assert any(p.startswith("test_audit.py repeats") for p in problems[:-1])
+    assert "previous_session" not in first
+    with make() as db:
+        names = set(db.scalars(select(Cost.session)))
+    assert names == {run_session_name(RUN, W, limit + 1), run_session_name(RUN, W, limit + 2)}
+
+
+def test_a_retry_counts_only_the_tries_after_it(config: FactoryConfig, sha: str) -> None:
+    limit = _used_up(config, sha)
+    retry_holdout_writer(config, RUN, answer="again")
+    scripts = {
+        (HOLDOUT_TASK, W, n): FakeSession(done(), edits={"test_audit.py": LEAKY})
+        for n in range(1, limit + 1)
+    }
+    fake = FakeAgentRunner(scripts, workdir=holdout_tests_dir(config, RUN))
+    outcome = run_holdout_writer(RUN, sha, config, runner=fake)
+    assert outcome.status == "failed" and len(fake.calls) == limit
+    assert outcome.stop is not None and outcome.stop.code == StopCode.RETRY_LIMIT
+    retry_holdout_writer(config, RUN, answer="once more")
+    assert [r["after_session"] for r in read_writer_retries(config, RUN)] == [limit, 2 * limit]
+
+
+def test_a_retry_is_repeat_safe_and_refuses_an_ok_result(config: FactoryConfig, sha: str) -> None:
+    assert retry_holdout_writer(config, RUN, answer="nothing ran") is None
+    _used_up(config, sha)
+    work = writer_dir(config, RUN)
+    first = retry_holdout_writer(config, RUN, answer="go")
+    assert retry_holdout_writer(config, RUN, answer="go") is None  # already set aside
+    # Interrupted after the retry file: the next call finishes the same retry.
+    shutil.copy(work / "result-1.superseded.json", work / "result.json")
+    assert retry_holdout_writer(config, RUN, answer="go") == first
+    assert len(read_writer_retries(config, RUN)) == 1
+    with pytest.raises(HoldoutError, match="empty"):
+        shutil.copy(work / "result-1.superseded.json", work / "result.json")
+        retry_holdout_writer(config, RUN, answer="  ")
+
+
+def test_an_ok_result_is_not_retried(config: FactoryConfig, sha: str) -> None:
+    fake = runner(config, FakeSession(done(), edits=GOOD_TESTS))
+    assert run_holdout_writer(RUN, sha, config, runner=fake).status == "ok"
+    with pytest.raises(HoldoutError, match="nothing to retry"):
+        retry_holdout_writer(config, RUN, answer="go")
 
 
 def test_no_snapshot_means_no_session(config: FactoryConfig, pack: Path) -> None:

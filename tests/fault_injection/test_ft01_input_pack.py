@@ -63,7 +63,14 @@ from factory.agents.test_reviewer import answer_story_tests
 from factory.agents.test_writer import read_reopens
 from factory.checks.limits import BudgetTracker, database_cost_sink
 from factory.config import FactoryConfig, load_config
-from factory.db.models import Cost, Escalation, EscalationKind, EscalationStatus
+from factory.db.models import (
+    Cost,
+    Decision,
+    Escalation,
+    EscalationKind,
+    EscalationStatus,
+    StopCode,
+)
 from factory.db.models import Story as StoryRow
 from factory.db.models import Task as TaskRow
 from factory.escalation.diagnosis import LABEL as DIAGNOSIS_LABEL
@@ -87,6 +94,9 @@ from factory.escalation.stop_codes import (
     database_attempt_recorder,
     database_escalation_code_lookup,
 )
+from factory.escalation.stop_codes import (
+    escalation_id as derived_escalation_id,
+)
 from factory.graph.builder import build_graph
 from factory.graph.nodes import Node, make_review_tests_node
 from factory.graph.state import RunState, Stage, new_run_state, validate_run_state
@@ -97,10 +107,12 @@ from factory.observability.tracing import Tracing
 from factory.records.sink import database_record_sink
 from factory.release.evidence import evidence_dir
 from factory.release.gate import make_evidence_gate_node, release_escalation_id
-from factory.release.staging import deploy_to_staging, stop_staging_service
+from factory.release.staging import StagingError, deploy_to_staging, stop_staging_service
 from factory.release.summary import SUMMARY_TASK, SessionSummarizer, summary_policy
 from factory.release.verifier import (
+    ScenarioUnavailableError,
     VerifierContainerExecutor,
+    retry_holdout_writer,
     run_holdout_writer,
     verify_hidden_scenarios,
 )
@@ -339,11 +351,34 @@ class InputPackFactory(RealAgentFactory):
         return self.capped(CappedRunner(runner, self.sessions), run_id)
 
     def staging(self, state: RunState) -> dict[str, Any]:
+        """Stage 7; a step that cannot go on is escalated, answered, and tried again
+        (decision 0139), instead of ending the process."""
+        run_id = state["run_id"]
+        while True:
+            try:
+                return self.stage7(state)
+            except Stage7Error as stop:
+                print(f"stage 7 stopped: {stop}", flush=True)
+                self.answer_stage7(run_id, stop)
+
+    def stage7(self, state: RunState) -> dict[str, Any]:
         run_id = state["run_id"]
         sink = self.run_sink(run_id)
-        deployed = deploy_to_staging(self.config, run_id=run_id, on_event=sink)
+        try:
+            deployed = deploy_to_staging(self.config, run_id=run_id, on_event=sink)
+        except StagingError as exc:
+            code = getattr(exc, "stop_code", StopCode.PERMISSION)
+            raise Stage7Error(STAGING_STEP, code, f"the staging deploy failed: {exc}") from exc
         print(f"staging deploy {deployed.deploy}: {deployed.status}", flush=True)
-        assert deployed.passed, f"staging {deployed.status} at {deployed.failed_step}"
+        if not deployed.passed:
+            where = deployed.failed_step or deployed.failed_check or "?"
+            raise Stage7Error(
+                STAGING_STEP,
+                StopCode.PERMISSION,
+                f"staging deploy {deployed.deploy} ended {deployed.status} at {where}; "
+                f"log {deployed.log_path}",
+                {"deploy": deployed.deploy, "status": deployed.status, "failed": where},
+            )
         pack = self.config.pack_path
         sha = snapshot_pack(pack, self.config).name
         snapshot_holdout(pack, self.config)
@@ -356,23 +391,164 @@ class InputPackFactory(RealAgentFactory):
             on_event=sink,
         )
         print(f"holdout tests: {written.status}", flush=True)
-        assert written.status == "ok", written.problems
+        if written.status != "ok":
+            assert written.stop is not None
+            raise Stage7Error(
+                HOLDOUT_STEP,
+                written.stop.code,
+                written.stop.reason,
+                {"sessions": written.sessions, "problems": list(written.problems)},
+            )
         label = deployed.digest[:12]
         self.labels[run_id] = label
-        report = verify_hidden_scenarios(
-            self.config,
-            run_id,
-            sha,
-            load_plan_from_recording(self.config.jira),
-            self.session_factory,
-            label=label,
-            on_event=sink,
-            # Decision 0132 (owner): failed scenarios go to the release gate as evidence;
-            # the owner reopens stories there. A reopened story has no build work yet.
-            reopen=False,
-        )
+        try:
+            report = verify_hidden_scenarios(
+                self.config,
+                run_id,
+                sha,
+                load_plan_from_recording(self.config.jira),
+                self.session_factory,
+                label=label,
+                on_event=sink,
+                # Decision 0132 (owner): failed scenarios go to the release gate as
+                # evidence; the owner reopens stories there. A reopened story has no
+                # build work yet.
+                reopen=False,
+            )
+        except ScenarioUnavailableError as exc:
+            raise Stage7Error(SCENARIOS_STEP, exc.stop_code, str(exc)) from exc
         print(f"hidden scenarios passed: {report.passed}; {report.failures}", flush=True)
         return {"reopened": []}
+
+    def answer_stage7(self, run_id: str, stop: Stage7Error) -> None:
+        """Open (or reuse) the stop's issue, wait for the owner's answer, record it."""
+        config = self.config
+        ident, path = open_stage7_escalation(config, self.session_factory, run_id, stop)
+        issue = json.loads(path.read_text(encoding="utf-8"))
+        where = where_to_answer(config, path, "Answer: <what you changed>; stage 7 runs again")
+        print(f"\n*** ESCALATION NEEDS AN ANSWER: {issue['title']}\n*** {where}\n", flush=True)
+        while (found := check_issue(path, config).answer) is None:
+            time.sleep(APPROVAL_POLL_SECONDS)
+        print(answer_received(STAGE7_KEY, found), flush=True)
+        record_stage7_answer(config, self.session_factory, run_id, ident, stop, found)
+        print(f"answered stage-7 escalation {ident}; stage 7 runs again", flush=True)
+
+
+#: The issue's "story" of a run-level stage-7 escalation (no story or task row).
+STAGE7_KEY = "STAGE-7"
+STAGING_STEP = "staging"
+HOLDOUT_STEP = "holdout_tests"
+SCENARIOS_STEP = "hidden_scenarios"
+
+
+class Stage7Error(Exception):
+    """A stage-7 step that cannot go on; the harness escalates it (decision 0139)."""
+
+    def __init__(
+        self, step: str, code: StopCode, reason: str, details: Mapping[str, Any] | None = None
+    ) -> None:
+        super().__init__(f"{step}: {code.value}: {reason}")
+        self.step, self.code, self.reason = step, code, reason
+        self.details = dict(details or {})
+
+
+def stage7_escalation_id(run_id: str, number: int) -> str:
+    """The derived ID of the run's ``number``-th stage-7 escalation."""
+    return derived_escalation_id(run_id, STAGE7_KEY, number)
+
+
+def open_stage7_escalation(
+    config: FactoryConfig, sf: sessionmaker[Session], run_id: str, stop: Stage7Error
+) -> tuple[str, Path]:
+    """The run-level ``escalations`` row and issue of ``stop``: the run's first stage-7
+    escalation that is not resolved, so a restarted process reuses the open one."""
+    number = 1
+    while True:
+        ident = stage7_escalation_id(run_id, number)
+        with sf() as db:
+            row = db.get(Escalation, uuid.UUID(ident))
+            status = row.status if row is not None else None
+        if status != EscalationStatus.RESOLVED:
+            break
+        number += 1
+    if status is None:
+        with sf() as db, db.begin():
+            db.add(
+                Escalation(
+                    id=uuid.UUID(ident),
+                    run_id=uuid.UUID(run_id),
+                    story_id=None,
+                    task_id=None,
+                    kind=EscalationKind.ESCALATION,
+                    stop_code=stop.code,
+                    status=EscalationStatus.OPEN,
+                    ids=[],
+                    question=stop.reason,
+                    options=[],
+                )
+            )
+    request = EscalationRequest(
+        escalation_id=ident,
+        run_id=run_id,
+        story_key=STAGE7_KEY,
+        task_key="",
+        step=stop.step,
+        code=stop.code,
+        reason=stop.reason,
+        detector="stage7",
+        details=stop.details,
+        question_id=None,
+    )
+    spec = IssueSpec.from_escalation(
+        request,
+        diagnosis=(
+            f"{DIAGNOSIS_LABEL} not available: stage-7 escalations get no diagnosis "
+            "session. The deploy, holdout writer, and scenario files are in the run's "
+            "staging and verifier folders."
+        ),
+        what_was_tried=[f"stage 7 ({stop.step}): {stop.reason}"],
+        blocked_work=["release gate"],
+    )
+    path = create_escalation_issue(spec, config)
+    with sf() as db, db.begin():
+        row = db.get(Escalation, uuid.UUID(ident))
+        assert row is not None
+        if row.issue_ref is None:
+            row.issue_ref = str(path)
+    return ident, path
+
+
+def record_stage7_answer(
+    config: FactoryConfig,
+    sf: sessionmaker[Session],
+    run_id: str,
+    ident: str,
+    stop: Stage7Error,
+    answer: Answer,
+) -> None:
+    """Resolve the row with one ``decisions`` row (no decision file: no story worktree);
+    a holdout writer stop also sets its failed result aside (``retry_holdout_writer``),
+    so the next stage-7 try starts fresh writer sessions. Repeat-safe."""
+    if stop.step == HOLDOUT_STEP:
+        retry_holdout_writer(config, run_id, answer=answer.text, author=answer.author)
+    with sf() as db, db.begin():
+        row = db.get(Escalation, uuid.UUID(ident))
+        assert row is not None
+        if row.status == EscalationStatus.RESOLVED:
+            return
+        row.answer = answer.text
+        row.status = EscalationStatus.RESOLVED
+        row.resolved_at = datetime.now(UTC)
+        code = row.stop_code.value if row.stop_code is not None else "none"
+        db.add(
+            Decision(
+                run_id=row.run_id,
+                escalation_id=row.id,
+                title=f"{STAGE7_KEY}: owner's answer ({code})",
+                answer=answer.text,
+                doc_path=None,
+            )
+        )
 
 
 def run_cost_report(engine: Engine, run_id: str) -> dict[str, Any]:
