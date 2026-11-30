@@ -20,7 +20,7 @@ Next task: E4-S4-T2
 - **Holdout coverage, first real run (0134 addendum):**
   - The first call failed with HTTP 400 (`temperature: 0`, which Haiku 5.5 refuses). `temperature` is no longer sent.
   - On the current pack, 11 of 12 scenarios are covered, including all five of run 8's gaps (0.0015 USD).
-  - **HS-05 is missing:** the pack does not say what happens when writing to the user cache fails. Claude drafted a rule for the owner (BR-36, AC-055; see the session's reply). It is not in the pack yet.
+  - **HS-05 is missing:** the pack does not say what happens when writing to the user cache fails. **Decision 0136 (owner approved Claude's draft):** the pack now has BR-36, AC-055, and two test-plan rows, and TLDR-26 and TLDR-27 carry them. `factory check` and `validate_pack.py` both → `READY`, and HS-05 is covered. On that call HS-07 came back `partial` (an empty `XDG_DATA_DIRS` entry), though it was `covered` the call before. With no `temperature`, the check's answers vary between calls. Whether HS-07 needs a rule is the owner's call.
 - **0135 (owner: fix both before run 9; Claude chose the details):**
   - Stage 4 now checks the story's questions folder after each writer round and reviewer session, the same way the RPI chain does. A question escalates under its own ID and code. The outcome is saved once per session, so a replay stops at the same point.
   - `answer_story_tests` now records through `record_answer`: the decision file is committed in the worktree and a `decisions` row is written. The story's task bundles therefore get the answer. This closes #27/#34/#38/#52 and #40.
@@ -28,7 +28,7 @@ Next task: E4-S4-T2
 - **Notes for the next session:**
   - **Do not start run 9 until the owner says so.** It must be fresh.
   - **Still planned, for the owner to order:**
-    - the HS-05 pack rule (owner to approve the draft);
+    - HS-07: whether to add a rule (owner);
     - the rebuild path from failed scenarios (0132's follow-up);
     - the smaller fixes: the summarizer bundle, the traceability row with no AC, and the harness escalating on staging and holdout failures.
   - **Also still open:**

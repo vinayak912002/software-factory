@@ -137,3 +137,17 @@ FT-01 run `698bb84e-…` failed five hidden scenarios on behaviours that `build-
 | `field.json` | `030b183021187708ed5f1dfc0a94039a36de6aec4bd663d0b63f9e09e8f4bddc` (unchanged) |
 | `issueLinkType.json` | `3c79242f9cd54bd0d5366a7737087af1d48dafa780ff04c7685e40ba18eca126` (unchanged) |
 | `search-jql-page-1.json` | `e0877c7441c9da33a40b0ceaf37638c16b5da88339aabdb4d696ac3930211b29` |
+
+## Plan change 2026-11-30 (owner, decision 0136)
+
+The holdout coverage check found that nothing in the pack states what happens when writing to the user cache fails (HS-05). The owner approved BR-36, AC-055, and two test-plan rows. In the generator, tasks T15 (TLDR-26) and T16 (TLDR-27) carry the new AC, rule, tests, and checklist items. `factory check` → `READY`; the pack's `validate_pack.py` → `READY`.
+
+- Counts, keys, links, and risks are unchanged.
+- Generator SHA-256 `481c0f901803aacdc0431b8de3d2781cfa4eadb8f33c1ad9139faa2c795f7d14`.
+
+| File | SHA-256 |
+|---|---|
+| `recording.json` | `291b8d0d4b02378c241198ae35f6f83aa068c5bd7d76e245666959a8897bc2da` (unchanged) |
+| `field.json` | `030b183021187708ed5f1dfc0a94039a36de6aec4bd663d0b63f9e09e8f4bddc` (unchanged) |
+| `issueLinkType.json` | `3c79242f9cd54bd0d5366a7737087af1d48dafa780ff04c7685e40ba18eca126` (unchanged) |
+| `search-jql-page-1.json` | `7af6aca11c78e785549edc35a4182d153bd272bb6d126838a135b15965f8d2dd` |
