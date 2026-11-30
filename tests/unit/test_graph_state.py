@@ -221,9 +221,11 @@ def test_halted_run_ends_after_any_stage(status: str, stage: Stage) -> None:
     assert next_stage(stage, _with(status=status, reopened=["TLDR-2"])) == END
 
 
-@pytest.mark.parametrize("stage", ["staging", "evidence_gate"])
-def test_reopened_stories_return_to_build(stage: Stage) -> None:
-    assert next_stage(stage, _with(status="running", reopened=["TLDR-2"])) == "build"
+@pytest.mark.parametrize(("stage", "target"), [("staging", "tests"), ("evidence_gate", "build")])
+def test_reopened_stories_go_back(stage: Stage, target: Stage) -> None:
+    """A failed hidden scenario rebuilds its story's tests first (decision 0137); a no-go
+    reopen goes back to build (decision 0091)."""
+    assert next_stage(stage, _with(status="running", reopened=["TLDR-2"])) == target
 
 
 @pytest.mark.parametrize("stage", [s for s in STAGES if s not in ("staging", "evidence_gate")])
@@ -243,7 +245,7 @@ def test_graph_compiles_with_expected_edges() -> None:
     for before, after in itertools.pairwise(STAGES):
         assert (before, after) in edges
         assert (before, "__end__") in edges
-    assert ("staging", "build") in edges
+    assert ("staging", "tests") in edges
     assert ("evidence_gate", "build") in edges
     assert ("close", "__end__") in edges
 
@@ -378,7 +380,7 @@ def test_stopped_run_ends_after_first_node() -> None:
     assert _visited(_with(status="stopped")) == ["trigger"]
 
 
-def test_reopened_run_loops_back_to_build() -> None:
+def test_reopened_run_loops_back_to_tests() -> None:
     visited: list[str] = []
     with pytest.raises(GraphRecursionError):
         for update in compile_graph().stream(
@@ -388,4 +390,4 @@ def test_reopened_run_loops_back_to_build() -> None:
         ):
             visited.extend(update)
     assert visited[:8] == list(STAGES[:8])
-    assert visited[8:11] == ["build", "verify_merge", "staging"]
+    assert visited[8:11] == ["tests", "build", "verify_merge"]

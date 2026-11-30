@@ -9,8 +9,10 @@ Routing rules (decision 0023):
 - A run whose status is ``stopped``, ``failed``, or ``done`` ends the graph after the
   current node. ``stopped`` covers an escalation waiting for an answer and a no-go that
   ends the run; answering an escalation and resuming is E2's work.
-- After ``staging`` or ``evidence_gate``, stories listed in ``reopened`` send the run back
-  to ``build`` (a failed hidden scenario, or a no-go that reopens stories).
+- After ``staging``, stories listed in ``reopened`` send the run back to ``tests``: a
+  failed hidden scenario rebuilds its story's tests first (decision 0137).
+- After ``evidence_gate``, stories listed in ``reopened`` send the run back to ``build`` (a
+  no-go that reopens stories).
 - After ``verify_merge``, one story at a time (decision 0093,
   :mod:`factory.graph.story_order`): a ready story that has not had stage 4 yet sends the
   run back to ``tests``; every story ``done`` (or none) moves on to ``staging``; otherwise
@@ -44,7 +46,8 @@ from factory.rpi.nodes import RPI_NODES, RPI_STEPS, RpiNode, RpiState, RpiStep
 Route = Stage | Literal["__end__"]
 
 _HALTED: frozenset[str] = frozenset({"stopped", "failed", "done"})
-_REOPEN_FROM: frozenset[Stage] = frozenset({"staging", "evidence_gate"})
+#: Where ``reopened`` stories send the run, by the stage that reopened them.
+_REOPEN_FROM: Mapping[Stage, Stage] = {"staging": "tests", "evidence_gate": "build"}
 
 
 def next_stage(after: Stage, state: RunState) -> Route:
@@ -52,7 +55,7 @@ def next_stage(after: Stage, state: RunState) -> Route:
     if after == "close" or state["status"] in _HALTED:
         return cast(Route, END)
     if after in _REOPEN_FROM and state["reopened"]:
-        return "build"
+        return _REOPEN_FROM[after]
     if after == "verify_merge":
         return _after_merge(state)
     return STAGES[STAGES.index(after) + 1]
@@ -84,7 +87,7 @@ def _destinations(after: Stage) -> list[str]:
         return [END]
     targets: list[str] = [STAGES[STAGES.index(after) + 1], END]
     if after in _REOPEN_FROM:
-        targets.append("build")
+        targets.append(_REOPEN_FROM[after])
     if after == "verify_merge":
         targets.append("tests")
     return targets

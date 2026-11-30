@@ -56,6 +56,8 @@ LOG_TAIL_CHARS: Final = 4000
 #: How much of the escalation's question goes into the findings.
 QUESTION_CHARS: Final = 4000
 REOPEN_SCHEMA: Final = "factory-tests-reopen/1"
+#: The author of a reopen the factory makes itself, for a rebuild round (decision 0137).
+FACTORY_AUTHOR: Final = "factory"
 
 
 class ReopenError(Exception):
@@ -68,17 +70,22 @@ class Reopen:
 
     number: int
     path: Path
-    escalation_id: str
+    #: ``None`` for a factory reopen from a rebuild round (decision 0137).
+    escalation_id: str | None
     story_key: str
     task_key: str
-    answer: str
+    #: ``None`` for a factory reopen: no person answered anything.
+    answer: str | None
     author: str | None
     findings: tuple[dict[str, str], ...]
     superseded_lock: Path
+    rebuild_round: int | None = None
 
     @property
     def decision_text(self) -> str:
         """The answer as the decision records it, with its ``reopen-tests:`` form."""
+        if self.answer is None:
+            raise ReopenError(f"reopen {self.number} of {self.story_key} has no owner answer")
         return decision_text(self.answer)
 
 
@@ -143,16 +150,18 @@ def reopen_findings(
 
 def _from_json(config: FactoryConfig, run_id: str, number: int, data: dict[str, Any]) -> Reopen:
     story_key = str(data["story_key"])
+    ident, answer, rebuild = data["escalation_id"], data.get("answer"), data.get("rebuild_round")
     return Reopen(
         number=number,
         path=reopen_path(config, run_id, story_key, number),
-        escalation_id=str(data["escalation_id"]),
+        escalation_id=str(ident) if ident is not None else None,
         story_key=story_key,
         task_key=str(data["task_key"]),
-        answer=str(data["answer"]),
+        answer=str(answer) if answer is not None else None,
         author=data.get("author"),
         findings=tuple(dict(f) for f in data["findings"]),
         superseded_lock=superseded_lock_path(config, run_id, story_key, number),
+        rebuild_round=int(rebuild) if rebuild is not None else None,
     )
 
 
@@ -161,7 +170,17 @@ def find_reopen(
 ) -> Reopen | None:
     """The story's reopen recorded for ``escalation_id``, or ``None``."""
     for number, data in enumerate(read_reopens(config, run_id, story_key), start=1):
-        if str(data["escalation_id"]) == escalation_id:
+        if data["escalation_id"] is not None and str(data["escalation_id"]) == escalation_id:
+            return _from_json(config, run_id, number, data)
+    return None
+
+
+def find_rebuild_reopen(
+    config: FactoryConfig, run_id: str, story_key: str, rebuild_round: int
+) -> Reopen | None:
+    """The story's factory reopen for rebuild round ``rebuild_round``, or ``None``."""
+    for number, data in enumerate(read_reopens(config, run_id, story_key), start=1):
+        if data["escalation_id"] is None and data.get("rebuild_round") == rebuild_round:
             return _from_json(config, run_id, number, data)
     return None
 
@@ -268,6 +287,58 @@ def reopen_story_tests(
     return reopen
 
 
+def factory_reopen(
+    config: FactoryConfig,
+    run_id: str,
+    story_key: str,
+    *,
+    task_key: str,
+    rebuild_round: int,
+    findings: list[dict[str, str]],
+    on_event: EventSink | None = None,
+) -> Reopen:
+    """Reopen the story's locked tests for rebuild round ``rebuild_round`` (decision 0137).
+
+    The factory's own reopen: no escalation and no answer (``escalation_id: null``,
+    ``answer: null``, author :data:`FACTORY_AUTHOR`), with ``findings`` (one per failed
+    AC, written by the caller) as the writer round's findings. ``task_key`` is the
+    round's fix task. Stage 4 consumes it like an owner's reopen. Repeat-safe: a reopen
+    already recorded for the round is returned (and the lock move finished); a story
+    whose tests are not locked raises :class:`ReopenError`.
+    """
+    existing = find_rebuild_reopen(config, run_id, story_key, rebuild_round)
+    if existing is not None:
+        _supersede_lock(config, run_id, existing)
+        return existing
+    if not lock_path(config, run_id, story_key).is_file():
+        raise ReopenError(
+            f"{story_key}: the story's tests are not locked, so there is nothing to reopen"
+        )
+    number = len(read_reopens(config, run_id, story_key)) + 1
+    data = {
+        "schema": REOPEN_SCHEMA,
+        "escalation_id": None,
+        "story_key": story_key,
+        "task_key": task_key,
+        "answer": None,
+        "author": FACTORY_AUTHOR,
+        "rebuild_round": rebuild_round,
+        "findings": [dict(f) for f in findings],
+        "test_log": None,
+        "superseded_lock": _rel(config, superseded_lock_path(config, run_id, story_key, number)),
+    }
+    _write_json(reopen_path(config, run_id, story_key, number), data)
+    reopen = _from_json(config, run_id, number, data)
+    _supersede_lock(config, run_id, reopen)
+    if on_event is not None:
+        on_event(
+            REOPEN_EVENT,
+            f"{story_key}: the factory reopened the locked tests for rebuild round {rebuild_round}",
+            {"story": story_key, "task": task_key, "reopen": number, "round": rebuild_round},
+        )
+    return reopen
+
+
 def resume_reopened(
     graph: RpiGraph,
     config: FactoryConfig,
@@ -303,6 +374,7 @@ def resume_reopened(
 
 
 __all__ = [
+    "FACTORY_AUTHOR",
     "LOG_TAIL_CHARS",
     "REOPEN_EVENT",
     "REOPEN_SCHEMA",
@@ -310,7 +382,9 @@ __all__ = [
     "Reopen",
     "ReopenError",
     "decision_text",
+    "factory_reopen",
     "failing_test_log",
+    "find_rebuild_reopen",
     "find_reopen",
     "relocked",
     "reopen_findings",

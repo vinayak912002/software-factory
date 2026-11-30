@@ -661,8 +661,17 @@ def test_verify_reports_ids_expected_actual_and_reopens(
     assert report.reopened.stories == ("S-2",)
     assert executor.runs[0].network == "staging-net"
     assert statuses(sf)["S-2"] == StoryStatus.NEEDS_REBUILD
-    assert lock.read_bytes() == before
-    assert events.kinds() == [REOPENED_EVENT, SCENARIOS_FAILED_EVENT]
+    # Decision 0137: one rebuild round, the locked tests reopened by the factory.
+    assert not lock.exists()
+    assert (lock.parent / "lock-1.superseded.json").read_bytes() == before
+    assert report.rebuild is not None and report.rebuild.stories == ("S-2",)
+    assert (config.runs_dir(RUN) / "rebuild" / "S-2" / "round-1.json").is_file()
+    assert events.kinds() == [
+        "tests_reopened",
+        REOPENED_EVENT,
+        "rebuild_planned",
+        SCENARIOS_FAILED_EVENT,
+    ]
 
     saved = json.loads(scenario_report_path(config, RUN, "abc123").read_text(encoding="utf-8"))
     assert saved["format"] == SCENARIO_REPORT_FORMAT
@@ -679,6 +688,11 @@ def test_verify_reports_ids_expected_actual_and_reopens(
         config, RUN, sha, PLAN, sf, label="abc123", executor=FixedExecutor(ScenarioRunOutput(9, ""))
     )
     assert rerun == ScenarioReport.from_json(saved) == report
+    # The same report plans the same round again, and nothing more.
+    assert rerun.rebuild is not None and rerun.rebuild.rounds == report.rebuild.rounds
+    assert sorted(p.name for p in (config.runs_dir(RUN) / "rebuild" / "S-2").iterdir()) == [
+        "round-1.json"
+    ]
 
 
 def test_verify_all_passed_reopens_nothing(
@@ -730,8 +744,15 @@ def test_without_reopen_the_failures_are_reported_and_no_story_changes(
     before = statuses(sf)["S-2"]
     events = Events()
     report = verify_hidden_scenarios(
-        config, RUN, sha, PLAN, sf, label="noreopen", executor=LocalExecutor(),
-        on_event=events, reopen=False,
+        config,
+        RUN,
+        sha,
+        PLAN,
+        sf,
+        label="noreopen",
+        executor=LocalExecutor(),
+        on_event=events,
+        reopen=False,
     )
     assert not report.passed
     assert report.failures == [{"hs_id": "HS-01", "expected": "'-459.7'", "actual": "'-459.6'"}]

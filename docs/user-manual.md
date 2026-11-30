@@ -476,6 +476,18 @@ The factory writes every state change to Jira (in file mode, to `runs/<run>/jira
 
 ---
 
+### 8.4a Rebuild rounds from failed hidden scenarios (stage 7)
+
+A story's locked tests can pass while a hidden scenario linked to it fails. So a failed scenario rebuilds its story **tests first**, automatically (decision 0137):
+
+1. The factory groups the failed scenarios by story (HS → ACs through the HS-to-AC map, ACs → stories through the plan) and gives each failed AC one **category**: `not run`, `crashed` (an exception other than a failed assertion), `wrong exit status` (both values whole numbers), or `wrong output` (anything else).
+2. Each story gets **one rebuild round**, `runs/<run>/rebuild/<story>/round-1.json`. It holds the round's ACs and categories, the hidden-scenario report it came from, and the HS IDs (for you only: nothing passes them to a builder). The story goes to `needs_rebuild`.
+3. The factory reopens the story's locked tests itself (`tests/<story>/reopen-<n>.json`, author `factory`; the old lock kept as `lock-<n>.superseded.json`), with one finding per failed AC: "An independent check of AC-xxx failed (<category>). Add or change a test for AC-xxx that the current code fails…".
+4. The run goes back to stage 4 for that story, on a new branch `story/<id>-<slug>-r1` from the default branch: the test writer adds the test, a fresh reviewer must approve it, and it is locked again. The usual rewrite limit applies.
+5. A fix task `<story>-R1` then makes the test pass, through its own PR, and staging and the hidden scenarios run again (E4-S2-T5, not built yet).
+
+The same report twice changes nothing. **One round per story:** if an AC of a rebuilt story still fails a scenario afterwards, no second round is planned. The story escalates once, `STUCK-RETRY-LIMIT` with `limit: rebuild_rounds`; the issue lists the rounds and the categories, never scenario text, and the run stops at staging until you answer (section 9.4). An escalated story is never rebuilt.
+
 ### 8.5 Evidence pack (stage 8)
 
 After staging and the hidden scenarios, the factory builds the run's **evidence pack** from tool output only (decision 0090):
@@ -549,6 +561,7 @@ To answer, edit the file: set `answer` to `{"author": "<your login>", "body": "A
 - **Escalation of a story's tests (stage 4, decisions 0103, 0135):** the answer is saved as `runs/<run>/tests/<story>/answer-<n>.json`, the escalation is resolved, and the story goes back to `ready`.
   - **What runs next.** If the reviewer gave no usable verdict or asked the question, a fresh reviewer reviews the same tests. Otherwise the test writer rewrites them with your answer as the finding. Both see every answer you gave for the story (`owner_answers`) and follow it.
   - **It is also a decision.** Like a task answer, it is committed in the story worktree as `docs/decisions/<escalation-id>.md`, so the story's later research, plan, and build sessions see it too and do not ask again.
+- **`Answer: ...` on a rebuild escalation (`limit: rebuild_rounds`, decision 0137):** the story's code is already merged, so your answer is recorded as a decision committed alone on the default branch of the app clone, and the story goes back to `done`. Resume the run at `staging`: the saved report is reused, no new round is planned, and the run goes on to the go or no-go gate, which still lists the failed scenarios. Say no-go there if the story must be built again.
 - **`reopen-tests: <what to fix>` on a task escalation (decision 0105):** use it when a locked test of the story is itself wrong, for example a test file that does not compile. Say exactly what to fix and what to leave alone. Your text is saved as the escalation's decision (`reopen-tests: ...`), and the old lock is kept as `runs/<run>/tests/<story>/lock-<n>.superseded.json`. The story's stage 4 then runs again: the test writer rewrites the tests with your text, the escalation's question, and the end of the task's last failing test log as its findings, and a fresh reviewer must approve before the tests are locked again. The usual limit applies: two rejections escalate the story's tests. The task then starts again at `research`. The answer does nothing on a story-level escalation, or before the story's tests are locked.
 - **Plan approval:** `pass` lets implementation start; `revise: <feedback>` sends the plan back to the planner with your feedback; `block: <reason>` escalates the task.
 - **Release (decision 0091):**
@@ -606,6 +619,7 @@ The factory repository never holds generated app code or run output. The app liv
     reports/staging/                deploy-<n>.json and .log per staging deploy; current.json = last good one
     reports/hidden-scenarios/       <label>.json per hidden-scenario run: each HS ID, expected, actual, passed; reopened stories
     reports/evidence/               the evidence pack: pack.json, evidence.md, files/ (copies of its sources)
+    rebuild/<story>/round-<n>.json  each rebuild round from failed hidden scenarios: ACs, categories, report, HS IDs
     staging/checkout/               the merged app, checked out for the staging steps
     release/release-<n>.json        each go/no-go round's recorded answer and outcome
     release/summary/                the evidence summary sessions' bundles and results
@@ -662,7 +676,7 @@ Agents run in builder containers: non-root, read-only image, no Docker socket, n
 
 The hidden scenarios are mounted in one place only: the **verifier** container (decision 0087). It runs as its own user and never mounts a worktree. Its holdout test writer has no terminal, can read only `/holdout`, `/api-contract`, and its tests folder, and can write only its tests. Its tests and the HS-to-AC map must not repeat the scenarios' words (six in a row is refused). It saves no handoff record, so nothing from it reaches a builder.
 
-The verifier then runs those tests against staging (decision 0088), in a fresh verifier container on `verifier.network` with only the tests mounted (read-only). A failed scenario is reported as its ID, the expected result, and the actual result, and nothing else: no scenario text, test names, or error messages. The stories linked to it through the HS-to-AC map are set to `needs_rebuild`; their locked tests stay as they are. An escalated story is left waiting for your answer. If the tests cannot run at all (no `verifier.staging_url`, Docker fails, timeout), that is `STUCK-PERMISSION`, never a failed scenario.
+The verifier then runs those tests against staging (decision 0088), in a fresh verifier container on `verifier.network` with only the tests mounted (read-only). A failed scenario is reported as its ID, the expected result, and the actual result, and nothing else: no scenario text, test names, or error messages. The stories linked to it through the HS-to-AC map get one rebuild round (section 8.4a): builders are told only the failed AC IDs and a fixed category, never the scenario. An escalated story is left waiting for your answer. If the tests cannot run at all (no `verifier.staging_url`, Docker fails, timeout), that is `STUCK-PERMISSION`, never a failed scenario.
 
 Every block is logged. On top of the guards, `builder-net` is an internal Docker network: builder containers on it can reach the LLM proxy and nothing else (no internet, no host, no database). Test-run containers get no network at all (`test_runner.network: none`). Model provider keys live only in the proxy; each session gets a short-lived, spend-limited key that is revoked when it ends.
 

@@ -74,3 +74,15 @@ There is one hard fact behind any fix. The story's locked tests passed while the
 - Stage-4 consumption of a factory reopen.
 - The rebuild task's plan entry, its bundle (no HS ID, no scenario words), the no-change rule, and the must-fail-first rule.
 - A smoke-pack fault test: `test_hidden_scenarios.py` with BR-02's check removed goes through one rebuild, which restores the check. Its scenario then passes at the gate. A second variant, whose rebuild leaves the check out, escalates `rebuild_rounds`.
+
+## Addendum, 2026-11-30: E4-S2-T4 built (Claude, flag if wrong)
+
+- **Code:** `factory.release.rebuild` (`failure_category`, `plan_rebuild`, `rebuild_update`, `answer_rebuild_escalation`, `REBUILD_ROUNDS` = 1, `rebuild_escalation_id`, `round-<n>.json`); `factory.escalation.reopen.factory_reopen`; `verify_hidden_scenarios(reopen=True)` now plans rounds, and `ScenarioReport.rebuild` holds the plan (recomputed, repeat-safe, when a saved report is returned; not saved in the report).
+- **The `-r<n>` branch is made now, not in E4-S2-T5.** Stage 4 commits the rewritten tests, so they must land on the new branch from `main`. `create_worktree(..., rebuild_round=n)`; stage 4 passes it while the story is `needs_rebuild` and has a round.
+- **Router:** after `staging`, `reopened` goes to `tests` (it went to `build`). After `evidence_gate` it still goes to `build` (a no-go reopen).
+- **A waiting rebuild escalation stops the run at staging** (`status: stopped`), even when other stories got rounds from the same report. On resume (`Command(goto="staging")`) the same report gives the same rounds, and they go on.
+- **The answer** is recorded with `record_answer`, its decision file committed alone in the app clone on `app_default_branch` (the story's worktree is gone after its merge). The story goes back to `done`. A rerun of the report then lists it as `answered`, and the run goes on to the gate.
+- **A factory reopen is not an owner answer:** its findings reach the writer as the round's `revision` only, and neither stage-4 bundle has `owner_answers` for it.
+- **Order within a new round:** story row `needs_rebuild`, then the reopen, then the round file. A story with no lock raises `ReopenError` after its row changed; the rerun finishes the round once the cause is fixed.
+- **Left for E4-S2-T5:** the FT-01 input-pack harness still passes `reopen=False`, since a round has no fix task yet. A later no-go reopen of a story that already had a rebuild round would pick the `-r<n>` branch again; E4-S2-T5 must handle that.
+- The stage-4 test is in `tests/unit/test_reopen_tests.py`, which holds the locked-story fixtures (importing them into `test_review_tests_node.py` would be circular).

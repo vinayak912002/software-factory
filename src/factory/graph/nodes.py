@@ -323,8 +323,25 @@ class _StorySetup:
             spec = StoryTestSpec.from_plan(run_plan.plan, story.key, self.spec_index())
             if not spec.required:
                 continue
-            worktree = create_worktree(run_id, story.key, self.config, summary=story.summary)
+            worktree = create_worktree(
+                run_id,
+                story.key,
+                self.config,
+                summary=story.summary,
+                rebuild_round=self.rebuild_round(run_id, story.key, current),
+            )
             yield spec, current, worktree
+
+    def rebuild_round(self, run_id: str, story_key: str, story: StoryState) -> int | None:
+        """The story's rebuild round while it is ``needs_rebuild`` (decision 0137), else
+        ``None``. A rebuilt story's tests go on a new ``-r<n>`` branch from the default
+        branch; a no-go reopen (decision 0091) plans no round and keeps the old branch."""
+        from factory.release.rebuild import latest_round
+
+        if story["status"] != "needs_rebuild":
+            return None
+        found = latest_round(self.config, run_id, story_key)
+        return found.number if found is not None else None
 
     def rel(self, path: Path) -> str:
         return path.resolve().relative_to(self.config.workspace_root.resolve()).as_posix()

@@ -226,9 +226,11 @@ def story_bundle(
     if previous_session is not None:
         bundle["previous_session"] = json.loads(json.dumps(dict(previous_session)))
     # Stage-4 answers (decision 0103), then reopens of the locked tests (decision 0105).
+    # A factory reopen for a rebuild round (decision 0137) answers nothing: its findings
+    # reach the writer as the round's ``revision`` only.
     answers = [
         *read_owner_answers(config, run_id, spec.key),
-        *read_reopens(config, run_id, spec.key),
+        *(r for r in read_reopens(config, run_id, spec.key) if r["escalation_id"] is not None),
     ]
     if answers:
         # An answer to a session's question carries the question (decision 0135).

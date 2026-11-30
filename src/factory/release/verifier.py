@@ -41,7 +41,7 @@ import shutil
 import subprocess
 import uuid
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
@@ -91,6 +91,7 @@ if TYPE_CHECKING:
 
     from factory.checks.limits import CostEntry
     from factory.jira.plan_loader import JiraPlan
+    from factory.release.rebuild import RebuildPlan
 
 #: The runner's ``task_id`` for the writer: one session per run, over every scenario.
 HOLDOUT_TASK = "HOLDOUT"
@@ -1146,6 +1147,15 @@ def stories_for_acs(plan: JiraPlan, ac_ids: Sequence[str]) -> tuple[list[str], l
     return stories, [a for a in ac_ids if a not in cited]
 
 
+def failed_acs(results: Sequence[ScenarioResult], hs_map: Mapping[str, HsMapEntry]) -> list[str]:
+    """The ACs of the failed scenarios, in result then map order, each once."""
+    out: list[str] = []
+    for result in results:
+        if not result.passed and result.hs_id in hs_map:
+            out += [a for a in hs_map[result.hs_id].ac_ids if a not in out]
+    return out
+
+
 def reopen_stories(
     failed: Sequence[ScenarioResult],
     hs_map: Mapping[str, HsMapEntry],
@@ -1213,6 +1223,9 @@ class ScenarioReport:
     label: str
     results: tuple[ScenarioResult, ...]
     reopened: Reopened
+    #: The rebuild rounds and escalations as they stand now (decision 0137); not saved in
+    #: the report, recomputed (repeat-safe) each time the report is returned.
+    rebuild: RebuildPlan | None = field(default=None, compare=False)
 
     @property
     def passed(self) -> bool:
@@ -1260,12 +1273,15 @@ def verify_hidden_scenarios(
     reopen: bool = True,
 ) -> ScenarioReport:
     """Stage 7's hidden-scenario check: run the run's holdout tests against staging, then
-    reopen the stories of the failed scenarios.
+    plan rebuild rounds for the stories of the failed scenarios.
 
-    With ``reopen=False`` (decision 0132) no story is reopened and the report's
-    ``reopened`` is empty: the failures go to the release gate as evidence, and the owner
-    reopens stories there with a no-go. Until the factory can turn a failed scenario into
-    build work, a reopened story has nothing to rebuild and the run loops.
+    With ``reopen=True`` (decision 0137) :func:`factory.release.rebuild.plan_rebuild` runs
+    on the results: a story gets one rebuild round (``needs_rebuild``, its locked tests
+    reopened by the factory), and a story whose rounds are used up escalates
+    ``STUCK-RETRY-LIMIT``. The report's ``reopened`` lists the rebuilt stories, and
+    ``rebuild`` the plan; a saved report is planned again (repeat-safe), so ``rebuild``
+    shows answered escalations too. With ``reopen=False`` (decision 0132) no story
+    changes and ``reopened`` is empty: the failures go to the release gate as evidence.
 
     ``label`` names this run (for example the staging image digest's first 12
     characters); a saved report under that label is returned without running again.
@@ -1274,16 +1290,34 @@ def verify_hidden_scenarios(
     and nothing else. No ``verifier.staging_url`` → :class:`ScenarioUnavailableError`
     before anything runs.
     """
+    from factory.release.rebuild import plan_rebuild
+
     emit = on_event or (lambda _kind, _message, _data: None)
+    hs_path = map_path(config, run_id)
+
+    def rebuild_of(results: Sequence[ScenarioResult]) -> RebuildPlan:
+        return plan_rebuild(
+            label,
+            results,
+            load_hs_map(hs_path),
+            plan,
+            config,
+            run_id,
+            session_factory,
+            on_event=on_event,
+        )
+
     report_path = scenario_report_path(config, run_id, label)
     if report_path.is_file():
-        return ScenarioReport.from_json(json.loads(report_path.read_text(encoding="utf-8")))
+        saved = ScenarioReport.from_json(json.loads(report_path.read_text(encoding="utf-8")))
+        if reopen and not saved.passed:
+            return replace(saved, rebuild=rebuild_of(saved.results))
+        return saved
     url = config.verifier.staging_url
     if not url:
         raise ScenarioUnavailableError(
             "verifier.staging_url is not set; the tests cannot reach staging"
         )
-    hs_path = map_path(config, run_id)
     scenarios_path = config.holdout_snapshot_dir(pack_sha) / SCENARIOS_FILE
     if not scenarios_path.is_file():
         raise HoldoutError(f"no holdout snapshot at {scenarios_path.parent}")
@@ -1297,19 +1331,18 @@ def verify_hidden_scenarios(
         timeout_seconds=config.verifier.timeout_seconds,
         scenarios=read_scenarios(scenarios_path),
     )
+    rebuild = rebuild_of(results) if reopen else None
     reopened = (
-        reopen_stories(
-            results,
-            load_hs_map(hs_path),
-            plan,
-            session_factory,
-            uuid.UUID(run_id),
-            on_event=on_event,
+        Reopened(
+            tuple(failed_acs(results, load_hs_map(hs_path))),
+            rebuild.stories,
+            tuple(rebuild.skipped) + tuple(r.story_key for r in rebuild.escalations),
+            rebuild.unmapped_acs,
         )
-        if reopen
+        if rebuild is not None
         else Reopened((), ())
     )
-    report = ScenarioReport(label, tuple(results), reopened)
+    report = ScenarioReport(label, tuple(results), reopened, rebuild)
     _write_json(report_path, report.to_json())
     if report.passed:
         emit(PASSED_EVENT, f"all {len(results)} hidden scenario(s) passed", {"label": label})
@@ -1392,6 +1425,7 @@ __all__ = [
     "check_holdout_tests",
     "check_mounts",
     "contract_files",
+    "failed_acs",
     "holdout_bundle",
     "holdout_tests_dir",
     "holdout_tools",

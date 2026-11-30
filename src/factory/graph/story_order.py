@@ -70,8 +70,10 @@ def active_story(state: RunState) -> str | None:
     A story already started (stage 4 ran) and not ``done`` stays active, so a story that
     waits for the owner is never overtaken: an ``escalated`` one too, whose stages wait
     for the answer (decision 0125; before, the next ready story started without the
-    escalated one's code). Otherwise it is the first ready story in plan order (the order
-    of ``RunState.stories``).
+    escalated one's code). A ``needs_rebuild`` story from a rebuild round (decision 0137)
+    was started before, so it is active too, and stage 4 rewrites its reopened tests.
+    Otherwise it is the first ready story in plan order (the order of
+    ``RunState.stories``).
     """
     stories = state["stories"]
     for key, story in stories.items():

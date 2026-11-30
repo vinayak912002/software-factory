@@ -6,12 +6,40 @@
 | E1 | Done | 16 of 16 |
 | E2 | Done | 13 of 13 |
 | E3 | Done | 13 of 13 |
-| E4 | In progress | 7 of 13 |
+| E4 | In progress | 8 of 13 |
 | E5 | Not started | 0 of 9 |
 
-Next task: E4-S2-T4
+Next task: E4-S2-T5
 
 ---
+
+## 2026-11-30 · E4-S2-T4 · Rebuild rounds from failed scenarios: categories, guard, tests reopened (0137) · Done
+
+- **Commit:** "E4-S2-T4: failed hidden scenarios plan one rebuild round per story (0137)".
+- **Session start:** the repository matched the log (clean, `d271379`).
+- **Built** (mechanics in decision 0137's addendum, flag if wrong):
+  - `factory.release.rebuild`: `failure_category`, `plan_rebuild` (round files `runs/<run>/rebuild/<story>/round-<n>.json`, `factory-rebuild/1`; repeat-safe), the guard (`REBUILD_ROUNDS` = 1, then one story-level `STUCK-RETRY-LIMIT` with `limit: rebuild_rounds`), `rebuild_update` (the staging stage's update), and `answer_rebuild_escalation` (decision committed on `main` in the app clone, story back to `done`).
+  - `escalation.reopen.factory_reopen`: `escalation_id: null`, `answer: null`, author `factory`, one finding per failed AC (ID and category only). It is not an `owner_answers` entry.
+  - `verify_hidden_scenarios(reopen=True)` plans the rounds (`ScenarioReport.rebuild`).
+  - The router goes from `staging` to `tests` for rebuilt stories. A no-go reopen still goes to `build`.
+  - Stage 4 puts a rebuilt story's tests on a new `story/<id>-<slug>-r<n>` branch from `main`. This was moved forward from E4-S2-T5, because stage 4 commits the tests.
+  - User manual: section 8.4a (rebuild rounds), the rebuild answer in 9.4, section 13, and the file layout.
+- **Done-when checks:**
+  - `uv run pytest tests/unit/test_rebuild.py tests/unit/test_review_tests_node.py` passes.
+  - A failed report writes `round-1.json` and `reopen-<n>.json`, and their findings hold no HS ID, scenario word, or expected/actual value (`test_a_failed_report_plans_one_round_and_reopens_the_locked_tests`).
+  - Stage 4 rewrites, reviews, and re-locks on the `-r1` branch (`test_reopen_tests.py::test_a_rebuild_round_rewrites_reviews_and_relocks_on_a_new_branch`). The stage-4 test lives there, next to the locked-story fixtures, because importing them into `test_review_tests_node.py` would be circular.
+  - A second failing report escalates once and plans no round 2. The same report twice changes nothing.
+- **Checks:** unit + fault suites: 2113 passed, 2 skipped (opt-in real-agent tests), 3 failed. All 3 failures were routing tests in `test_graph_state.py` that expected `staging` → `build`. They were updated to the new rule, and `test_graph_state.py` + `test_rebuild.py` → 124 passed. `ruff check`, `ruff format --check`, and strict `mypy src/` are clean. Integration tests were not run.
+- **Notes for the next session:**
+  - **Agreed order (2026-11-30) goes on with item 3:** the FT-01 harness escalates instead of crashing on staging and holdout failures. Then item 4 (the traceability row with no AC), then E4-S2-T5. "Next task" names E4-S2-T5 as the next plan task; items 3 and 4 come first.
+  - For E4-S2-T5:
+    - The FT-01 input-pack harness still passes `reopen=False`. Switch it to `reopen=True` + `rebuild_update` once the fix task exists.
+    - A later no-go reopen of a story that already had a round would reuse its `-r<n>` branch (`_StorySetup.rebuild_round`). Handle it.
+    - The fix task's key is `RebuildRound.task_key`, and its bundle data is `RebuildRound.for_builders()`.
+  - **Do not start run 9 until the owner says so.**
+  - Still open: a killed stage-4 writer leaves uncommitted edits; the smoke stages 0–5 failure; delete `D:\docker-backup\docker_data.vhdx` after run 9.
+  - Never rebuild the images while a factory process is running.
+
 
 ## 2026-11-30 · E4-S4-T2 · Holdout coverage on the real proxy; stage-4 questions and answers (0135) · In progress
 

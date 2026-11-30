@@ -1008,11 +1008,11 @@ This plan covers all six epics for building the software factory. Each task is s
 - **Depends on:** E4-S2-T2, decision 0105
 - **Brief sections:** 7.6, 7.9, 7.10
 - **Subtasks:**
-  - [ ] `failure_category` and the round file (`factory-rebuild/1`), repeat-safe
-  - [ ] Guard: one round per story, then a story-level `STUCK-RETRY-LIMIT` escalation; an answer lets the run go on to the gate
-  - [ ] A factory reopen of the locked tests (`escalation_id: null`, author `factory`, findings per AC) consumed by `run_story_tests`
-  - [ ] `needs_rebuild` stories are active for stage 4; the router goes from `staging` to `tests` for them
-  - [ ] Unit tests; user manual (what a rebuild round is, and what the escalation asks)
+  - [x] `failure_category` and the round file (`factory-rebuild/1`), repeat-safe
+  - [x] Guard: one round per story, then a story-level `STUCK-RETRY-LIMIT` escalation; an answer lets the run go on to the gate
+  - [x] A factory reopen of the locked tests (`escalation_id: null`, author `factory`, findings per AC) consumed by `run_story_tests`
+  - [x] `needs_rebuild` stories are active for stage 4; the router goes from `staging` to `tests` for them
+  - [x] Unit tests; user manual (what a rebuild round is, and what the escalation asks)
 
 #### E4-S2-T5. Rebuild fix task, second PR, and re-verifying (plan change, decision 0137)
 - **Goal:** After the tests are re-locked, one fix task `<story>-R<n>` runs the normal RPI chain on a new branch from `main` and merges through its own PR. Staging and the hidden scenarios run again on the new `main`. A rebuild task must change code, and its reopened tests must fail before the fix.

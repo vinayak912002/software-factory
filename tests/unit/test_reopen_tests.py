@@ -36,7 +36,14 @@ from test_write_tests_node import (  # noqa: F401  (pytest fixtures used by name
 from factory.agents.test_reviewer import OWNER_ANSWER_CITE
 from factory.checks.test_lock import lock_check, lock_path, read_test_lock
 from factory.config import FactoryConfig
-from factory.db.models import Escalation, EscalationKind, EscalationStatus, Role, StopCode
+from factory.db.models import (
+    Escalation,
+    EscalationKind,
+    EscalationStatus,
+    Role,
+    StopCode,
+    StoryStatus,
+)
 from factory.db.models import Story as StoryRow
 from factory.db.models import Task as TaskRow
 from factory.escalation.github_issues import IssueSpec, escalation_body
@@ -195,6 +202,92 @@ def test_a_reopen_refuses_a_story_level_escalation(
     with pytest.raises(ReopenError, match="not a task's escalation"):
         reopen_story_tests(config, session_factory, ident, FIX)
     assert lock_path(config, run_id, STORY).is_file()
+
+
+# --- a factory reopen for a rebuild round (decision 0137) ------------------------------------
+
+
+def merge_and_clean_up(config: FactoryConfig, run_id: str, engine: Engine) -> str:
+    """What stage 6 leaves: the story branch merged into main, its worktree removed, the
+    story ``done``. Returns the old branch's name."""
+    worktree = worktree_of(config, run_id)
+    branch = _git(worktree, "rev-parse", "--abbrev-ref", "HEAD")
+    app = config.app_dir()
+    _git(app, "merge", "--no-ff", "-q", "-m", f"merge {branch}", branch)
+    _git(app, "worktree", "remove", str(worktree))
+    with Session(engine) as db, db.begin():
+        story = db.scalar(select(StoryRow).where(StoryRow.jira_key == STORY))
+        assert story is not None
+        story.status = StoryStatus.DONE
+    return branch
+
+
+def test_a_rebuild_round_rewrites_reviews_and_relocks_on_a_new_branch(
+    config: FactoryConfig,
+    session_factory: sessionmaker[Session],
+    index: SpecIndex,
+    run_id: str,
+    engine: Engine,
+) -> None:
+    from factory.jira.importer import read_run_plan
+    from factory.release.rebuild import plan_rebuild, rebuild_update
+    from factory.release.verifier import HsMapEntry, ScenarioResult
+
+    state = locked_state(config, session_factory, index, run_id)
+    old = read_test_lock(config, run_id, STORY)
+    assert old is not None
+    old_branch = merge_and_clean_up(config, run_id, engine)
+    state["stories"][STORY]["status"] = "done"
+    run_plan = read_run_plan(config, run_id)
+    assert run_plan is not None
+    hs_map = {"HS-02": HsMapEntry(("AC-002",), (("test_x.py", "test_hs_02_x"),))}
+    failed = [ScenarioResult("HS-02", "'rejected'", "'-508.0'", False)]
+
+    rebuild = plan_rebuild(
+        "label-1", failed, hs_map, run_plan.plan, config, run_id, session_factory
+    )
+    [found] = rebuild.rounds
+    assert found.task_key == f"{STORY}-R1"
+    state = validate_run_state({**state, **rebuild_update(state, rebuild)})
+    assert state["stories"][STORY]["status"] == "needs_rebuild"
+    assert read_test_lock(config, run_id, STORY) is None
+
+    fixed = source_with_tests() + "\n# AC-002 checked against the rule\n"
+    again = Stage4(
+        {
+            (STORY, Role.TEST_WRITER, 1): wrote({TEST_FILE: fixed}),
+            (STORY, Role.TEST_REVIEWER, 1): verdict("approve"),
+        }
+    )
+    final = stage4_run(again, config, session_factory, index, state)
+
+    assert again.calls() == [(STORY, Role.TEST_WRITER, 1), (STORY, Role.TEST_REVIEWER, 1)]
+    [writer] = again.writer_bundles()
+    assert writer["revision"]["findings"] == found.findings()
+    assert "owner_answers" not in writer  # the factory answered nothing
+    [reviewer] = again.reviewer_bundles()
+    assert "owner_answers" not in reviewer
+    for bundle in (writer, reviewer):
+        text = json.dumps(bundle)
+        assert "HS-02" not in text and "-508.0" not in text and "rejected'" not in text
+    story = final["stories"][STORY]
+    assert story["tests_status"] == "locked"
+    new = read_test_lock(config, run_id, STORY)
+    assert new is not None and new.commit != old.commit
+    # The rewritten tests are on a new branch from main, not on the merged one.
+    worktree = worktree_of(config, run_id)
+    branch = _git(worktree, "rev-parse", "--abbrev-ref", "HEAD")
+    assert branch == f"{old_branch}-r1"
+    assert _git(worktree, "merge-base", "HEAD", "main") == _git(
+        config.app_dir(), "rev-parse", "main"
+    )
+    assert (worktree / TEST_FILE).read_text(encoding="utf-8") == fixed
+
+    # A rerun replays the same path: no session, the same lock.
+    replay = Stage4({})
+    stage4_run(replay, config, session_factory, index, final)
+    assert replay.calls() == []
+    assert read_test_lock(config, run_id, STORY) == new
 
 
 # --- the answer form ------------------------------------------------------------------------

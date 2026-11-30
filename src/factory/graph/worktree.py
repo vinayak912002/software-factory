@@ -288,16 +288,27 @@ def _worktrees(app: Path) -> dict[Path, str | None]:
     return found
 
 
-def create_worktree(run_id: str, story_id: str, config: FactoryConfig, *, summary: str) -> Path:
+def create_worktree(
+    run_id: str,
+    story_id: str,
+    config: FactoryConfig,
+    *,
+    summary: str,
+    rebuild_round: int | None = None,
+) -> Path:
     """Add ``<workspace_root>/worktrees/<run-id>/<story-id>/`` on ``story/<story-id>-<slug>``.
 
     The branch starts from ``app_default_branch`` in the app clone, or is reused if it
-    exists. A worktree already there on the same branch is returned as it is.
+    exists. A worktree already there on the same branch is returned as it is. For rebuild
+    round ``n`` (decision 0137) the branch is ``story/<story-id>-<slug>-r<n>``, new from
+    the default branch: the story's first branch is merged and behind it.
     """
     app = config.app_dir()
     if not (app / ".git").exists():
         raise WorkspaceError(f"no app clone at {app}; run ensure_app_clone first")
     branch = story_branch(story_id, summary)
+    if rebuild_round is not None:
+        branch = f"{branch}-r{rebuild_round}"
     path = config.worktrees_dir(run_id) / story_id
 
     _git("worktree", "prune", cwd=app)  # forget worktrees whose folders were removed
