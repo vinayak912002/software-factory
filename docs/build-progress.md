@@ -13,6 +13,19 @@ Next task: E4-S2-T5
 
 ---
 
+## 2026-11-30 · E4-S4-T2 · FT-01's final check reads ACs, not the "no AC" BR rows (0140) · In progress
+
+- **Commit:** "E4-S4-T2 follow-up: FT-01's final check reads ACs only (0140)".
+- **Session start:** the repository matched the log (clean, `fb8037c`).
+- **Built** (item 4 of the agreed order; Claude's fix, flag if wrong): the harness's `ac_results(rows)` splits the evidence pack's traceability rows into `{AC: result}` and the BRs that no AC names. The final check runs on the ACs, and the BRs are printed. The evidence table is unchanged.
+- **Found:** in the current pack, only **BR-27** (the zip bundle base URL, `TLDR_DOWNLOAD_CACHE_LOCATION`) has no AC. Whether to add one is a pack change, so it is the owner's call.
+- **Checks:** `test_ft01_input_checks.py` (2) and `test_stage7_escalation.py` (2) → 4 passed. `ruff check` and `ruff format` on the two harness files are clean. Strict mypy on them reports only the `test_e2e_smoke.py:1237` error that was already there. Only test files changed (no `src/`), so the full suites were not rerun; they passed at `fb8037c` (2122 passed).
+- **Notes for the next session:**
+  - **Next: E4-S2-T5,** with the E4-S2-T4 entry's notes below. Then items 6–9 of the agreed order: trim the release summarizer's bundle; rebuild the images; `factory check --holdout-coverage` three times; run 9, fresh.
+  - **Do not start run 9 until the owner says so.**
+  - Still open: a killed stage-4 writer leaves uncommitted edits; the smoke stages 0–5 failure; the `test_e2e_smoke.py:1237` mypy error; BR-27 has no AC (owner); delete `D:\docker-backup\docker_data.vhdx` after run 9.
+  - Never rebuild the images while a factory process is running.
+
 ## 2026-11-30 · E4-S4-T2 · The FT-01 harness escalates stage-7 stops instead of ending (0139) · In progress
 
 - **Commit:** "E4-S4-T2 follow-up: the FT-01 harness escalates stage-7 stops (0139)".
