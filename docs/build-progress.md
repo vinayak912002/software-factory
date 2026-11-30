@@ -13,6 +13,33 @@ Next task: E4-S2-T5
 
 ---
 
+## 2026-11-30 · E4-S4-T2 · The FT-01 harness escalates stage-7 stops instead of ending (0139) · In progress
+
+- **Commit:** "E4-S4-T2 follow-up: the FT-01 harness escalates stage-7 stops (0139)".
+- **Session start: the repository did not match the log.**
+  - `HEAD` was `93cb013` (E4-S2-T4, logged as done), but uncommitted changes reversed about half of that commit:
+    - `release/rebuild.py` and `test_rebuild.py` were deleted;
+    - the changes to `CLAUDE.md`, the user manual, `test_writer.py`, `graph/{builder,nodes,story_order,worktree}.py`, `test_reopen_tests.py`, and `test_verifier.py` were undone.
+  - `verifier.py` still imported the deleted module, so the code could not load.
+  - Claude stopped and reported it (§13.3 step 2). The owner chose to keep E4-S2-T4: the diff was saved outside the repository, then `git checkout -- .`.
+  - At `HEAD`: unit + fault suites 2116 passed, 2 skipped; `ruff`, `ruff format --check`, and strict `mypy src/` are clean. Where the partial revert came from is not known.
+- **Built** (item 3 of the agreed order; mechanics in decision 0139, flag if wrong):
+  - In the harness, a failed staging deploy or health check, a holdout writer that is `failed` or `stopped`, or an unavailable scenario run raises `Stage7Error`. Any other exception still ends the process.
+  - The harness then opens a run-level escalation (row with no story or task, issue story `STAGE-7`, ID `stage7_escalation_id(run, n)`, open one reused after a restart). It waits for `Answer: <text>`, records it (row resolved, one `decisions` row, no decision file), and runs stage 7 again.
+  - `verifier.retry_holdout_writer` sets a failed writer result aside (`writer/retry-<k>.json`). Tries are counted only after it, session numbers go on (cost rows stay unique), and the answer reaches the next bundle's `revision.problems`.
+  - User manual §7.2 (FT-01 bullet); `CLAUDE.md`.
+- **Checks:**
+  - `test_holdout_writer.py` → 76 passed (+4). `tests/fault_injection/test_stage7_escalation.py` → 2 passed.
+  - Unit + fault suites: 2122 passed, 2 skipped (the opt-in real-agent tests). `ruff check src/`, `ruff format --check src/`, and strict `mypy src/` are clean. Integration tests were not run.
+  - Strict mypy on the harness and the new test (`MYPYPATH="tests/integration;tests/fault_injection"`) reports one error, in `test_e2e_smoke.py:1237` (a `StoryState` dict entry). That file was not changed, so the error was already there.
+  - The real-agent harness itself was not run (no run 9 until the owner says so).
+- **Notes for the next session:**
+  - **Next: item 4 of the agreed order,** the traceability row with no AC (FT-01's final assertion). Then E4-S2-T5 (the "Next task" line), with the E4-S2-T4 entry's notes below.
+  - **Do not start run 9 until the owner says so.**
+  - The saved partial-revert diff is in the session's scratchpad (`uncommitted-before-restore.patch`), not in the repository. If the owner meant to drop part of E4-S2-T4, it needs its own decision.
+  - Still open: a killed stage-4 writer leaves uncommitted edits; the smoke stages 0–5 failure; the `test_e2e_smoke.py:1237` mypy error; delete `D:\docker-backup\docker_data.vhdx` after run 9.
+  - Never rebuild the images while a factory process is running.
+
 ## 2026-11-30 · E4-S2-T4 · Rebuild rounds from failed scenarios: categories, guard, tests reopened (0137) · Done
 
 - **Commit:** "E4-S2-T4: failed hidden scenarios plan one rebuild round per story (0137)".
