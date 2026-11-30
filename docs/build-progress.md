@@ -34,7 +34,7 @@ Next task: E4-S2-T4
   - **Start E4-S2-T4** from decision 0137. Its mechanics are Claude's (flag if wrong).
   - **Do not start run 9 until the owner says so.** It must be fresh, and it comes after E4-S2-T5.
   - **Order agreed with the owner (2026-11-30):**
-    1. HS-07 rule in BR-07: an empty `XDG_DATA_DIRS` entry. The owner agreed to add one, but the pack does not say whether the entry is skipped (XDG spec) or means the current directory (Python's `Path('') / 'tldr'`). The owner picks one, then Claude edits the pack as in 0136.
+    1. Done (decision 0138, owner chose "skipped"): BR-07 says an empty or relative `XDG_DATA_DIRS` entry is skipped; AC-056 and test rows added on TLDR-26/TLDR-27. `factory check` and `validate_pack.py` → `READY`; coverage: all 12 scenarios covered (one call).
     2. E4-S2-T4.
     3. The FT-01 harness escalates instead of crashing on staging and holdout failures.
     4. The traceability row with no AC (FT-01's final assertion).

@@ -151,3 +151,17 @@ The holdout coverage check found that nothing in the pack states what happens wh
 | `field.json` | `030b183021187708ed5f1dfc0a94039a36de6aec4bd663d0b63f9e09e8f4bddc` (unchanged) |
 | `issueLinkType.json` | `3c79242f9cd54bd0d5366a7737087af1d48dafa780ff04c7685e40ba18eca126` (unchanged) |
 | `search-jql-page-1.json` | `7af6aca11c78e785549edc35a4182d153bd272bb6d126838a135b15965f8d2dd` |
+
+## Plan change 2026-11-30 (owner, decision 0138)
+
+HS-07 was `partial`: nothing said how an empty `XDG_DATA_DIRS` entry is handled. The owner chose "skipped". BR-07 gained one sentence, AC-056 and two test-plan rows were added, and T15 (TLDR-26) and T16 (TLDR-27) carry them. `factory check` → `READY`; `validate_pack.py` → `READY`.
+
+- Counts, keys, links, and risks are unchanged.
+- Generator SHA-256 `b85d06360e4ed00f58c9021022301b2237547554b9cc6f7bebceb4fb88656acf`.
+
+| File | SHA-256 |
+|---|---|
+| `recording.json` | `291b8d0d4b02378c241198ae35f6f83aa068c5bd7d76e245666959a8897bc2da` (unchanged) |
+| `field.json` | `030b183021187708ed5f1dfc0a94039a36de6aec4bd663d0b63f9e09e8f4bddc` (unchanged) |
+| `issueLinkType.json` | `3c79242f9cd54bd0d5366a7737087af1d48dafa780ff04c7685e40ba18eca126` (unchanged) |
+| `search-jql-page-1.json` | `3bd4da38240e88de31cab5181ae87e2164bde8af807de1da15193c8ff254ee03` |
