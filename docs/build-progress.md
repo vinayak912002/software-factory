@@ -33,14 +33,22 @@ Next task: E4-S2-T4
 - **Notes for the next session:**
   - **Start E4-S2-T4** from decision 0137. Its mechanics are Claude's (flag if wrong).
   - **Do not start run 9 until the owner says so.** It must be fresh, and it comes after E4-S2-T5.
-  - **Still planned, for the owner to order:**
-    - HS-07: whether to add a rule (owner);
-    - the smaller fixes: the summarizer bundle, the traceability row with no AC, and the harness escalating on staging and holdout failures.
+  - **Order agreed with the owner (2026-11-30):**
+    1. HS-07 rule in BR-07: an empty `XDG_DATA_DIRS` entry. The owner agreed to add one, but the pack does not say whether the entry is skipped (XDG spec) or means the current directory (Python's `Path('') / 'tldr'`). The owner picks one, then Claude edits the pack as in 0136.
+    2. E4-S2-T4.
+    3. The FT-01 harness escalates instead of crashing on staging and holdout failures.
+    4. The traceability row with no AC (FT-01's final assertion).
+    5. E4-S2-T5.
+    6. Trim the release summarizer's bundle.
+    7. Rebuild the builder and verifier images, once, after E4-S2-T5.
+    8. `factory check --holdout-coverage` three times; any `partial` or `missing` is a lead for the owner.
+    9. Run 9, fresh.
+  - The 0137 mechanics stay as written (owner kept the fix task's risk from the story's tasks and `STUCK-POLICY` when the reopened tests already pass).
+  - `D:\docker-backup\docker_data.vhdx`: delete after run 9 completes (owner).
   - **Also still open:**
     - a killed stage-4 writer leaves uncommitted edits;
     - the smoke stages 0–5 failure;
-    - `D:\docker-backup\docker_data.vhdx` (ask the owner before deleting it).
-  - **Rebuild the builder and verifier images before run 9** (`src/` changed). Never rebuild them while a factory process is running.
+  - Never rebuild the images while a factory process is running.
 
 ## 2026-11-29 · E4-S4-T2 · Run 8 reached the go or no-go gate and ended no-go; fixes 0118–0132 · In progress
 
