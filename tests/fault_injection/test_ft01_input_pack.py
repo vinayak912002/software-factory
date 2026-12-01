@@ -55,6 +55,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from test_e2e_smoke import SmokeExecutor, stage_thread, task_config
 from test_smoke_full_build import CappedRunner, RealAgentFactory
 
+from factory.agents.code_reviewer import answer_code_review, code_escalation_ids
 from factory.agents.container_executor import BuilderContainerExecutor
 from factory.agents.openhands_runner import OpenHandsAgentRunner
 from factory.agents.proxy_keys import ProxyAdminClient
@@ -112,6 +113,7 @@ from factory.release.rebuild import (
     answer_rebuild_escalation,
     rebuild_escalation_id,
     rebuild_update,
+    story_worktree,
 )
 from factory.release.staging import StagingError, deploy_to_staging, stop_staging_service
 from factory.release.summary import SUMMARY_TASK, SessionSummarizer, summary_policy
@@ -760,16 +762,34 @@ def answer_story(
         while (found := check_issue(path, config).answer) is None:
             time.sleep(APPROVAL_POLL_SECONDS)
         print(answer_received(story_key, found), flush=True)
-        answer_story_tests(
-            config,
-            factory.session_factory,
-            run_id,
-            story_key,
-            escalation_id,
-            found.text,
-            author=found.author,
-        )
-        print(f"answered {story_key}'s stage-4 escalation", flush=True)
+        if escalation_id in code_escalation_ids(config, run_id, story_key):
+            # A stage-6 escalation (decision 0142): recorded in the story worktree; a
+            # `dismiss:` answer writes the next review round itself.
+            run_plan = read_run_plan(config, run_id)
+            assert run_plan is not None
+            summary = next(s.summary for s in run_plan.plan.stories if s.key == story_key)
+            answer_code_review(
+                config,
+                factory.session_factory,
+                run_id,
+                story_key,
+                escalation_id,
+                found.text,
+                author=found.author,
+                worktree=story_worktree(config, run_id, story_key, summary=summary),
+            )
+            print(f"answered {story_key}'s stage-6 escalation", flush=True)
+        else:
+            answer_story_tests(
+                config,
+                factory.session_factory,
+                run_id,
+                story_key,
+                escalation_id,
+                found.text,
+                author=found.author,
+            )
+            print(f"answered {story_key}'s stage-4 escalation", flush=True)
         stories[story_key] = {**state["stories"][story_key], "status": "ready"}
     return {"stories": stories}
 

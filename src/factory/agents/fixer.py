@@ -53,7 +53,10 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from factory.agents.code_reviewer import (
     CodeReviewRound,
+    code_owner_answers,
+    code_question_stop,
     read_pull_request,
+    stop_json,
 )
 from factory.agents.guard_checks import DEFAULT_TEST_PATHS, GuardPolicy
 from factory.agents.runner import AgentRunner, ModelSpec, SessionResult
@@ -277,6 +280,9 @@ def fix_bundle(
     )
     for key in ("schema", "step", "required_tests", "test_plan", "revision"):
         bundle.pop(key, None)
+    stage6 = code_owner_answers(config, run_id, spec.key)
+    if stage6:  # decision 0142: the owner's stage-6 answers, after stage 4's
+        bundle["owner_answers"] = [*bundle.get("owner_answers", []), *stage6]
     return {
         "schema": BUNDLE_SCHEMA,
         "step": STEP,
@@ -451,6 +457,11 @@ def fix_round_for(config: FactoryConfig, run_id: str, story_key: str, review_rou
     return max(seen, default=0) + 1
 
 
+def fix_round_numbers(config: FactoryConfig, run_id: str, story_key: str) -> list[int]:
+    """The story's saved fix round numbers (``fix-<k>.json``), in order."""
+    return _numbers(config.code_review_dir(run_id, story_key), _ROUND_FILE)
+
+
 def committed_fix_rounds(config: FactoryConfig, run_id: str, story_key: str) -> int:
     """How many of the story's fix rounds ended with a commit."""
     folder = config.code_review_dir(run_id, story_key)
@@ -468,11 +479,17 @@ def fix_escalation_id(run_id: str, story_key: str, fix_round: int) -> str:
 
 
 def escalation_for(fix: FixRound, run_id: str) -> EscalationRequest | None:
-    """The story-level escalation request of an ``escalated`` fix round, else ``None``."""
+    """The story-level escalation request of an ``escalated`` fix round, else ``None``.
+
+    A fix session's question escalates under its own ID (decision 0142).
+    """
     if fix.stop is None:
         return None
+    question = fix.stop.get("question_id")
     return EscalationRequest(
-        escalation_id=fix_escalation_id(run_id, fix.story_key, fix.fix_round),
+        escalation_id=str(question)
+        if question
+        else fix_escalation_id(run_id, fix.story_key, fix.fix_round),
         run_id=run_id,
         story_key=fix.story_key,
         task_key="",
@@ -481,17 +498,12 @@ def escalation_for(fix: FixRound, run_id: str) -> EscalationRequest | None:
         reason=str(fix.stop["reason"]),
         detector=str(fix.stop["detector"]),
         details=dict(fix.stop["details"]),
-        question_id=None,
+        question_id=str(question) if question else None,
     )
 
 
 def _stop_json(stop: StopSignal) -> dict[str, Any]:
-    return {
-        "code": stop.code.value,
-        "reason": stop.reason,
-        "detector": stop.detector,
-        "details": json.loads(json.dumps(dict(stop.details))),
-    }
+    return stop_json(stop)
 
 
 @dataclass(frozen=True)
@@ -745,6 +757,12 @@ def _fix_session(
 
     changed = sorted({str(p) for p in changes["filesChanged"]} | set(result.files_changed))
     stop = from_guard_blocks(result.guard_blocks) or outside_files(files, changed)
+    # Decision 0142: a question the session raised stops the round under its own ID,
+    # unless the other stop is STUCK-SAFETY; nothing is committed.
+    from factory.agents.test_reviewer import question_wins
+
+    question = code_question_stop(config, index, run_id, spec.key, file, f"fix session {number}")
+    stop = question_wins(question, stop)
     check = check_fix_report(result, findings=findings, index=index, config=config)
     problems = list(check.problems)
     commit: str | None = None
@@ -855,6 +873,7 @@ __all__ = [
     "fix_escalation_id",
     "fix_policy",
     "fix_round_for",
+    "fix_round_numbers",
     "fix_story_code",
     "fix_tools",
     "outside_files",

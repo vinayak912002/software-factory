@@ -32,6 +32,11 @@ Your context bundle (the JSON file named below) holds:
     them and do not ask for them to change;
   - `diff`: the unified diff of `files`. When `diff_truncated` is true it was cut; read
     the rest of the files with your tools.
+- `owner_answers` (only when there are some): the owner's answers to this story's
+  earlier questions and escalations, each with its `escalation`, the `question` when one
+  was asked, and the `answer`. An entry with `dismissed` lists findings the owner ruled
+  out. These answers are decisions: do not raise a finding again that the owner
+  dismissed or answered, and review the code against what the owner decided.
 
 You can read any file of the worktree with `read_file`, `list_directory`, `glob`, and
 `grep`, and you can call the spec tools: `get_rule`, `get_criteria`, `get_section`,

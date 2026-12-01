@@ -23,6 +23,9 @@ Your context bundle (the JSON file named below) holds:
 - `editable_files`: the only files you may change. They are the pull request's changed
   code files.
 - `fix_round` and `review_round`: which fix round this is, and which review it answers.
+- `owner_answers` (only when there are some): the owner's answers to this story's
+  earlier questions and escalations, each with its `escalation`, the `question` when one
+  was asked, and the `answer`. They are decisions: follow them.
 
 You can also call the spec tools: `get_rule`, `get_criteria`, `get_section`,
 `search_spec`, and `raise_question`. You work in the worktree (the application's

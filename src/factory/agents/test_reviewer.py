@@ -700,6 +700,12 @@ def question_checks_path(config: FactoryConfig, run_id: str, story_key: str, ses
     return config.story_tests_dir(run_id, story_key) / f"{session}.questions.json"
 
 
+def story_answered(config: FactoryConfig, run_id: str, story_key: str) -> dict[uuid.UUID, str]:
+    """``{escalation ID: answer}`` of every stage-4 owner answer the story has, set-aside
+    ones too (stage 6 adds its own answers to it, decision 0142)."""
+    return _answered(config, run_id, story_key)
+
+
 def _answered(config: FactoryConfig, run_id: str, story_key: str) -> dict[uuid.UUID, str]:
     """``{escalation ID: answer}`` of every owner answer the story has, set-aside ones too."""
     out: dict[uuid.UUID, str] = {}
@@ -721,6 +727,9 @@ def question_stop(
     story_key: str,
     session: str,
     label: str,
+    *,
+    check_path: Path | None = None,
+    answered: Mapping[uuid.UUID, str] | None = None,
 ) -> StopSignal | None:
     """The stop the story's questions folder calls for after ``session`` (decision 0135).
 
@@ -728,11 +737,12 @@ def question_stop(
     no owner answer stops the chain with its own code and ID, and an invalid file is
     ``STUCK-SAFETY``. The outcome is saved the first time, so a replayed session stops
     where it did even after its question was answered (as decision 0112 does for RPI).
-    ``label`` names the session in the stop's reason.
+    ``label`` names the session in the stop's reason. Stage 6 (decision 0142) passes its
+    own ``check_path`` and the ``answered`` map that includes its answers.
     """
     from factory.rpi.nodes import signal_from_json, signal_to_json
 
-    path = question_checks_path(config, run_id, story_key, session)
+    path = check_path or question_checks_path(config, run_id, story_key, session)
     if path.is_file():
         saved = json.loads(path.read_text(encoding="utf-8")).get("signal")
         return None if saved is None else signal_from_json(saved)
@@ -745,7 +755,8 @@ def question_stop(
         return True
 
     folder = story_questions_dir(config, run_id, story_key)
-    signal = from_questions(folder, _answered(config, run_id, story_key), known)
+    known_answers = answered if answered is not None else _answered(config, run_id, story_key)
+    signal = from_questions(folder, known_answers, known)
     if signal is not None and signal.detector == "question":
         signal = StopSignal(
             signal.code,
@@ -756,6 +767,11 @@ def question_stop(
         )
     _write_json(path, {"session": session, "signal": signal_to_json(signal)})
     return signal
+
+
+def question_wins(question: StopSignal | None, other: StopSignal | None) -> StopSignal | None:
+    """A question stops the chain unless the session's other stop is ``STUCK-SAFETY``."""
+    return _wins(question, other)
 
 
 def _wins(question: StopSignal | None, other: StopSignal | None) -> StopSignal | None:

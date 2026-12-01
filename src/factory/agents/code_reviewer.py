@@ -50,6 +50,7 @@ import re
 import uuid
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, Literal
 
@@ -94,6 +95,7 @@ from factory.spec.bundles import BundleBuilder, BundleError
 
 if TYPE_CHECKING:
     from openhands.sdk import Tool
+    from sqlalchemy.orm import Session, sessionmaker
 
 #: The step name in session files, bundle names, events, traces, and escalations.
 STEP = "review_code"
@@ -264,10 +266,14 @@ def check_code_review(
 
 
 def route_findings(findings: Sequence[CodeFinding | Mapping[str, Any]]) -> NextStep:
-    """``fix`` when any finding is ``important``, else ``merge``."""
+    """``fix`` when any finding is ``important`` and not dismissed by the owner (decision
+    0142), else ``merge``."""
     for finding in findings:
-        severity = finding.severity if isinstance(finding, CodeFinding) else finding["severity"]
-        if severity == "important":
+        if isinstance(finding, CodeFinding):
+            severity, dismissed = finding.severity, False
+        else:
+            severity, dismissed = finding["severity"], bool(finding.get("dismissed"))
+        if severity == "important" and not dismissed:
             return NEXT_FIX
     return NEXT_MERGE
 
@@ -358,6 +364,9 @@ def review_bundle(
     bundle["round"] = round_no
     bundle["engineering_rules"] = rules
     bundle["pull_request"] = pull_request.to_bundle()
+    stage6 = code_owner_answers(config, run_id, spec.key)
+    if stage6:  # decision 0142: the owner's stage-6 answers, after stage 4's
+        bundle["owner_answers"] = [*bundle.get("owner_answers", []), *stage6]
     return {"schema": bundle.pop("schema"), "step": bundle.pop("step"), **bundle}
 
 
@@ -437,7 +446,10 @@ class CodeReviewRound:
 
     @property
     def important(self) -> tuple[Mapping[str, Any], ...]:
-        return tuple(f for f in self.findings if f["severity"] == "important")
+        """The important findings the owner has not dismissed (decision 0142)."""
+        return tuple(
+            f for f in self.findings if f["severity"] == "important" and not f.get("dismissed")
+        )
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -516,11 +528,17 @@ def code_review_escalation_id(run_id: str, story_key: str, round_no: int) -> str
 
 
 def escalation_for(review: CodeReviewRound, run_id: str) -> EscalationRequest | None:
-    """The story-level escalation request of an ``escalated`` round, else ``None``."""
+    """The story-level escalation request of an ``escalated`` round, else ``None``.
+
+    A session's question escalates under its own ID (decision 0142, as 0135 at stage 4).
+    """
     if review.stop is None:
         return None
+    question = review.stop.get("question_id")
     return EscalationRequest(
-        escalation_id=code_review_escalation_id(run_id, review.story_key, review.round),
+        escalation_id=str(question)
+        if question
+        else code_review_escalation_id(run_id, review.story_key, review.round),
         run_id=run_id,
         story_key=review.story_key,
         task_key="",
@@ -529,7 +547,255 @@ def escalation_for(review: CodeReviewRound, run_id: str) -> EscalationRequest | 
         reason=str(review.stop["reason"]),
         detector=str(review.stop["detector"]),
         details=dict(review.stop["details"]),
-        question_id=None,
+        question_id=str(question) if question else None,
+    )
+
+
+def stop_json(stop: StopSignal) -> dict[str, Any]:
+    """A round's ``stop``: ``{code, reason, detector, details}``, plus ``question_id`` when
+    a session's question stopped it (decision 0142)."""
+    out: dict[str, Any] = {
+        "code": stop.code.value,
+        "reason": stop.reason,
+        "detector": stop.detector,
+        "details": json.loads(json.dumps(dict(stop.details))),
+    }
+    if stop.question_id:
+        out["question_id"] = stop.question_id
+    return out
+
+
+# --- owner answers and questions at stage 6 (decision 0142) -------------------------------
+
+#: An answer that starts with this dismisses the named important findings (``R1-F2``).
+DISMISS_PREFIX: Final = "dismiss:"
+_FINDING_ID = re.compile(r"\bR[1-9][0-9]*-F[1-9][0-9]*\b")
+_ANSWER_FILE = re.compile(r"answer-([1-9][0-9]*)\.json")
+
+
+def code_answer_path(config: FactoryConfig, run_id: str, story_key: str, number: int) -> Path:
+    """The ``number``-th owner answer to the story's stage-6 escalations."""
+    return config.code_review_dir(run_id, story_key) / f"answer-{number}.json"
+
+
+def read_code_answers(config: FactoryConfig, run_id: str, story_key: str) -> list[dict[str, Any]]:
+    """The story's stage-6 owner answers, oldest first (``answer-<n>.json``)."""
+    folder = config.code_review_dir(run_id, story_key)
+    return [
+        _read_json(code_answer_path(config, run_id, story_key, n))
+        for n in _numbers(folder, _ANSWER_FILE)
+    ]
+
+
+def code_owner_answers(config: FactoryConfig, run_id: str, story_key: str) -> list[dict[str, Any]]:
+    """The stage-6 answers as a bundle's ``owner_answers`` entries."""
+    return [
+        {
+            "escalation": a["escalation_id"],
+            **({"question": a["question"]} if a.get("question") else {}),
+            "answer": a["answer"],
+            **({"dismissed": list(a["dismissed"])} if a.get("dismissed") else {}),
+        }
+        for a in read_code_answers(config, run_id, story_key)
+    ]
+
+
+def dismissed_findings(answer: str) -> list[str] | None:
+    """The finding IDs a ``dismiss:`` answer names, in order; ``None`` for other answers."""
+    text = answer.strip()
+    if not text.lower().startswith(DISMISS_PREFIX):
+        return None
+    return list(dict.fromkeys(_FINDING_ID.findall(text[len(DISMISS_PREFIX) :])))
+
+
+class CodeAnswerError(Exception):
+    """The owner's answer cannot be recorded for the story's stage-6 escalation."""
+
+
+def code_escalation_ids(config: FactoryConfig, run_id: str, story_key: str) -> set[str]:
+    """The IDs of every escalation the story's saved review and fix rounds gave."""
+    from factory.agents.fixer import escalation_for as fix_escalation_for
+    from factory.agents.fixer import fix_round_numbers, read_fix
+
+    found: set[str] = set()
+    folder = config.code_review_dir(run_id, story_key)
+    for n in _numbers(folder, _ROUND_FILE):
+        review = read_round(config, run_id, story_key, n)
+        request = None if review is None else escalation_for(review, run_id)
+        if request is not None:
+            found.add(request.escalation_id)
+    for k in fix_round_numbers(config, run_id, story_key):
+        fix = read_fix(config, run_id, story_key, k)
+        request = None if fix is None else fix_escalation_for(fix, run_id)
+        if request is not None:
+            found.add(request.escalation_id)
+    return found
+
+
+def _latest_round(config: FactoryConfig, run_id: str, story_key: str) -> CodeReviewRound | None:
+    numbers = _numbers(config.code_review_dir(run_id, story_key), _ROUND_FILE)
+    return read_round(config, run_id, story_key, numbers[-1]) if numbers else None
+
+
+def answer_code_review(
+    config: FactoryConfig,
+    session_factory: sessionmaker[Session],
+    run_id: str,
+    story_key: str,
+    escalation_id: str,
+    answer_text: str,
+    *,
+    author: str,
+    worktree: Path,
+) -> Path:
+    """Record the owner's answer to one of the story's stage-6 escalations (decision 0142).
+
+    Like stage 4's (``answer_story_tests``): ``docs/decisions/<escalation-id>.md``
+    committed alone in the story worktree (``worktree``: a rebuild round's has its own
+    path), one ``decisions`` row, the escalation
+    resolved, the story row back to ``ready``, and ``review/<story>/answer-<n>.json``
+    (with the question). Both stage-6 bundles then carry it as ``owner_answers``.
+
+    The decision commit moves ``HEAD``, so the next code review is a new round. An answer
+    starting ``dismiss:`` (:data:`DISMISS_PREFIX`) names important findings of the latest
+    review round (``R1-F2``) that the owner rules out: the orchestrator writes that new
+    round itself, for the new ``HEAD``, with the same findings and those marked
+    ``dismissed``; with none left it is ``clean`` and the story goes to merge. That needs
+    the decision file to be the only change since the reviewed ``HEAD``. Any other answer
+    leaves the new round to a fresh review session, which reads the answer.
+
+    Repeat-safe: the same answer returns its file; a different one raises
+    :class:`CodeAnswerError`.
+    """
+    from factory.db.models import Escalation, StoryStatus
+    from factory.db.models import Story as StoryRow
+    from factory.escalation.resume import ResumeError, decision_doc_path, record_answer
+    from factory.graph.worktree import changed_between, head_commit
+
+    text = answer_text.strip()
+    if not text:
+        raise CodeAnswerError("the answer is empty")
+    existing = read_code_answers(config, run_id, story_key)
+    for number, data in enumerate(existing, start=1):
+        if data["escalation_id"] == escalation_id:
+            if data["answer"] != text:
+                raise CodeAnswerError(f"escalation {escalation_id} already has another answer")
+            return code_answer_path(config, run_id, story_key, number)
+    if escalation_id not in code_escalation_ids(config, run_id, story_key):
+        raise CodeAnswerError(f"{escalation_id} is not a stage-6 escalation of {story_key}")
+    folder = worktree
+    decision = decision_doc_path(escalation_id)
+
+    def unexpected_changes(review: CodeReviewRound) -> list[str]:
+        changed = changed_between(folder, review.head, head_commit(folder))
+        return [p for p in changed if p != decision]
+
+    dismiss = dismissed_findings(text)
+    review = _latest_round(config, run_id, story_key)
+    if dismiss is not None:
+        if not dismiss:
+            raise CodeAnswerError("a dismiss: answer must name findings such as R1-F2")
+        if review is None or review.status != "changes_requested":
+            raise CodeAnswerError(f"{story_key}'s latest code review asks for no change")
+        open_ids = [str(f["id"]) for f in review.important]
+        unknown = [i for i in dismiss if i not in open_ids]
+        if unknown:
+            raise CodeAnswerError(
+                f"not an open important finding of round {review.round}: {', '.join(unknown)}"
+            )
+        later = unexpected_changes(review)
+        if later:
+            raise CodeAnswerError(
+                f"changed since round {review.round}'s review: {', '.join(later)}; "
+                "a dismissal needs the reviewed code"
+            )
+
+    with session_factory() as session, session.begin():
+        row = session.get(Escalation, uuid.UUID(escalation_id))
+        if row is None or row.task_id is not None:
+            raise CodeAnswerError(f"no story-level escalation {escalation_id}")
+        question = row.question
+        story = session.get(StoryRow, row.story_id) if row.story_id is not None else None
+        was_escalated = story is not None and story.status == StoryStatus.ESCALATED
+        try:
+            record_answer(
+                row.id,
+                text,
+                session,
+                config=config,
+                worktree=folder,
+                author=author,
+                now=lambda: datetime.now(UTC),
+            )
+        except ResumeError as error:
+            raise CodeAnswerError(str(error)) from error
+        if story is not None and was_escalated:
+            story.status = StoryStatus.READY
+
+    record: dict[str, Any] = {"escalation_id": escalation_id, "answer": text, "author": author}
+    if question:
+        record["question"] = question
+    if dismiss is not None and review is not None:
+        if unexpected_changes(review):
+            raise CodeAnswerError(f"{story_key}'s worktree changed while the answer was recorded")
+        findings = tuple(
+            {**dict(f), "dismissed": escalation_id} if f["id"] in dismiss else dict(f)
+            for f in review.findings
+        )
+        next_step = route_findings(findings)
+        after = CodeReviewRound(
+            story_key=story_key,
+            round=review.round + 1,
+            base=review.base,
+            head=head_commit(folder),
+            status="changes_requested" if next_step == NEXT_FIX else "clean",
+            next_step=next_step,
+            findings=findings,
+            uncited=review.uncited,
+            problems=(),
+            stop=None,
+            sessions=(),
+            records=(),
+        )
+        _write_json(round_path(config, run_id, story_key, after.round), after.to_json())
+        record["dismissed"] = dismiss
+        record["review_round"] = after.round
+    path = code_answer_path(config, run_id, story_key, len(existing) + 1)
+    _write_json(path, record)
+    return path
+
+
+def code_question_stop(
+    config: FactoryConfig,
+    index: SpecIndex,
+    run_id: str,
+    story_key: str,
+    session_file: Path,
+    label: str,
+) -> StopSignal | None:
+    """The story questions folder's stop after the stage-6 session saved in
+    ``session_file``, checked once and saved next to it as ``<stem>.questions.json``.
+
+    The folder is stage 4's (``story_questions_dir``): every session of the story runs
+    with the story key as its task ID. Answers from both stages count.
+    """
+    from factory.agents.test_reviewer import question_stop, story_answered
+
+    answered = story_answered(config, run_id, story_key)
+    for data in read_code_answers(config, run_id, story_key):
+        try:
+            answered[uuid.UUID(str(data["escalation_id"]))] = str(data["answer"])
+        except (KeyError, ValueError):
+            continue
+    return question_stop(
+        config,
+        index,
+        run_id,
+        story_key,
+        session_file.stem,
+        label,
+        check_path=session_file.with_name(f"{session_file.stem}.questions.json"),
+        answered=answered,
     )
 
 
@@ -656,14 +922,7 @@ def review_story_code(
         findings=tuple(findings),
         uncited=tuple(uncited),
         problems=tuple(last.check.problems) if stop is None else (stop.reason,),
-        stop=None
-        if stop is None
-        else {
-            "code": stop.code.value,
-            "reason": stop.reason,
-            "detector": stop.detector,
-            "details": json.loads(json.dumps(dict(stop.details))),
-        },
+        stop=None if stop is None else stop_json(stop),
         sessions=tuple(s.name for s in sessions),
         records=tuple(s.record for s in sessions),
     )
@@ -799,6 +1058,14 @@ def _review_session(
         on_record(built.record)
 
     stop = from_guard_blocks(result.guard_blocks) or write_violation(ROLE, changed)
+    # Decision 0142: a question the session raised beats any other stop but SAFETY, and a
+    # valid review too, as at stage 4 (decision 0135).
+    from factory.agents.test_reviewer import question_wins
+
+    question = code_question_stop(
+        config, index, run_id, spec.key, file, f"code reviewer session {number}"
+    )
+    stop = question_wins(question, stop)
     check = check_code_review(result, index=index, config=config, files=files)
     return _Session(name, _rel(config, file), result, check, stop)
 
@@ -835,6 +1102,7 @@ def _run(
 __all__ = [
     "CHANGES_REQUESTED_EVENT",
     "CODE_REVIEW_ESCALATED_EVENT",
+    "DISMISS_PREFIX",
     "MAX_DIFF_CHARS",
     "NEXT_ESCALATE",
     "NEXT_FIX",
@@ -847,19 +1115,27 @@ __all__ = [
     "SESSION_STARTED_EVENT",
     "STEP",
     "UNCITED_FINDINGS_EVENT",
+    "CodeAnswerError",
     "CodeFinding",
     "CodeReview",
     "CodeReviewCheck",
     "CodeReviewError",
     "CodeReviewRound",
     "PullRequest",
+    "answer_code_review",
     "bundle_path",
     "check_code_review",
     "check_review_tools",
+    "code_answer_path",
+    "code_escalation_ids",
+    "code_owner_answers",
+    "code_question_stop",
     "code_review_escalation_id",
+    "dismissed_findings",
     "escalation_for",
     "finding_id",
     "next_code_step",
+    "read_code_answers",
     "read_pull_request",
     "read_round",
     "requirement_ids",
@@ -871,4 +1147,5 @@ __all__ = [
     "round_path",
     "route_findings",
     "session_path",
+    "stop_json",
 ]
