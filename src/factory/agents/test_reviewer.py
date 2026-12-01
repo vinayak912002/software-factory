@@ -21,8 +21,8 @@ fails a check is ``invalid`` and is run again in a fresh session, up to
 2. a round that fails the writer's code checks counts as a rejection and never reaches the
    reviewer; a passing round is reviewed;
 3. ``approve`` → ``lock_tests`` (E3-S3-T1); ``reject`` → the writer again, with the
-   findings, at most :data:`MAX_REWRITES` times; one more rejection escalates the story
-   with ``STUCK-RETRY-LIMIT``.
+   findings, at most ``limits.test_rewrites`` times (default :data:`MAX_REWRITES`); one
+   more rejection escalates the story with ``STUCK-RETRY-LIMIT``.
 
 Every step's result is a file under ``config.story_tests_dir(run, story)``, so a rerun
 walks the same chain and reuses each saved step: ``review-<n>.json`` (the session) and
@@ -62,7 +62,7 @@ from factory.agents.test_writer import (
     write_story_tests,
 )
 from factory.checks.limits import CostEntry, CostSink
-from factory.config import FactoryConfig
+from factory.config import TEST_REWRITES_DEFAULT, FactoryConfig
 from factory.db.models import Role, SessionStatus, StopCode
 from factory.escalation.questions import questions_dir
 from factory.escalation.stop_codes import (
@@ -88,8 +88,9 @@ from factory.spec.index import SpecIndex, SpecLookupError
 STEP = "review_tests"
 ROLE = Role.TEST_REVIEWER
 RESULT_SCHEMA = "factory-test-review/1"
-#: How many times a rejected story's tests are written again (build plan E3-S2-T2).
-MAX_REWRITES = 1
+#: How many times a rejected story's tests are written again when ``limits.test_rewrites``
+#: is left out (build plan E3-S2-T2 had 1; decision 0143 makes it 2 and configurable).
+MAX_REWRITES = TEST_REWRITES_DEFAULT
 #: What a code-check failure of the writer's round cites as its finding.
 CODE_CHECK_CITE = "code-check"
 #: What a rewrite after an owner answer cites (decision 0103).
@@ -621,16 +622,19 @@ class StoryTestsOutcome:
     escalation: EscalationRequest | None
 
 
-def next_test_step(rejections: int, review: TestReviewResult | None) -> str:
+def next_test_step(
+    rejections: int, review: TestReviewResult | None, max_rewrites: int = MAX_REWRITES
+) -> str:
     """Where the chain goes after a round: ``review`` is ``None`` when the code check failed.
 
-    ``rejections`` counts the rejected rounds so far, this one included.
+    ``rejections`` counts the rejected rounds so far, this one included; ``max_rewrites``
+    is ``limits.test_rewrites``.
     """
     if review is not None and review.status == "approved":
         return NEXT_LOCK
     if review is not None and review.status == "stopped":
         return NEXT_ESCALATE
-    return NEXT_WRITE if rejections <= MAX_REWRITES else NEXT_ESCALATE
+    return NEXT_WRITE if rejections <= max_rewrites else NEXT_ESCALATE
 
 
 def _writer_stop(config: FactoryConfig, written: StoryTests) -> StopSignal | None:
@@ -983,12 +987,13 @@ def run_story_tests(
                 if review is not None
                 else [{"cites": CODE_CHECK_CITE, "text": p} for p in written.problems]
             )
-            if next_test_step(rejections, review) == NEXT_WRITE:
+            max_rewrites = config.limits.test_rewrites
+            if next_test_step(rejections, review, max_rewrites) == NEXT_WRITE:
                 continue
             stop = StopSignal(
                 StopCode.RETRY_LIMIT,
                 f"the story's tests were rejected {rejections} time(s); "
-                f"at most {MAX_REWRITES} rewrite(s) are allowed",
+                f"at most {max_rewrites} rewrite(s) are allowed",
                 "retry_limit",
                 {"limit": "test_rewrites", "findings": findings},
             )

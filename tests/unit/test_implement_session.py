@@ -85,6 +85,7 @@ from factory.rpi.nodes import (
     new_rpi_state,
     validate_rpi_state,
 )
+from factory.rpi.plan import check_plan_structure
 from factory.rpi.schemas import ImplementationPlan
 from factory.spec import SpecIndex, build_spec_index
 
@@ -432,8 +433,9 @@ def test_the_guard_blocks_an_edit_outside_the_plan_and_logs_an_event(
     )
     [block] = guard_blocks_from_events([hook])
     assert block["guard"] == "edit" and block["rule"] == "outside-plan"
-    signal = from_guard_blocks([block])
-    assert signal is not None and signal.code == StopCode.POLICY
+    # Decision 0143: the block alone is hygiene, not a stop; a file that really changed
+    # outside the plan is still stopped by ``out_of_plan`` after the session.
+    assert from_guard_blocks([block]) is None
     sink = database_event_sink(db, EventContext(uuid.UUID(RUN_ID), None, None))
     sink(GUARD_EVENT_KIND, str(block["reason"]), dict(block))  # as the runner writes it
     with Session(engine) as session:
@@ -471,7 +473,9 @@ def test_the_guard_lets_other_commands_run(
         assert allowed.returncode == 0, (command, allowed.stdout)
 
 
-@pytest.mark.parametrize(("guard", "rule"), [("edit", "outside-plan")])
+@pytest.mark.parametrize(
+    ("guard", "rule"), [("edit", "outside-workspace"), ("package", "package-install")]
+)
 def test_a_guard_block_stops_the_task_and_commits_nothing(
     config: FactoryConfig,
     index: SpecIndex,
@@ -686,6 +690,80 @@ def test_no_change_with_failing_tests_goes_up_the_ladder(
     assert [r.verified.commit for r in impl.implement_records()] == [None, impl.commit_sha()]
     kinds = [kind for kind, _message, _data in impl.events]
     assert NO_CHANGE_EVENT in kinds and ALREADY_SATISFIED_EVENT not in kinds
+
+
+# --- a plan that finds the task already done (decision 0143) -------------------------------
+
+SATISFIED: dict[str, Any] = {**PLAN, "already_satisfied": True}
+
+
+def satisfied_script(*plans: dict[str, Any], implements: int = 0) -> Script:
+    out: Script = {(KEY, R, 1): done(NOTE)}
+    for n, plan in enumerate(plans, 1):
+        out[(KEY, P, n)] = done(plan)
+        out[(KEY, C, n)] = done(PASS)
+    for n in range(1, implements + 1):
+        out[(KEY, IM, n)] = edit("// expiry\n")
+    return out
+
+
+def test_an_already_satisfied_plan_skips_implementation(
+    config: FactoryConfig, index: SpecIndex, dirs: tuple[Path, Path], db: sessionmaker[Session]
+) -> None:
+    """The baseline passes and the plan says so: no implementer, no commit, task done."""
+    impl = Impl(config, index, dirs, satisfied_script(SATISFIED), db, outcomes=["pass", "pass"])
+    before = head_commit(impl.worktree)
+    final = impl.start()
+    assert final["status"] == "done", final["stop_reason"]
+    assert "implement" not in final["sessions"]
+    assert final["test_runs"] == 1
+    assert [c.role for c in impl.fake.calls] == [R, P, C]
+    assert head_commit(impl.worktree) == before and impl.commits == []
+    assert impl.commit_sha() is None
+    satisfied = [d for k, _m, d in impl.events if k == ALREADY_SATISFIED_EVENT]
+    assert len(satisfied) == 1 and satisfied[0]["planned"] is True
+    assert (impl.rpi_dir() / "tests-attempt-1.json").is_file()
+
+
+def test_already_satisfied_on_a_failing_baseline_goes_back_to_the_planner(
+    config: FactoryConfig, index: SpecIndex, dirs: tuple[Path, Path], db: sessionmaker[Session]
+) -> None:
+    """The structure check refuses the claim; the next plan builds the change."""
+    scripted = satisfied_script(SATISFIED, PLAN, implements=1)
+    impl = Impl(config, index, dirs, scripted, db, outcomes=["baseline", "pass"])
+    final = impl.start()
+    assert final["status"] == "done", final["stop_reason"]
+    assert final["sessions"]["plan"] == 2 and final["sessions"]["implement"] == 1
+    revision = json.loads((impl.rpi_dir() / "revision-1-structure.json").read_text("utf-8"))
+    assert "already_satisfied needs" in revision["findings"][0]["text"]
+    assert [c.session for c in impl.commits] == [1]
+
+
+def test_already_satisfied_whose_tests_then_fail_is_planned_again(
+    config: FactoryConfig, index: SpecIndex, dirs: tuple[Path, Path], db: sessionmaker[Session]
+) -> None:
+    """The baseline passed, but the confirming run fails: a new planning cycle."""
+    scripted = satisfied_script(SATISFIED, PLAN, implements=1)
+    impl = Impl(config, index, dirs, scripted, db, outcomes=["pass", "flaky", "pass"])
+    final = impl.start()
+    assert final["status"] == "done", final["stop_reason"]
+    assert final["plan_cycle"] == 2 and final["sessions"]["implement"] == 1
+    revision = json.loads((impl.rpi_dir() / "revision-1-tests.json").read_text("utf-8"))
+    assert "already satisfied" in revision["findings"][0]["text"]
+
+
+def test_the_plan_check_refuses_already_satisfied_for_a_rebuild_task(index: SpecIndex) -> None:
+    plan = ImplementationPlan.model_validate(SATISFIED)
+    problems = check_plan_structure(plan, make_task(), index, baseline_passed=True, rebuild=True)
+    assert any("rebuild task" in p for p in problems)
+    assert check_plan_structure(plan, make_task(), index, baseline_passed=True) == []
+
+
+def test_the_prompts_describe_already_satisfied() -> None:
+    planner = (PROMPTS_DIR / "planner.md").read_text(encoding="utf-8")
+    critic = (PROMPTS_DIR / "critic.md").read_text(encoding="utf-8")
+    assert "already_satisfied: true" in planner
+    assert "already_satisfied" in critic
 
 
 # --- a rebuild round's fix task (E4-S2-T5, decision 0137) ---------------------------------

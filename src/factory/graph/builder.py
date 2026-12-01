@@ -134,8 +134,9 @@ RPI_ROUTES: dict[RpiStep, tuple[RpiStep, ...]] = {
     "research": ("research", "plan"),
     "plan": ("plan", "plan_structure_check"),
     "plan_structure_check": ("plan", "critique"),
-    "critique": ("critique", "plan", "await_plan_approval", "implement"),
-    "await_plan_approval": ("plan", "implement"),
+    # ``test_run``: an approved ``already_satisfied`` plan skips implementation (0143).
+    "critique": ("critique", "plan", "await_plan_approval", "implement", "test_run"),
+    "await_plan_approval": ("plan", "implement", "test_run"),
     # ``plan``: a session the factory was killed in restarts the task's planning (0089).
     "implement": ("implement", "plan", "test_run"),
     "test_run": ("implement", "plan"),

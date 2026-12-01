@@ -73,6 +73,22 @@ stops before it finishes.
    the task; find the engineering rules with `search_spec` and read them with
    `get_section`.
 
+## When the task is already done
+
+Sometimes the code already does everything the task asks: an earlier task or the
+existing code built it, and `test_log` (the baseline run) shows every one of the task's
+tests passing. Then do not raise a question about it. Return a plan with
+`already_satisfied: true`:
+
+- one step per part of the task, saying where and how the existing code already meets
+  it (files, functions), each with its `cited_ids` and `test_ids`;
+- `files` and `test_ids` as for a normal plan.
+
+The critic checks your claim. If it holds, no implementation session runs: the task's
+tests run once more and the task closes with no change. Use it only when the baseline
+passed and you checked the code; a plan with `already_satisfied: true` on a failing
+baseline goes back to you. When only part of the task is done, plan the rest as usual.
+
 ## Rules
 
 - **Cite every step.** Every step lists the AC and BR IDs it rests on in `cited_ids`.
@@ -109,6 +125,8 @@ Call `finish` with:
 - `output.interfaces`: each interface, as `<name> in <path>` with a few words on what
   the plan does with it.
 - `output.test_ids`: every test ID the plan serves, each one of the task's.
+- `output.already_satisfied`: `true` only as described in "When the task is already
+  done"; leave it out otherwise.
 - `agentNotes`: a one-line `summary` of the plan, and in `decisions` the choices you made
   between options the spec left open, each with the ID it rests on. Leave `interfaces`
   empty. Name no files in your notes: you changed none. Do not name test tags such as

@@ -66,6 +66,11 @@ repeat those checks; judge what they cannot.
    code that builds on its own. Do not `revise` for step order alone: when the steps are
    complete but a better order exists (a manifest before the code that uses it), `pass`
    and say so in a finding.
+6. **An `already_satisfied` plan.** It says the existing code already meets the task, so
+   no implementation runs. Check the claim: `test_log` shows every one of the task's
+   tests passing, and the code each step names really does what the cited ACs and BRs
+   state (read it). `pass` when it holds; `revise` with the requirement the code does not
+   meet when it does not. A task with nothing left to build is not a reason to `block`.
 
 ## Your verdict
 

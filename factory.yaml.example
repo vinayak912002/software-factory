@@ -29,6 +29,7 @@ limits:
   task_budget_usd: 2.00            # per task, all sessions together (section 7.16, decision 0013)
   stall_minutes: 30
   context_fraction: 0.5            # a session ends once a prompt reaches this share of the model's context window (decision 0039)
+  test_rewrites: 2                 # stage 4: rewrites of a story's rejected tests before the next rejection escalates (optional, default 2; decision 0143)
   context_restarts: null           # owner (decision 0110): no cap; after a context stop a fresh session of the same role carries on, with the stopped one's summary, until the step is done (an integer N caps it: the N+1-th stop escalates STUCK-LIMIT)
 models:                            # section 7.16
   tiers:

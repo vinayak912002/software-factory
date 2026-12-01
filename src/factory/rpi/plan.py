@@ -86,13 +86,30 @@ def check_plan_structure(
     index: SpecIndex,
     *,
     test_paths: Sequence[str] = DEFAULT_TEST_PATHS,
+    baseline_passed: bool | None = None,
+    rebuild: bool = False,
 ) -> list[str]:
     """§7.15 step 3: files, test IDs, and cited IDs stay inside the task.
 
     A plan file under ``test_paths`` is refused even when the task lists it: the story's
     tests are locked before any task runs (decision 0063), so a plan never changes them.
+
+    An ``already_satisfied`` plan (decision 0143) needs a baseline test run that passed
+    (``baseline_passed``) and is refused for a rebuild task, which must change code
+    (decision 0137).
     """
     problems: list[str] = []
+    if plan.already_satisfied:
+        if rebuild:
+            problems.append(
+                "already_satisfied is not allowed for a rebuild task: an independent check "
+                "failed on the current code, so the task must change it"
+            )
+        elif baseline_passed is not True:
+            problems.append(
+                "already_satisfied needs the task's tests to pass at the baseline, and they "
+                "did not (see test_log): plan the change that makes them pass"
+            )
     task_files = set(task.files)
     task_tests = {str(t) for t in task.test_ids}
     task_ids = set(task.ac_ids) | set(task.br_ids)
@@ -142,6 +159,8 @@ def check_plan(
     task: Task,
     index: SpecIndex,
     test_paths: Sequence[str] = DEFAULT_TEST_PATHS,
+    baseline_passed: bool | None = None,
+    rebuild: bool = False,
 ) -> PlanCheck:
     """Validate ``output`` as an :class:`ImplementationPlan` and run the structure checks."""
     if output is None:
@@ -154,7 +173,14 @@ def check_plan(
             for e in error.errors()
         )
         return PlanCheck(None, problems)
-    found = check_plan_structure(plan, task, index, test_paths=test_paths)
+    found = check_plan_structure(
+        plan,
+        task,
+        index,
+        test_paths=test_paths,
+        baseline_passed=baseline_passed,
+        rebuild=rebuild,
+    )
     if found:
         return PlanCheck(None, tuple(found))
     return PlanCheck(plan, ())

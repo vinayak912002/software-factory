@@ -476,16 +476,20 @@ def test_two_rejects_escalate_the_story(
     assert update["stories"] == {} and skipped.calls() == []
 
 
-def test_the_rewrite_limit_is_one() -> None:
-    assert MAX_REWRITES == 1
+def test_the_rewrite_limit_defaults_to_two_and_follows_the_config() -> None:
+    """Decision 0143: ``limits.test_rewrites``, default 2 (build plan E3-S2-T2 had 1)."""
+    assert MAX_REWRITES == 2
     approved = _review("approved")
     rejected = _review("rejected")
     assert next_test_step(0, approved) == NEXT_LOCK
     assert next_test_step(1, rejected) == NEXT_WRITE
-    assert next_test_step(1, None) == NEXT_WRITE  # a failed code check
-    assert next_test_step(2, rejected) == NEXT_ESCALATE
-    assert next_test_step(2, None) == NEXT_ESCALATE
+    assert next_test_step(2, rejected) == NEXT_WRITE
+    assert next_test_step(2, None) == NEXT_WRITE  # a failed code check
+    assert next_test_step(3, rejected) == NEXT_ESCALATE
+    assert next_test_step(3, None) == NEXT_ESCALATE
     assert next_test_step(1, _review("stopped")) == NEXT_ESCALATE
+    assert next_test_step(2, rejected, max_rewrites=1) == NEXT_ESCALATE
+    assert next_test_step(1, rejected, max_rewrites=0) == NEXT_ESCALATE
 
 
 def _review(status: Any) -> TestReviewResult:
@@ -1049,7 +1053,7 @@ def test_an_answer_sends_tests_a_guard_stopped_writer_committed_to_review(
         status=SessionStatus.DONE,
         model="fake-model",
         agent_notes={"summary": f"Wrote {TEST_FILE}."},
-        guard_blocks=[{"guard": "edit", "rule": "outside-plan", "reason": "x is not a file"}],
+        guard_blocks=[{"guard": "edit", "rule": "outside-workspace", "reason": "x is outside"}],
     )
     scripts: dict[tuple[str, Role, int], SessionResult | FakeSession] = {
         (STORY, Role.TEST_WRITER, 1): FakeSession(blocked, {TEST_FILE: source_with_tests()}),

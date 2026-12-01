@@ -91,6 +91,9 @@ STORY_MINUTES_DEFAULT = 120
 #: ``limits.context_fraction`` and ``limits.context_restarts`` when left out (decision 0039).
 CONTEXT_FRACTION_DEFAULT = 0.5
 CONTEXT_RESTARTS_DEFAULT = 2
+#: ``limits.test_rewrites`` when left out (decision 0143): rewrites of a story's rejected
+#: tests before the next rejection escalates (was a fixed 1, build plan E3-S2-T2).
+TEST_REWRITES_DEFAULT = 2
 
 
 class LimitsConfig(_Section):
@@ -114,6 +117,9 @@ class LimitsConfig(_Section):
     #: step restarts, with the stopped session's summary, until it is done; the task
     #: budget, the story clock, and the stall watchdog still bound it.
     context_restarts: int | None = Field(default=CONTEXT_RESTARTS_DEFAULT, ge=0)
+    #: Stage 4: how many times a story's rejected tests are written again; the next
+    #: rejection escalates ``STUCK-RETRY-LIMIT`` (decision 0143).
+    test_rewrites: int = Field(default=TEST_REWRITES_DEFAULT, ge=0)
 
 
 class Prices(_Section):

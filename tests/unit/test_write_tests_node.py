@@ -144,6 +144,9 @@ def config(tmp_path: Path, pack: Path) -> FactoryConfig:
     data["jira"]["recording_dir"] = str(pack / "jira")
     data["workspace_root"] = str(tmp_path / "ws")
     data["app_repo"] = str(source)
+    # The stage-4 tests were written for one rewrite (build plan E3-S2-T2); decision 0143's
+    # default of 2 is tested in test_review_tests_node (``next_test_step``).
+    data["limits"]["test_rewrites"] = 1
     path = tmp_path / "factory.yaml"
     path.write_text(yaml.safe_dump(data), encoding="utf-8")
     return load_config(path, environ=ENV)

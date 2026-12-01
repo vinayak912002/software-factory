@@ -45,6 +45,7 @@ from factory.escalation.diagnosis import (
     READ_ONLY_TOOL_NAMES,
     Diagnosis,
     DiagnosisError,
+    bundle_files_dir,
     check_read_only,
     diagnosis_policy,
     is_budget_stop,
@@ -263,15 +264,39 @@ def test_bundle_names_only_logs_traces_and_config(config: FactoryConfig) -> None
         "max_explanation_chars",
     }
     assert bundle["escalation"] == esc.to_json()
-    assert bundle["read_only"] == {
-        "logs": str(config.logs_dir(RUN_ID) / STORY),
-        "task_files": str(config.rpi_dir(RUN_ID, STORY, KEY)),
-    }
+    files = f"{KEY}.diagnosis-1.files"
+    assert bundle["read_only"] == {"logs": f"{files}/logs", "task_files": f"{files}/task_files"}
     assert bundle["trace"] == {"trace_id": uuid.UUID(RUN_ID).hex}
     assert bundle["tools"] == list(READ_ONLY_TOOL_NAMES)
     assert bundle["guard_policy"]["editable"] == []
     assert "env" not in bundle["config"]
     assert bundle["config"]["limits"]["attempts_per_check"] == config.limits.attempts_per_check
+
+
+def test_read_only_folders_are_copied_next_to_the_bundle(config: FactoryConfig) -> None:
+    """Decision 0143: host paths do not resolve in the builder container (run 9, #111)."""
+    logs = config.logs_dir(RUN_ID) / STORY
+    logs.mkdir(parents=True)
+    (logs / f"{KEY}.baseline.log").write_text("error[E0425]: x\n", encoding="utf-8")
+    rpi = config.rpi_dir(RUN_ID, STORY, KEY)
+    rpi.mkdir(parents=True)
+    (rpi / "plan-1.json").write_text("{}", encoding="utf-8")
+    runner = FakeAgentRunner({(KEY, D, 1): done()})
+    run_diagnosis(request(RETRY), runner, config=config)
+    call = runner.calls[0]
+    assert call.bundle is not None
+    folder = call.context_bundle_path.parent
+    log = folder / call.bundle["read_only"]["logs"] / f"{KEY}.baseline.log"
+    assert log.read_text(encoding="utf-8") == "error[E0425]: x\n"
+    assert (folder / call.bundle["read_only"]["task_files"] / "plan-1.json").is_file()
+    for path in call.bundle["read_only"].values():
+        assert not Path(path).is_absolute() and ":" not in path
+
+
+def test_the_container_stages_a_bundles_files_folder(tmp_path: Path) -> None:
+    bundle = tmp_path / "T.diagnosis-1.json"
+    bundle.write_text("{}", encoding="utf-8")
+    assert bundle_files_dir(bundle) == tmp_path / "T.diagnosis-1.files"
 
 
 def test_bundle_holds_no_secret(config: FactoryConfig) -> None:

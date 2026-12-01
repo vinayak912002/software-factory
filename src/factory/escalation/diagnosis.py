@@ -29,6 +29,7 @@ the escalation issue (E2-S4). Decision 0049 records the choices below.
 from __future__ import annotations
 
 import json
+import shutil
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -180,16 +181,49 @@ def safe_config(config: FactoryConfig) -> dict[str, Any]:
     return scrubbed
 
 
-def read_only_paths(config: FactoryConfig, escalation: EscalationRequest) -> dict[str, str]:
-    """The folders the session may read: the story's test logs and the task's files."""
+#: The folder next to a bundle that holds the files its session may read (decision 0143).
+#: The builder container stages it inside ``/bundle`` with the bundle
+#: (``BuilderContainerExecutor.prepare``), so the same relative paths resolve there and
+#: on the host.
+FILES_SUFFIX = ".files"
+
+
+def bundle_files_dir(bundle: Path) -> Path:
+    """``<bundle stem>.files/`` next to ``bundle``."""
+    return bundle.with_name(bundle.stem + FILES_SUFFIX)
+
+
+def source_folders(config: FactoryConfig, escalation: EscalationRequest) -> dict[str, Path]:
+    """The host folders a diagnosis reads: the story's test logs and the task's files."""
     run, story, task = escalation.run_id, escalation.story_key, escalation.task_key
-    return {
-        "logs": str(config.logs_dir(run) / story),
-        "task_files": str(config.rpi_dir(run, story, task)),
-    }
+    return {"logs": config.logs_dir(run) / story, "task_files": config.rpi_dir(run, story, task)}
 
 
-def diagnosis_bundle(config: FactoryConfig, escalation: EscalationRequest) -> dict[str, Any]:
+def read_only_paths(bundle: Path) -> dict[str, str]:
+    """The ``read_only`` folders, relative to the bundle's own folder (decision 0143).
+
+    Host paths do not exist inside the builder container (run 9's #111 read nothing), so
+    the folders are copied next to the bundle by :func:`stage_read_only` and named by a
+    path that resolves in both places.
+    """
+    files = bundle_files_dir(bundle).name
+    return {"logs": f"{files}/logs", "task_files": f"{files}/task_files"}
+
+
+def stage_read_only(config: FactoryConfig, escalation: EscalationRequest, bundle: Path) -> None:
+    """Copy :func:`source_folders` into ``<bundle>.files/``; a missing folder stays empty."""
+    target = bundle_files_dir(bundle)
+    for name, source in source_folders(config, escalation).items():
+        dest = target / name
+        if source.is_dir():
+            shutil.copytree(source, dest, dirs_exist_ok=True)
+        else:
+            dest.mkdir(parents=True, exist_ok=True)
+
+
+def diagnosis_bundle(
+    config: FactoryConfig, escalation: EscalationRequest, bundle: Path
+) -> dict[str, Any]:
     """The bundle of one diagnosis session (see the prompt, ``prompts/diagnosis.md``)."""
     return {
         "version": BUNDLE_VERSION,
@@ -197,7 +231,7 @@ def diagnosis_bundle(config: FactoryConfig, escalation: EscalationRequest) -> di
         "escalation": escalation.to_json(),
         "config": safe_config(config),
         "trace": {"trace_id": trace_id_hex(escalation.run_id)},
-        "read_only": read_only_paths(config, escalation),
+        "read_only": read_only_paths(bundle),
         "tools": list(READ_ONLY_TOOL_NAMES),
         "guard_policy": diagnosis_policy(config).model_dump(mode="json"),
         "label": LABEL,
@@ -278,7 +312,8 @@ def run_diagnosis(
             config.bundles_dir(escalation.run_id, escalation.story_key)
             / f"{escalation.task_key}.diagnosis-{number}.json"
         )
-        _write_json(bundle, diagnosis_bundle(config, escalation))
+        stage_read_only(config, escalation, bundle)
+        _write_json(bundle, diagnosis_bundle(config, escalation, bundle))
         result = None
         try:
             result = runner.run_session(
@@ -339,11 +374,13 @@ __all__ = [
     "BUDGET_LIMITS",
     "DIAGNOSIS_EVENT",
     "DIAGNOSIS_FAILED_EVENT",
+    "FILES_SUFFIX",
     "LABEL",
     "MAX_EXPLANATION_CHARS",
     "READ_ONLY_TOOL_NAMES",
     "Diagnosis",
     "DiagnosisError",
+    "bundle_files_dir",
     "check_read_only",
     "diagnosis_bundle",
     "diagnosis_policy",
@@ -355,4 +392,6 @@ __all__ = [
     "read_only_tools",
     "run_diagnosis",
     "safe_config",
+    "source_folders",
+    "stage_read_only",
 ]

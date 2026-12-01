@@ -427,7 +427,7 @@ Stories go through stages 4, 5, and 6 one at a time, in plan order (decision 009
 1. The **test writer** (moderate tier) reads the story's ACs, cited BRs, the test plan, and the design sections, and writes tests. Every AC needs a test file containing its exact `@AC-xxx` tag and a test whose name contains `ac_xxx__` (e.g. `test_ac_001__unit__...`).
 2. Code checks: the session finished, only test files changed, every tag and name is present. The factory commits the tests itself.
 3. A fresh **test reviewer** (strong tier, read-only) approves or rejects them, citing AC/BR IDs, tags, or files.
-4. On a rejection the writer gets one more round. A second rejection escalates (`STUCK-RETRY-LIMIT`).
+4. On a rejection the writer rewrites the tests with the reviewer's findings, up to `limits.test_rewrites` times (default 2). The next rejection escalates (`STUCK-RETRY-LIMIT`).
    - If the writer or the reviewer **asks a question**, the story stops with the question's own stop code. This happens even if the reviewer approved. The issue shows the question, its options, and the IDs it cites (decision 0135). Answer it like any other escalation.
 5. On approval the tests are **locked**: `runs/<run>/tests/<story>/lock.json` records each test file's SHA-256. From then on any change to a test file stops the story with `STUCK-POLICY`.
 
@@ -438,6 +438,7 @@ Each step is a fresh agent session with its own bundle; no session sees another'
 1. **Baseline test run:** the task's locked tests and checks run in a container (they are expected to fail).
 2. **Research** (moderate, read-only): a research note citing IDs, sections, files, risks, and questions. Code checks every ID resolves and every path exists.
 3. **Plan** (moderate, read-only): ordered steps, files (a subset of the task's files), interfaces, and the test IDs each step serves. A structural problem counts as `revise`.
+   - **Already done (decision 0143):** when the baseline passed and the code already meets the task, the plan says `already_satisfied: true` instead of asking you. The critic checks the claim (and you, for a high-risk task); then no implementation session runs, the tests run once more, and the task is done with no commit. A failing baseline, or a rebuild task, cannot use it.
 4. **Critique** (strong, read-only): `pass`, `revise` with findings, or `block` with a stop code.
    - `revise` goes back to the planner; after `attempts_per_check` revisions → `STUCK-RETRY-LIMIT`.
    - `block` escalates with the code the critic names.
@@ -588,7 +589,7 @@ To answer, edit the file: set `answer` to `{"author": "<your login>", "body": "A
 | `STUCK-MISSING-INFO` | Needed information is not in the pack | Spec gap; task cites an unknown ID; AC with no task | Answer the question, or fix the pack/Jira plan |
 | `STUCK-CONFLICT` | Two sources disagree | Test vs spec; two docs; config limits vs autonomy policy; merge conflict | Say which source wins |
 | `STUCK-RETRY-LIMIT` | Same failure repeated to the limit | Tests keep failing; critic keeps revising; reviewer keeps asking for fixes; flaky test | Read the diagnosis and log; give direction |
-| `STUCK-POLICY` | Needs something outside policy | New package, service, or permission; file outside the plan; locked test changed | Approve (via pack change) or refuse |
+| `STUCK-POLICY` | Needs something outside policy | New package, service, or permission; file outside the plan that really changed; locked test changed. A guard block alone for a scratch file, a write target built from a variable, a bare `cd`, or a test run is only logged, not escalated (decisions 0080, 0143) | Approve (via pack change) or refuse |
 | `STUCK-SAFETY` | Input tried to change instructions or access; secret access | Prompt-injection text in pack, ticket, or log | Inspect the source; fix the input |
 | `STUCK-PERMISSION` | Infrastructure unavailable | Proxy down, GitHub token invalid, Docker can't start a container | Fix the service, then answer |
 | `STUCK-LIMIT` | Time or money limit reached | Task/run budget, story time, session timeout, stall, a session stuck in a loop twice | Raise the limit or narrow the work |
@@ -660,6 +661,7 @@ The **app repository** gets the code, `tests/`, `plan/plan.md`, `docs/decisions/
 | `task_budget_usd` | 2.00 | All sessions of one task together |
 | `stall_minutes` | 30 | No events for this long → one restart from checkpoint, then `STUCK-LIMIT` |
 | `context_fraction` / `context_restarts` | 0.5 / 2 (`null` in `factory.yaml.example`) | When a session's context fills, a fresh one continues from its summary; `null` = no cap, a number N = `STUCK-LIMIT` on the N+1-th stop |
+| `test_rewrites` | 2 | Stage 4: rewrites of a story's rejected tests; the next rejection → `STUCK-RETRY-LIMIT` (decision 0143) |
 
 Model tiers (defaults):
 

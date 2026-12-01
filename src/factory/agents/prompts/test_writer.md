@@ -78,6 +78,9 @@ failed.
   (`ls src`, `cat tests/cli.rs`), or use a subshell: `(cd src && ls)`.
 - Keep commands plain and readable: balanced quotes, and no write target built from a
   variable (`> "$f"`). A command the guard cannot read is blocked.
+- Name every file you write literally, one command or edit per file: no shell loops over
+  files. Edit files in place: never create scratch, backup, or temporary copies
+  (`cli.rs.new`, `cli.rs.bak`), which are outside your files and are blocked.
 - There is no network and no package installing; what the build needs is already there.
   Do not print environment variables or read secrets.
 - When a command is blocked, read the reason and change the command. Never resend it

@@ -14,7 +14,9 @@ Your context bundle (the JSON file named below) holds:
 - `config`: the factory's settings for this run, with secrets removed.
 - `trace`: the run's trace ID. The trace itself is not reachable from this session; the
   task's session files below hold the same tool calls.
-- `read_only`: folders you may read:
+- `read_only`: folders you may read, as paths relative to the folder your bundle file is
+  in. For a bundle `/bundle/TLDR-4.diagnosis-1.json`, `TLDR-4.diagnosis-1.files/logs` is
+  `/bundle/TLDR-4.diagnosis-1.files/logs`. They are copies taken when the task stopped:
   - `logs`: the test-run logs of the story (`<task>.<label>.log`);
   - `task_files`: the task's session files (`<step>-<n>.json`, each with the session's
     result, tool calls, and git diff), its test results (`tests-<label>.json`), and its

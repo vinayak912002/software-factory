@@ -165,3 +165,17 @@ HS-07 was `partial`: nothing said how an empty `XDG_DATA_DIRS` entry is handled.
 | `field.json` | `030b183021187708ed5f1dfc0a94039a36de6aec4bd663d0b63f9e09e8f4bddc` (unchanged) |
 | `issueLinkType.json` | `3c79242f9cd54bd0d5366a7737087af1d48dafa780ff04c7685e40ba18eca126` (unchanged) |
 | `search-jql-page-1.json` | `3bd4da38240e88de31cab5181ae87e2164bde8af807de1da15193c8ff254ee03` |
+
+## Plan change 2026-12-02 (owner, decision 0143)
+
+Run 9's answered pack gaps go into the pack. AC-057 (BR-27, BR-08) is added on T19 (TLDR-31), and AC-058 (BR-10, BR-11) on T21 (TLDR-34), which now also cites BR-10. T19, T20, and T21 have new checklist items, and T4's `NON_ALPHANUMERIC` item now matches decision 0114. `factory check` → `READY`; `validate_pack.py` → `READY`.
+
+- Counts, keys, links, and risks are unchanged.
+- Generator SHA-256 `ff97073b46ea3df13d8f24b0db5e9072d74db237ec799b399b5194eed8aa53c9`.
+
+| File | SHA-256 |
+|---|---|
+| `recording.json` | `291b8d0d4b02378c241198ae35f6f83aa068c5bd7d76e245666959a8897bc2da` (unchanged) |
+| `field.json` | `030b183021187708ed5f1dfc0a94039a36de6aec4bd663d0b63f9e09e8f4bddc` (unchanged) |
+| `issueLinkType.json` | `3c79242f9cd54bd0d5366a7737087af1d48dafa780ff04c7685e40ba18eca126` (unchanged) |
+| `search-jql-page-1.json` | `47b70326cf4dbeb4e64b9f0a7c312100d871ef42a990220457e0a9b8448db609` |

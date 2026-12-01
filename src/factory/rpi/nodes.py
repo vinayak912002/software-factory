@@ -1194,7 +1194,15 @@ class _Chain:
 
     def plan_structure_check(self, state: RpiState) -> RpiUpdate:
         """A structural failure counts as ``revise`` and never reaches the critic."""
-        check = check_plan(self.output(state["plan"]), task=self.ctx.task, index=self.ctx.index)
+        baseline = self.rpi_dir(state) / "tests-baseline.json"
+        baseline_passed = bool(_read_json(baseline).get("passed")) if baseline.is_file() else None
+        check = check_plan(
+            self.output(state["plan"]),
+            task=self.ctx.task,
+            index=self.ctx.index,
+            baseline_passed=baseline_passed,
+            rebuild=self.rebuild_round(state) is not None,
+        )
         if check.plan is None:
             findings = [{"cites": "plan-structure", "text": p} for p in check.problems]
             return self.revise(state, "structure", findings)
@@ -1247,8 +1255,14 @@ class _Chain:
             **done,
             "critique": self.rel(record),
             "approved_plan": state["plan"],
-            "next_step": "implement",
+            "next_step": self.after_approval(state["plan"]),
         }
+
+    def after_approval(self, plan_file: str | None) -> NextStep:
+        """``implement``, or ``test_run`` for an approved ``already_satisfied`` plan
+        (decision 0143): no implementation session runs."""
+        plan = self.output(plan_file) if plan_file else {}
+        return "test_run" if plan.get("already_satisfied") else "implement"
 
     def await_plan_approval(self, state: RpiState) -> RpiUpdate:
         """Open the plan's approval issue, then ask for the owner's answer; none means wait.
@@ -1272,7 +1286,11 @@ class _Chain:
         if answer is None:
             return {"status": "awaiting_approval", "next_step": "end"}
         if answer.verdict == "pass":
-            return {"status": "running", "approved_plan": state["plan"], "next_step": "implement"}
+            return {
+                "status": "running",
+                "approved_plan": state["plan"],
+                "next_step": self.after_approval(state["plan"]),
+            }
         if answer.verdict == "revise":
             findings = [{"cites": "owner", "text": answer.text}]
             return self.revise(state, "owner", findings, counts=False, status="running")
@@ -1362,8 +1380,10 @@ class _Chain:
         """§7.15 step 7 and the retry ladder."""
         number = state["test_runs"] + 1
         data = self.tests(state, f"attempt-{number}")
-        self.record(state, "implement", state["sessions"]["implement"], tests=data)
         done: RpiUpdate = {"test_runs": number, "latest_log": data["log"]}
+        if "implement" not in state["sessions"]:
+            return self.satisfied_run(state, data, done)
+        self.record(state, "implement", state["sessions"]["implement"], tests=data)
         if data["passed"]:
             n = state["sessions"]["implement"]
             commit_file = self.rpi_dir(state) / f"commit-{n}.json"
@@ -1404,6 +1424,40 @@ class _Chain:
                 critique=None,
             )
         return {**done, "next_step": "implement"}
+
+    def satisfied_run(self, state: RpiState, data: Mapping[str, Any], done: RpiUpdate) -> RpiUpdate:
+        """The test run of an approved ``already_satisfied`` plan (decision 0143).
+
+        Passing, the task is done with no implementation session and no commit, as
+        decision 0115's "no change, tests pass". Failing, the plan was wrong: it goes back
+        to the planner with the failure, in a new planning cycle.
+        """
+        if data["passed"]:
+            self.emit(
+                ALREADY_SATISFIED_EVENT,
+                f"{state['task_key']}: the plan found the task already met and its tests "
+                "pass; done with no implementation session and no commit",
+                {"plan": state["approved_plan"], "tests": data.get("log"), "planned": True},
+            )
+            return {**done, "status": "done", "next_step": "end"}
+        names = sorted({f"{f['kind']} {f['name']}" for f in data["failures"]})
+        text = (
+            "The plan said the task is already satisfied, but its tests failed: "
+            + ", ".join(names)
+            + ". Plan the change that makes them pass."
+        )
+        state_for_revision: RpiState = {**state, "plan": state["approved_plan"]}
+        return self.revise(
+            state_for_revision,
+            "tests",
+            [{"cites": "test-run", "text": text}],
+            counts=False,
+            **done,
+            plan_cycle=state["plan_cycle"] + 1,
+            revise_count=0,
+            approved_plan=None,
+            critique=None,
+        )
 
     def escalate(self, state: RpiState) -> RpiUpdate:
         """Record the stop the previous step found and end the task ``escalated``.

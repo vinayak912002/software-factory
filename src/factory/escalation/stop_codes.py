@@ -165,7 +165,16 @@ def from_drift(findings: Iterable[DriftFinding], task: Task) -> StopSignal | Non
 #: prevented the action and nothing needs a person, so it does not stop the task. The
 #: block is still a ``guard_blocked`` event and the model saw the guard's message
 #: (owner, decision 0080). Every other rule stops the task as before.
-HYGIENE_GUARD_RULES: frozenset[str] = frozenset({"cd-outside-subshell", "test-run"})
+#:
+#: Decision 0143 (owner) adds two edit-guard rules: ``outside-plan`` (a write to a file
+#: the session may not change, such as a scratch ``lib.rs.new``) and ``dynamic-path`` (a
+#: write target the guard cannot read, such as ``> "$f"`` in a loop). The block stops the
+#: write; any file that still changed outside the session's files is caught by the
+#: after-session checks (``out_of_plan``, ``write_violation``, the story test check), which
+#: stop the task as before.
+HYGIENE_GUARD_RULES: frozenset[str] = frozenset(
+    {"cd-outside-subshell", "test-run", "outside-plan", "dynamic-path"}
+)
 
 
 def from_guard_blocks(blocks: Sequence[Mapping[str, Any]]) -> StopSignal | None:

@@ -325,11 +325,28 @@ def test_hygiene_rules_are_what_the_guards_emit() -> None:
     )
     term = {"command": "", "is_input": False, "timeout": None, "reset": False}
     emitted = set()
-    for guard, command in (("edit", "cd /workspace && ls"), ("tests_run", "python -m pytest")):
+    for guard, command in (
+        ("edit", "cd /workspace && ls"),
+        ("tests_run", "python -m pytest"),
+        ("edit", 'for f in src/a.py; do echo x > "$f"; done'),  # decision 0143
+    ):
         block = check(guard, policy, "terminal", {**term, "command": command})
         assert block is not None
         emitted.add(block.rule)
+    scratch = {"command": "create", "path": "/workspace/src/a.py.new", "file_text": "x"}
+    block = check("edit", policy, "file_editor", scratch)  # decision 0143: #59's scratch copy
+    assert block is not None
+    emitted.add(block.rule)
     assert emitted == HYGIENE_GUARD_RULES
+
+
+@pytest.mark.parametrize(
+    "rule", ["outside-workspace", "tests-locked", "package-install", "secret-file", "git-dir"]
+)
+def test_out_of_scope_and_sensitive_blocks_still_stop(rule: str) -> None:
+    """Decision 0143 moved only ``outside-plan`` and ``dynamic-path``."""
+    assert rule not in HYGIENE_GUARD_RULES
+    assert from_guard_blocks(_guarded("edit", rule).guard_blocks) is not None
 
 
 class _ClaimsRetryLimitError(Exception):

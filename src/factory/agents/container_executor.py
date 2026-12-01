@@ -570,7 +570,13 @@ class BuilderContainerExecutor:
     # --- staging ------------------------------------------------------------------------
 
     def prepare(self, request: ExecutionRequest) -> ContainerSession:
-        """Stage ``/bundle`` (bundle copy + guard policy) and the task's questions folder."""
+        """Stage ``/bundle`` (bundle copy + guard policy) and the task's questions folder.
+
+        A ``<bundle stem>.files/`` folder next to the bundle (a diagnosis's read-only
+        evidence, decision 0143) is staged with it, so its relative paths resolve in
+        ``/bundle``.
+        """
+        from factory.escalation.diagnosis import bundle_files_dir
         from factory.escalation.questions import questions_dir
 
         bundle = request.bundle_path
@@ -582,6 +588,9 @@ class BuilderContainerExecutor:
         stage = self.config.runs_dir(self.run_id) / "sessions" / name / "bundle"
         stage.mkdir(parents=True)
         shutil.copyfile(bundle, stage / bundle.name)
+        files = bundle_files_dir(bundle)
+        if files.is_dir():
+            shutil.copytree(files, stage / files.name)
         write_policy(self.policy_for(request), stage / Path(builder_image.GUARD_POLICY).name)
         questions = questions_dir(self.config.rpi_dir(self.run_id, self.story_key, request.task_id))
         questions.mkdir(parents=True, exist_ok=True)

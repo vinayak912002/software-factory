@@ -362,6 +362,21 @@ def test_each_session_gets_its_own_container_and_staging(
     assert len(set(names)) == 2 and len(set(stages)) == 2
 
 
+def test_a_bundles_files_folder_is_staged_inside_bundle(
+    config: FactoryConfig, dirs: tuple[Path, Path, Path]
+) -> None:
+    """Decision 0143: a diagnosis's read-only copies resolve under ``/bundle``."""
+    bundle = dirs[2]
+    files = bundle.with_name(bundle.stem + ".files")
+    (files / "logs").mkdir(parents=True)
+    (files / "logs" / "T.log").write_text("boom\n", encoding="utf-8")
+    docker = FakeDocker(_ok())
+    _executor(config, dirs, docker).execute(_request(bundle))
+    ((args, _, _),) = docker.runs
+    stage = Path(_mounts(args)["/bundle"]["source"])
+    assert (stage / files.name / "logs" / "T.log").read_text(encoding="utf-8") == "boom\n"
+
+
 def test_a_request_without_its_bundle_file_is_refused(
     config: FactoryConfig, dirs: tuple[Path, Path, Path]
 ) -> None:

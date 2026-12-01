@@ -62,12 +62,20 @@ class PlanStep(_Strict):
 
 
 class ImplementationPlan(_Strict):
-    """The planner's plan (§7.15 step 3). ``files`` must be a subset of the task's files."""
+    """The planner's plan (§7.15 step 3). ``files`` must be a subset of the task's files.
+
+    ``already_satisfied`` (decision 0143): the planner found that the code already meets
+    the task and its tests passed at the baseline. The steps then say how the existing
+    code meets each part, no implementation session runs, and the task's tests run once
+    more to close it with no commit.
+    """
 
     steps: list[PlanStep] = Field(min_length=1)
     files: list[str] = Field(min_length=1)
     interfaces: list[str] = Field(default_factory=list)
     test_ids: list[str] = Field(min_length=1)
+    #: Left out of a dump when ``false``, so an ordinary plan reads as before.
+    already_satisfied: bool = Field(default=False, exclude_if=lambda value: value is False)
 
 
 class Finding(_Strict):
