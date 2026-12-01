@@ -50,6 +50,11 @@ Next task: E4-S4-T2
   - The decision record `adcc149` is committed on the app clone's `main`, after the evidence commit `5daea77`.
   - The run now stands at `close`/`running`. Nothing is built past stage 8 yet.
   - The rerun's test fails at its first assert (`evidence_gate`/`stopped`). That is expected: FT-01 only checks that the run reaches the gate.
+- **Product check (owner's request):**
+  - The release build ran in `factory-builder-rust`: `--version`, a real `tar` page, no-match search, and a missing page all behave as specified.
+  - `cargo test --all-targets` with `--network none`: 110 passed, 0 failed.
+  - A README "Testing" section was committed in the app clone (`1eee924`).
+  - **With the owner's OK, `main` was pushed to `factory-test`:** `30ebb01..1eee924`, which carries the evidence commit `5daea77`, the decision commit `adcc149`, and the README.
 - **Next:** E4-S4-T2's remaining items. Propose the pack fixes (BR-10/11, BR-27) and the factory gaps listed above to the owner.
 
 ## 2026-12-01 · E4-S4-T2 · Run 9 stopped at TLDR-11's stage 6 (#81): stage 6 cannot take an owner answer · In progress
