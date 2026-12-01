@@ -60,19 +60,31 @@ def pack_files() -> list[str]:
     return files
 
 
+def _values(path: Path) -> set[str]:
+    if not path.is_file():
+        return set()
+    found = set()
+    for line in path.read_text(encoding="utf-8").splitlines():
+        _key, sep, value = line.partition("=")
+        if sep and not line.lstrip().startswith("#"):
+            found.add(value.strip())
+    return found
+
+
 def local_secrets() -> list[str]:
-    """Non-trivial values of the local ``.env``; none may appear in the zip."""
-    env = ROOT / ".env"
-    if not env.is_file():
-        return []
-    values = []
-    for line in env.read_text(encoding="utf-8").splitlines():
-        key, sep, value = line.partition("=")
-        value = value.strip()
-        if sep and not line.lstrip().startswith("#") and len(value) >= 12:
-            if not value.startswith(("http://", "https://", "postgresql")):
-                values.append(value)
-    return values
+    """Non-trivial values of the local ``.env``; none may appear in the zip.
+
+    Values ``.env.example`` itself ships (public defaults such as a URL or an e-mail
+    placeholder) are not secrets.
+    """
+    public = _values(ROOT / ".env.example")
+    return sorted(
+        value
+        for value in _values(ROOT / ".env")
+        if len(value) >= 12
+        and value not in public
+        and not value.startswith(("http://", "https://", "postgresql"))
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -87,7 +99,9 @@ def main(argv: list[str] | None = None) -> int:
         print("uncommitted changes to tracked files; commit them first:\n" + dirty)
         return 1
     files = tracked_files() + ([] if args.no_pack else pack_files())
-    files = [f for f in files if Path(f).name not in NEVER and not SKIP_PARTS.intersection(Path(f).parts)]
+    files = [
+        f for f in files if Path(f).name not in NEVER and not SKIP_PARTS.intersection(Path(f).parts)
+    ]
     secrets = local_secrets()
     leaks = []
     for rel in files:
