@@ -32,7 +32,15 @@ Next task: E4-S4-T2
   - the hook falls back to uv;
   - the `CLAUDE.md`, README, and hook notes send a tester to `docs/setup.md`.
 - **Checks:** unit + fault suites: 2166 passed, 2 skipped. `ruff check src/`, `ruff format --check src/`, and strict `mypy src/` are clean. The doctor on this machine: 0 FAIL.
-- **Next:** rebuild the three images; build the hand-off zip and check it from a fresh unzip; **run 10, fresh, tomorrow** (owner).
+- **Images:** `factory-builder`, `factory-verifier`, and `factory-builder-rust` were rebuilt with the 0143 code. Image tests: 18 passed. The doctor here: 22 OK, 0 WARN, 0 FAIL.
+- **Hand-off zip, checked from a fresh unzip** (463 files, 1.8 MB):
+  - it holds no `.env`, `factory.yaml`, run data, or `.git`, and no value of the local `.env`;
+  - `uv sync` → `make_env.py` (it refuses a second run) → `factory.yaml` from the template (dry run, local `app_repo`) → doctor with 0 FAIL (WARN only for the empty API key);
+  - the scripted full smoke build passed, and the unit + fault suites gave 2166 passed, 2 skipped;
+  - the `localdb` init script, tried on a spare port, created the three users and databases, and migrations reached `0008 (head)`.
+  - Compose was not started from the copy: it shares the project name `software-factory` and would replace the owner's services.
+- **Not tried:** a full tldr run in dry-run mode with a local `app_repo` (the owner's runs were live), and a machine other than this one.
+- **Next:** **run 10, fresh, tomorrow** (owner). Build the zip to hand on with `uv run python scripts/make_handoff_zip.py`.
 
 ## 2026-12-01 · E4-S4-T2 · Stage-6 answers (0142) logged late; images rebuilt; run 9 resumed · In progress
 
