@@ -55,6 +55,15 @@ Next task: E4-S4-T2
   - `cargo test --all-targets` with `--network none`: 110 passed, 0 failed.
   - A README "Testing" section was committed in the app clone (`1eee924`).
   - **With the owner's OK, `main` was pushed to `factory-test`:** `30ebb01..1eee924`, which carries the evidence commit `5daea77`, the decision commit `adcc149`, and the README.
+- **Deep test of the product (owner's request), on a fresh clone of `factory-test` at `1eee924`:**
+  - `fmt` and `clippy -D warnings` are clean.
+  - 110 of 110 tests pass, and four runs had no flaky test.
+  - The release build has 0 warnings.
+  - Black-box: all 56 ACs, plus edge cases and real-network checks, pass (a stand-in server and the real tldr pages). The 6 first-pass failures were the harness's own mistakes.
+  - **One defect:** with no `HOME`, no `XDG_CACHE_HOME`, and a uid without a passwd entry, `tldr <page>` panics at `src/cache.rs:35` (`expect`), exit 101. BR-36 says a cache problem must not stop the page; with `TLDR_CACHE_ENABLED=0` it works. BR-05 does not say what to do when there is no home.
+  - Spec-conformant but worth knowing:
+    - Platform comes before language (BR-19). So `TLDR_LANGUAGE=de tldr ls` on linux shows English `linux/ls`, not German `common/ls`.
+    - An uncached lookup asks every platform (for BR-17's note).
 - **Next:** E4-S4-T2's remaining items. Propose the pack fixes (BR-10/11, BR-27) and the factory gaps listed above to the owner.
 
 ## 2026-12-01 · E4-S4-T2 · Run 9 stopped at TLDR-11's stage 6 (#81): stage 6 cannot take an owner answer · In progress
