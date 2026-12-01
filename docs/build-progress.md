@@ -45,7 +45,12 @@ Next task: E4-S4-T2
   - BR-10/11: `--list`/`--search` cover `platform_list()` without `--platform`, and only `X` with it.
   - BR-27 needs an AC.
   - The earlier pack observations still stand.
-- **Next:** the owner's go/no-go on #114. Answering it needs the run resumed at `evidence_gate` (the test process has ended).
+- **Release gate: `go`.** The owner chose it, and Claude posted it on #114, then closed the issue. The harness was rerun with the same run ID (1.3 min, no new spend).
+  - `release/release-1.json` gives `go`, with commit `30ebb01`.
+  - The decision record `adcc149` is committed on the app clone's `main`, after the evidence commit `5daea77`.
+  - The run now stands at `close`/`running`. Nothing is built past stage 8 yet.
+  - The rerun's test fails at its first assert (`evidence_gate`/`stopped`). That is expected: FT-01 only checks that the run reaches the gate.
+- **Next:** E4-S4-T2's remaining items. Propose the pack fixes (BR-10/11, BR-27) and the factory gaps listed above to the owner.
 
 ## 2026-12-01 · E4-S4-T2 · Run 9 stopped at TLDR-11's stage 6 (#81): stage 6 cannot take an owner answer · In progress
 
