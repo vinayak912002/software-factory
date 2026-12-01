@@ -13,6 +13,27 @@ Next task: E4-S4-T2
 
 ---
 
+## 2026-12-02 · E4-S4-T2 · Fewer noise escalations (0143), run 9's answers in the pack, hand-off kit (0144) · In progress
+
+- **Session start:** the repository matched the log (clean, `fc49fb4`).
+- **The owner's goal, restated:** the factory should run smoothly and deliver a finished product with minimal escalations; eliminating escalations is not the goal. Run 9's named escalations were sorted into real decisions and pack gaps on one side, and noise on the other.
+- **Decision 0143 (owner chose the five fixes; the mechanics are Claude's, flag if wrong):**
+  1. A planner can return `already_satisfied: true` when the baseline passed (#77, #78). The critic checks it, then the chain goes straight to `test_run`, and the task is done with no implementer and no commit.
+  2. `limits.test_rewrites`, default 2: stage 4 allows two rewrites (#67, #71, #76).
+  3. `outside-plan` and `dynamic-path` guard blocks are hygiene: logged, not escalated (#59, #75). The after-session diff checks still stop real writes. The prompts now say: literal paths, no loops, no scratch copies.
+  4. Diagnosis evidence is copied next to its bundle and staged inside `/bundle`, with relative paths (#111's empty diagnosis).
+  5. Pack:
+     - BR-04, BR-05 (no home), BR-10, BR-11, BR-15, and BR-17 were clarified, and `06-technical-design.md` now matches run 9's answers;
+     - **AC-057** (BR-27) is on TLDR-31, and **AC-058** (`common`-only list and search) is on TLDR-34;
+     - recording regenerated (decision 0022 addendum); `factory check` → `READY`; `validate_pack.py` → `READY`.
+- **Decision 0144, the hand-off kit (owner's request):**
+  - `docs/setup.md`, `scripts/doctor.py`, `scripts/make_env.py`, `scripts/make_handoff_zip.py`, and `factory.tldr.yaml.example`;
+  - an optional `postgres` Compose service (profile `localdb`);
+  - the hook falls back to uv;
+  - the `CLAUDE.md`, README, and hook notes send a tester to `docs/setup.md`.
+- **Checks:** unit + fault suites: 2166 passed, 2 skipped. `ruff check src/`, `ruff format --check src/`, and strict `mypy src/` are clean. The doctor on this machine: 0 FAIL.
+- **Next:** rebuild the three images; build the hand-off zip and check it from a fresh unzip; **run 10, fresh, tomorrow** (owner).
+
 ## 2026-12-01 · E4-S4-T2 · Stage-6 answers (0142) logged late; images rebuilt; run 9 resumed · In progress
 
 - **Session start:** the repository did not match the log. `9fbc2bd` ("stage 6 reads its sessions' questions and takes owner answers (0142)") had no entry. It was reported to the owner, who said to go ahead.

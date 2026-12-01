@@ -3,8 +3,9 @@
 #   docker compose up -d langfuse llm-proxy      # host mode (default): factory runs with `uv run factory ...`
 #   docker compose --profile container up -d     # container mode (not supported until E1-S6-T1)
 #
-# PostgreSQL is NOT here: the factory, Langfuse and LiteLLM each use their own database on the
-# owner's Windows service postgresql-x64-17, reached from containers at host.docker.internal:5432.
+# PostgreSQL: the factory, Langfuse and LiteLLM each use their own database on the owner's
+# Windows service postgresql-x64-17, reached from containers at host.docker.internal:5432.
+# A machine without one can start the optional `postgres` service instead (profile localdb).
 #
 # Rules:
 #   - Published ports bind to 127.0.0.1 only. Langfuse's stores publish no ports at all.
@@ -174,6 +175,31 @@ services:
       retries: 6
       start_period: 120s
 
+  # ---------------------------------------------------------------- PostgreSQL, optional (docs/setup.md)
+  # For a machine without its own PostgreSQL 17: `docker compose --profile localdb up -d postgres`.
+  # It publishes 127.0.0.1:5432, so the .env.example URLs work unchanged (localhost from the
+  # host, host.docker.internal from the containers). Creates the factory, litellm, and
+  # langfuse databases on its first start (containers/postgres/init.sql). Do not start it
+  # where a PostgreSQL service already uses port 5432.
+  postgres:
+    profiles: [localdb]
+    image: postgres:17.6-bookworm@sha256:f3bd19c606e442c3d7bdfa8002e03fe260a1023351e0ea4598032022b68dd6e3
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+    volumes:
+      - ./containers/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+      - factory_postgres_data:/var/lib/postgresql/data
+    ports:
+      - 127.0.0.1:5432:5432
+    networks: [services-net]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
   # ---------------------------------------------------------------- Orchestrator, container mode
   # Started only with `--profile container` (decision 0008). Never gets ANTHROPIC_API_KEY.
   # Not usable until E1-S6-T1; the Dockerfile is a stub.
@@ -206,6 +232,7 @@ networks:
     internal: true
 
 volumes:
+  factory_postgres_data:
   langfuse_clickhouse_data:
   langfuse_clickhouse_logs:
   langfuse_minio_data:

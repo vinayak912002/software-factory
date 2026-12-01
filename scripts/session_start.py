@@ -58,6 +58,14 @@ def read_progress() -> str:
     return "\n\n".join(parts) if parts else "No progress entries yet."
 
 
+#: For a person who got the factory to set it up or test it, not to build it further.
+SETUP_NOTE = (
+    "If the person is setting up, running, or testing the factory (for example from a "
+    "zip someone gave them) rather than continuing its build, follow docs/setup.md "
+    "instead of the build steps below, and do not start the 'Next task'."
+)
+
+
 def main() -> None:
     # Read stdin (hook event JSON) — not required for our output
     try:
@@ -72,6 +80,8 @@ def main() -> None:
             "hookEventName": "SessionStart",
             "additionalContext": (
                 "=== SOFTWARE FACTORY SESSION START ===\n\n"
+                + SETUP_NOTE
+                + "\n\n"
                 + context
                 + "\n\n=== END OF PROGRESS SUMMARY ==="
             ),

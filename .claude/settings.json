@@ -5,7 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python scripts/session_start.py"
+            "command": "python scripts/session_start.py 2>/dev/null || uv run --no-project python scripts/session_start.py"
           }
         ]
       }

@@ -1,0 +1,148 @@
+# factory.yaml for the tldr-py-to-rust pack (FT-01 on the input pack), as the owner ran it.
+# Copy to factory.yaml and replace the three <placeholders> (docs/setup.md, step 6).
+# Secrets never go here; they live in .env.
+pack_path: examples/tldr-py-to-rust/tldr-py-to-rust
+app_repo: <your-github-user>/<empty-test-repo>   # or an absolute path to a local empty git repo (dry run only)
+source_repo: tldr-pages/tldr-python-client
+app_default_branch: main
+workspace_root: ./.factory-workspace   # local default, ignored by git; see section 7.13
+runtime:
+  orchestrator: host               # host (default) | container; see section 4 and decision 0008
+jira:
+  mode: file                       # file = replay a recording of Jira Cloud REST v3 responses; live HTTP is out of MVP scope
+  recording_dir: examples/tldr-py-to-rust-jira
+  project_key: TLDR
+  custom_fields:                   # matched by name in GET /rest/api/3/field
+    layer: Factory layer
+    risk: Factory risk
+    files: Factory files
+    ac_ids: Acceptance criteria
+    br_ids: Business rules
+    test_ids: Factory test IDs
+limits:
+  attempts_per_check: 3
+  stories_in_progress: 3
+  story_minutes: 240               # owner, FT-01 on the input pack (E4-S4-T2, decision 0092); was 120
+  task_target_minutes: 45          # sizing guideline, never a stop; an over-target task gets a warning event (decision 0012)
+  run_hours: 24                    # factory working time; waiting for the owner does not count (decision 0013)
+  budget_usd: 150                  # must match 10-autonomy-policy.md; FT-01's 5 USD cap is FACTORY_FT01_SPEND_CAP_USD (decision 0092)
+  budget_stop_ratio: 0.9
+  task_budget_usd: 2.00            # per task, all sessions together (section 7.16, decision 0013)
+  stall_minutes: 30
+  context_restarts: null           # owner (decision 0110): no cap; a fresh session carries on with the stopped one's summary
+  context_fraction: 0.7            # owner, run 9 #107 (2026-12-01): test reviewers hit the 0.5 cap five times in a row; was the default 0.5
+models:                            # section 7.16
+  tiers:
+    strong:   { model: claude-opus-5-5,   effort: high,   max_turns: 20, price_per_mtok: { input: 0.10, output: 0.50 } }  # served by Haiku 5.5 (decision 0083)
+    moderate: { model: claude-sonnet-5-5, effort: medium, max_turns: 40, price_per_mtok: { input: 0.10, output: 0.50 } }  # served by Haiku 5.5 (decision 0083)
+    cheap:    { model: claude-haiku-5-5,  effort: medium, max_turns: 60, price_per_mtok: { input: 0.10, output: 0.50 } }
+  roles:
+    critic: strong
+    test_reviewer: strong
+    researcher: moderate
+    planner: moderate
+    test_writer: moderate
+    holdout_test_writer: moderate
+    code_reviewer: moderate
+    diagnosis: moderate
+    retro: moderate
+    implementer: cheap
+    fix: cheap
+    release_summarizer: cheap       # stage 8 evidence summary (decision 0091)
+  implementer_replan_tier: moderate  # used on the re-plan attempt (section 7.15)
+plan_checks:                       # section 7.4, decision 0011
+  allowed_root_files:
+    - Cargo.toml
+    - Cargo.lock
+    - README.md
+    - .gitignore
+    - ".github/workflows/*.yml"
+critique:
+  high_risk_paths: []              # globs; a plan touching any of these needs the owner's approval
+bundles:                           # section 7.5, decision 0030
+  design_docs:
+    - 06-technical-design.md
+    - 07-source-stack.md
+  engineering_rules:
+    - "10-autonomy-policy.md#Rules"
+    - "05-equivalence-criteria.md#Allowed deviations"
+    - "06-technical-design.md#Code structure"
+llm_proxy:                         # section 7.17
+  url_for_containers: http://llm-proxy:4000   # address on the builder network
+  session_key_ttl_minutes: 180
+guards:                            # section 7.7, decision 0032
+  package_registries:              # hosts the network guard allows besides the LLM proxy
+    - pypi.org
+    - files.pythonhosted.org
+    - registry.npmjs.org
+    - crates.io
+    - index.crates.io
+    - static.crates.io
+builder:                           # decision 0092: the Rust pack image (containers/builder-rust/)
+  image: factory-builder-rust
+  git_exclude:
+    - target/
+test_runner:                       # section 7.15, decision 0033 (tldr pack: 08-test-plan.md, 06-technical-design.md "Build")
+  test_command: "cargo test --all-targets {name}"
+  tests_ran_regex: 'test result: ok\. [1-9]'
+  checks:
+    # -A non_snake_case: the factory's test names (ac_001__unit__..., decision 0033) are not
+    # snake case to rustc; every other warning still fails (decision 0092).
+    # cargo fmt --check first, as the app's CI does (owner, decision 0129).
+    lint: "cargo fmt --check && cargo clippy --all-targets -- -D warnings -A non_snake_case"
+    typecheck: "cargo check --all-targets"
+    build: "cargo build"
+  timeout_seconds: 900
+  network: none
+  format_tests: "rustfmt --edition 2021 {files}"   # decision 0094: stage-4 tests are formatter-clean before review and lock
+  format_code: "rustfmt --edition 2021 {files}"    # decision 0100: implementer and fix output is formatter-clean before the commit
+  format_globs: ["*.rs"]
+  suite_command: "cargo test --all-targets"   # decision 0129 (owner): the whole suite once at the merge gate, as CI runs it
+staging:                           # stage 7 (decisions 0085, 0092): the owner's choices for FT-01
+  # -c safe.directory: the checkout is mounted from the host, so git in the container sees
+  # another owner and refuses it ("dubious ownership"; owner, decision 0130).
+  digest_command: "git -c safe.directory=/workspace rev-parse HEAD"
+  steps:
+    # glibc release build: the verifier image has the same Debian base and libssl. The
+    # static musl targets in 09-release-plan.md are production's (E4-S5).
+    - { name: build, command: "cargo build --release" }
+    - { name: smoke, command: "./target/release/tldr --version" }
+  image: factory-builder-rust
+  timeout_seconds: 1200
+  network: staging-net              # not internal: the binary reads real tldr pages online
+  serve:                            # the binary for the hidden-scenario tests to download
+    name: tldr-staging
+    command: "python3 -m http.server 8000 --bind 0.0.0.0 --directory /workspace/target/release"
+    ready_command: "python3 -c \"import urllib.request; urllib.request.urlopen('http://tldr-staging:8000/tldr', timeout=5).read(1)\""
+  health_retries: 5
+  health_retry_seconds: 3
+verifier:                          # decisions 0087, 0088, 0092
+  api_contract:
+    - 02-business-rules.md
+    - "04-source-codebase.md#main() dispatch"
+    - "05-equivalence-criteria.md#Allowed deviations"
+    - "06-technical-design.md#Module layout"
+  staging_url: http://tldr-staging:8000
+  network: staging-net
+  timeout_seconds: 1200
+  staging_notes: |
+    The application is the `tldr` command-line client, a Linux x86_64 executable. The
+    tests do not call it over HTTP: they download the executable from
+    `$STAGING_URL/tldr` (plain HTTP GET, for example with `urllib.request`), save it in a
+    fresh temporary folder, make it executable (`os.chmod(path, 0o755)`), and run it with
+    `subprocess.run([path, *args], capture_output=True, text=True, env=...)`. Check the
+    exit code, stdout, and stderr.
+
+    Each test should give the program its own empty cache folder through the documented
+    environment variables (for example a temporary `HOME` and `XDG_CACHE_HOME`), so tests
+    do not share state. The test container can reach the internet, so the program's
+    default page source (the real tldr-pages archive and pages) works; a test that
+    needs a page reads a common, stable one such as `ls` or `tar`. Download the
+    executable once per test session (a pytest fixture in `conftest.py`), not per test.
+escalation:
+  owner: <your-github-user>
+  release_approver: <your-github-user>
+  poll_seconds: 120
+  reminder_hours: 0.5         # remind every 30 minutes on an unanswered issue (decision 0013)
+github:
+  dry_run: true               # true: issues and PRs are local JSON files you answer by editing (user manual 9.3); false: live on app_repo with GITHUB_TOKEN
