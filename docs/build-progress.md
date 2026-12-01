@@ -13,6 +13,44 @@ Next task: E4-S4-T2
 
 ---
 
+## 2026-12-01 · E4-S4-T2 · Run 9 stopped at TLDR-11's stage 6 (#81): stage 6 cannot take an owner answer · In progress
+
+- **Session start:** the repository matched the log (clean, `8de19c3`).
+- **Run 9 (`e8c06681-bb43-4ffa-8f7c-947cf9b32685`):**
+  - The first try (`c631e69d-…`) failed at stage 3: `factory-test`'s `main` still held run 8's build, including its plan commit (decision 0116).
+  - **The owner chose to reset `factory-test`:**
+    - `main` was tagged `run8-final` (`8762960`), then force-pushed to `29bf112`;
+    - run 8's ten story branches were deleted; issues and PRs are kept.
+  - **Merged:** TLDR-2, TLDR-6, TLDR-9, TLDR-18. TLDR-21's tests are approved; TLDR-22 and TLDR-23 are already satisfied (#77, #78). TLDR-11 is in code review.
+  - **Escalations #59–#80:** all answered by the owner through Claude, who checked each one first.
+    - #59 and #75: harmless guard blocks (a scratch `lib.rs.new`; a `for f … "$f"` loop).
+    - #61, #63, #72, #80: pack gaps. `fetch_page` returns `Option` (#61). The contribute link is `https://github.com/tldr-pages/tldr` (#63). The renderer drops `#`/`>`/`-` plus one space and writes other lines as they are (#72). BR-15/17 (#80).
+    - #62: reqwest 0.12.28 has no blocking `read_timeout`, so a per-request `.timeout`.
+    - #64: `ctrlc` approved again (0096).
+    - #66: `openssl` blocked; no real-TLS tests.
+    - #67, #71, #76: stage-4 rewrite limits; small, valid findings.
+    - #68: TLDR-10's plan passed; the reqwest calls were checked in the vendor set.
+    - #70: `render_page(..., out: &mut impl Write)`.
+    - #73: render, then strip the ANSI codes in `cli.rs`.
+  - **Decision 0135 works:** #70 (a stage-4 question) escalated, and its answer reached TLDR-19's bundles.
+  - **#75 waited about 9 h.** The owner's choice was made, but Claude's post was interrupted.
+  - **#81** (`52ce29b1-…`, `STUCK-RETRY-LIMIT`, TLDR-11, stage 6):
+    - The code reviewer's only important finding, R1-F1 ("`--platform` is not checked against `VALID_PLATFORMS`"), is false: clap's `PossibleValuesParser` already restricts it.
+    - The three fix sessions each said so through `raise_question`, but stage 6 drops questions. So the round escalated with "no usable fix".
+    - **Stage 6 has no answer path:** a saved escalated fix round is reused, and the harness treats the escalation as a stage-4 one.
+    - **The owner chose to stop run 9 and fix stage 6** (decision 0142), then resume run 9 with "R1-F1 is wrong; dismiss it".
+  - 105 sessions, about 1.1 USD. The process was stopped while waiting on #81, with no session running.
+- **Factory gaps seen (not fixed yet):**
+  - The diagnosis bundle gives Windows paths, which do not resolve in the container.
+  - The planner escalates when a task needs no change (#77, #78). It could take decision 0115's already-satisfied path.
+  - The critic had five context stops on TLDR-8.
+- **Pack observations:**
+  - BR-04 gives no contribute link.
+  - The renderer's line rules are not stated.
+  - `06` `parse_color_env` types differ from the code.
+  - TLDR-7's checklist still says `NON_ALPHANUMERIC`.
+  - BR-15/BR-17 are ambiguous.
+
 ## 2026-11-30 · E4-S4-T2 · Items 6–8: summary digest (0141), images rebuilt, holdout coverage ×3 · In progress
 
 - **Commit:** "E4-S4-T2 follow-up: the release summary reads a digest of the facts (0141)" (`9a6e266`).
