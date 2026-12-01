@@ -64,6 +64,12 @@ Next task: E4-S4-T2
   - Spec-conformant but worth knowing:
     - Platform comes before language (BR-19). So `TLDR_LANGUAGE=de tldr ls` on linux shows English `linux/ls`, not German `common/ls`.
     - An uncached lookup asks every platform (for BR-17's note).
+- **The no-home panic was fixed by hand, at the owner's request (not through the factory).**
+  - `factory-test` `9a49b74`, pushed to `main`; the app clone was fast-forwarded.
+  - `LocalCache.root` is now an `Option`: with no home, nothing is read, stored, listed, or cleared, and the page is still shown. `--update` warns that it stores nothing.
+  - `page_path` returns an `Option`, so four test calls changed.
+  - `fmt` and `clippy` are clean, 110 tests pass, all 93 black-box checks pass, and `--user 4242` with an empty environment works.
+  - The pack should still state the no-home case (BR-05/36) so that a rebuild keeps the fix.
 - **Next:** E4-S4-T2's remaining items. Propose the pack fixes (BR-10/11, BR-27) and the factory gaps listed above to the owner.
 
 ## 2026-12-01 · E4-S4-T2 · Run 9 stopped at TLDR-11's stage 6 (#81): stage 6 cannot take an owner answer · In progress
