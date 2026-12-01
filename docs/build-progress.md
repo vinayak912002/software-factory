@@ -13,6 +13,20 @@ Next task: E4-S4-T2
 
 ---
 
+## 2026-12-01 · E4-S4-T2 · Stage-6 answers (0142) logged late; images rebuilt; run 9 resumed · In progress
+
+- **Session start:** the repository did not match the log. `9fbc2bd` ("stage 6 reads its sessions' questions and takes owner answers (0142)") had no entry. It was reported to the owner, who said to go ahead.
+- **Decision 0142** (recorded in its own file): after each review and fix session, stage 6 reads the story's questions. `answer_code_review` takes the owner's answers, and `Answer: dismiss: R1-F1 …` writes the next review round with that finding dismissed.
+- **Checks on `9fbc2bd`:** unit + fault suites: 2150 passed, 2 skipped (the opt-in real-agent tests). `ruff check src/`, `ruff format --check src/`, and strict `mypy src/` are clean.
+- **Images:** `factory-builder`, `factory-verifier`, and `factory-builder-rust` were rebuilt from `9fbc2bd`. `kill` is present.
+- **#81** was already answered (`dismiss: R1-F1 …`) and closed before this session.
+- **Run 9 state when resumed:**
+  - Nine of ten stories are `done`: TLDR-2, 6, 9, 11, 14, 18, 21, 25, 28. TLDR-11 got through #81.
+  - All 20 tasks are `done`.
+  - 279 sessions, about 2.97 USD.
+  - An unlogged session had carried the run on after `9fbc2bd`.
+- **Resumed** with `FACTORY_FT01_RUN_ID=e8c06681-bb43-4ffa-8f7c-947cf9b32685`. TLDR-32 is in stage-6 code review. Stages 7 and 8 are next.
+
 ## 2026-12-01 · E4-S4-T2 · Run 9 stopped at TLDR-11's stage 6 (#81): stage 6 cannot take an owner answer · In progress
 
 - **Session start:** the repository matched the log (clean, `8de19c3`).
