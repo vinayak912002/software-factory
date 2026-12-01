@@ -4,6 +4,7 @@
 Reads docs/build-progress.md and outputs the status table, Next task line,
 and the latest entry as additionalContext for Claude.
 """
+
 import json
 import re
 import sys
