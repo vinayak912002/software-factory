@@ -25,7 +25,27 @@ Next task: E4-S4-T2
   - All 20 tasks are `done`.
   - 279 sessions, about 2.97 USD.
   - An unlogged session had carried the run on after `9fbc2bd`.
-- **Resumed** with `FACTORY_FT01_RUN_ID=e8c06681-bb43-4ffa-8f7c-947cf9b32685`. TLDR-32 is in stage-6 code review. Stages 7 and 8 are next.
+- **Resumed** with `FACTORY_FT01_RUN_ID=e8c06681-bb43-4ffa-8f7c-947cf9b32685`.
+- **Run 9 reached the release gate** (stage 8). The release issue is #114, open, with no answer yet.
+  - TLDR-32 merged after two fix rounds.
+  - Stage 7, first pass: 11 of 12 hidden scenarios passed. **HS-06** failed: `--search ""` gave no names for pages cached under `common`.
+    - Cause: `cached_command_names` listed only the primary platform (`platforms[..1]`).
+    - This is a pack gap: BR-10 says "for the current platform".
+  - **First real rebuild round, TLDR-32-R1 (AC-012):**
+    - #111 (`STUCK-POLICY`, `rebuild_test_passes`): the new tests seeded only `linux/`, so they passed on the baseline. The owner answered `reopen-tests:` asking for `common`-only tests.
+    - #112 (`STUCK-CONFLICT`, the reviewer's question): that answer clashed with AC-011's `--platform linux` exact-set test. The owner answered (c): without `--platform`, every platform in `platform_list()`; with `--platform X`, only `X` (as upstream).
+    - Then the tests were relocked, R1's RPI chain ran, and the code review was clean.
+    - Stage 7, second pass: **12 of 12 hidden scenarios passed.**
+  - **Evidence:** every verdict holds except `requirements_passing`. Its only failing row is **BR-27 `no AC`**, an open owner item. All 75 ACs pass, and there are 0 open escalations (41 resolved).
+  - The summary digest (0141) worked on its first try.
+  - 298 sessions, 3.13 USD in total.
+  - The FT-01 test **failed at `assert all(verdicts.values())`**, on BR-27 alone. Its strict part would fail anyway: pack defects were answered during the run (by design, decision 0096).
+- **Factory gap seen again:** the diagnosis bundle gives Windows paths (#111's diagnosis read nothing).
+- **Pack fixes to propose (owner):**
+  - BR-10/11: `--list`/`--search` cover `platform_list()` without `--platform`, and only `X` with it.
+  - BR-27 needs an AC.
+  - The earlier pack observations still stand.
+- **Next:** the owner's go/no-go on #114. Answering it needs the run resumed at `evidence_gate` (the test process has ended).
 
 ## 2026-12-01 · E4-S4-T2 · Run 9 stopped at TLDR-11's stage 6 (#81): stage 6 cannot take an owner answer · In progress
 
