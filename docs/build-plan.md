@@ -38,6 +38,8 @@ This plan covers all six epics for building the software factory. Each task is s
 | Scorecard generated | E5-S2-T1 |
 | The factory runs a cycle with no Claude session (`factory run`) | E5-S6-T1 (plan change, decision 0111) |
 | One versioned API serves every view and action a dashboard needs | E5-S6-T2, E5-S6-T3 (plan change, decision 0111) |
+| The smoke pack runs Phase A (design) to an owner-approved middle layer | E6-S3-T1, E6-S5-T1 (plan change, decision 0145) |
+| Phase B builds the smoke pack from the approved snapshot only (no pack access); design fault tests pass | E6-S4-T1, E6-S5-T1 (plan change, decision 0145) |
 
 ---
 
@@ -1307,6 +1309,155 @@ The owner starts, watches, and answers a run without Claude and without the test
 
 ---
 
+## E6. Two phases: Phase A makes the middle layer, Phase B builds only from it (plan change, decision 0145)
+
+Phase A turns the pack into a checked, reviewed, owner-approved middle layer (requirements catalogue, code knowledge graph, use cases, data model, architecture, work plan, design decisions). Phase B (stages from `plan_import` onwards) reads only that approved snapshot. Done when: the smoke pack runs Phase A with scripted agents to an approved design, Phase B builds it with no access to the pack, and the design fault tests pass.
+
+### E6-S1. Middle-layer model: schemas, IDs, checks, rendering
+
+#### E6-S1-T1. Middle-layer schemas, storage, Mermaid rendering, brief update
+- **Goal:** Every middle-layer artifact has a typed JSON schema, citable IDs, a run folder, and Mermaid rendered by code.
+- **Files:** `src/factory/design/__init__.py`, `src/factory/design/schemas.py`, `src/factory/design/store.py`, `src/factory/design/render.py`, `docs/factory-brief.md` (§2, §3, §7.3–§7.6, §7.12–§7.14), `tests/unit/test_design_schemas.py`, `tests/unit/test_design_render.py`
+- **Done when:** `uv run pytest tests/unit/test_design_schemas.py tests/unit/test_design_render.py` passes; each artifact round-trips JSON; rendered Mermaid for a fixture design matches a golden file; `ruff` and strict `mypy` clean.
+- **Depends on:** E0-S6-T1
+- **Brief sections:** 2, 3, 7.3, 7.13
+- **Subtasks:**
+  - [ ] Pydantic models: `Requirements` (verbatim BR/AC/D entries and named sections), `CodeGraph` (`CG-<n>` file/module/symbol nodes, typed edges), `UseCases` (`UC-xx`), `DataModel` (`EN-xx`), `Architecture` (`CMP-xx`: paths, interfaces, `depends_on`, `entities`), `WorkPlan` (epics, stories, tasks with ACs, BRs, files, test IDs, risk, blocks, checklist; converts to the `JiraPlan` the importer reads), `DesignDecisions` (`DD-xx`)
+  - [ ] `design_dir(run)` = `runs/<run>/design/`; `save_artifact`/`read_artifact` (atomic, repeat-safe)
+  - [ ] `render_mermaid(artifact)`: flowchart (code graph, architecture, work-plan dependencies), use-case flowchart, `erDiagram` (data model)
+  - [ ] Update the brief sections listed above (owner-approved in decision 0145)
+
+#### E6-S1-T2. Requirements catalogue and middle-layer checks
+- **Goal:** Code builds the requirements catalogue verbatim from the pack, and checks every artifact against the catalogue, the architecture, and the code.
+- **Files:** `src/factory/design/catalogue.py`, `src/factory/design/checks.py`, `src/factory/spec/index.py`, `src/factory/spec/parser.py` (`ID_PREFIXES`), `src/factory/checks/plan_checks.py`, `tests/unit/test_design_catalogue.py`, `tests/unit/test_design_checks.py`
+- **Done when:** `uv run pytest tests/unit/test_design_catalogue.py tests/unit/test_design_checks.py` passes; the catalogue of the smoke pack holds every BR/AC/D text byte for byte; each rule fails on a broken fixture with a named problem; `build_spec_index` can be built from a design snapshot and resolves `UC`/`EN`/`CMP`/`DD`/`CG` IDs.
+- **Depends on:** E6-S1-T1, E0-S7-T2
+- **Brief sections:** 7.3, 7.4
+- **Subtasks:**
+  - [ ] Catalogue: BR/AC/D entries, test plan, `bundles.engineering_rules` sections, `bundles.design_docs` sections, release plan's definition of done; never `holdout/`
+  - [ ] Use cases: every AC in at least one `UC`; every cited ID exists
+  - [ ] Architecture: component paths inside the manifest's codebase roots; `depends_on` acyclic
+  - [ ] Data model: cited entities exist; relations join known entities
+  - [ ] Code graph: every file exists, every symbol's name appears in its file, every edge joins known nodes
+  - [ ] Work plan: the §7.4 plan checks (`check_plan` on its `JiraPlan`), plus every task file owned by exactly one component
+
+### E6-S2. Phase A writers and reviewer
+
+#### E6-S2-T1. Code knowledge graph writer
+- **Goal:** A read-only session writes the code graph of the source codebase (migration) or the target layout (new development), checked by E6-S1-T2.
+- **Files:** `src/factory/design/code_graph.py`, `src/factory/agents/prompts/code_graph_writer.md`, `src/factory/agents/runner.py` (`Role.CODE_GRAPH_WRITER`), migration `0009`, `tests/unit/test_code_graph_writer.py`
+- **Done when:** `uv run pytest tests/unit/test_code_graph_writer.py` passes with `FakeAgentRunner`: a valid graph is saved; an invented symbol is refused and the session retried up to `attempts_per_check`, then `STUCK-RETRY-LIMIT`; an edit is `STUCK-POLICY`.
+- **Depends on:** E6-S1-T2, E3-S2-T1
+- **Brief sections:** 7.6, 7.7
+- **Subtasks:**
+  - [ ] Read-only tools (researcher's set); source repo mounted read-only; schema `CodeGraph`
+  - [ ] Bundle: catalogue, manifest, source-codebase and source-stack sections
+  - [ ] Check, retry, record, run-level cost; saved session files reused on rerun
+  - [ ] Scoped refresh mode (`files=`) for E6-S4-T3
+
+#### E6-S2-T2. Use-case, data-model, and architecture writers
+- **Goal:** Three writer sessions produce the use cases, data model, and architecture (and any `DD` design decisions), each checked by code.
+- **Files:** `src/factory/design/writers.py`, prompts `use_case_writer.md`, `data_model_writer.md`, `architecture_writer.md`, `Role.DESIGN_WRITER`, `tests/unit/test_design_writers.py`
+- **Done when:** `uv run pytest tests/unit/test_design_writers.py` passes with `FakeAgentRunner`; order use cases → data model → architecture, each bundle carrying the catalogue and the earlier artifacts; check failures become findings for the next try.
+- **Depends on:** E6-S2-T1
+- **Brief sections:** 7.5, 7.6
+- **Subtasks:**
+  - [ ] Bundles from the catalogue and code graph only (never raw pack files)
+  - [ ] Writers may raise questions and record assumptions as `DD-xx`
+  - [ ] Saved under `design_dir`, reused on rerun
+
+#### E6-S2-T3. Work planner
+- **Goal:** A planner session writes the work plan (epics, stories, tasks) from the approved catalogue, use cases, and architecture, checked by the §7.4 plan checks.
+- **Files:** `src/factory/design/work_plan.py`, prompt `work_planner.md`, `Role.WORK_PLANNER`, `tests/unit/test_work_planner.py`
+- **Done when:** `uv run pytest tests/unit/test_work_planner.py` passes with `FakeAgentRunner`: a valid plan is saved and converts to a `JiraPlan` that `check_plan` accepts; an uncovered AC, a test-path file, a dependency cycle, or a file outside every component is a finding for the next try; with `jira.recording_dir` set, the loaded recording is in the bundle as the starting point.
+- **Depends on:** E6-S2-T2
+- **Brief sections:** 7.4, 7.14
+- **Subtasks:**
+  - [ ] Keys `<project>-<n>` stable across rewrites (existing keys kept, new ones appended)
+  - [ ] Risk, files (≤ 8), test IDs (`@AC-xxx`, `@AC-xxx:<slice>`), blocks, checklist per task
+
+#### E6-S2-T4. Design reviewer and rewrite loop
+- **Goal:** A fresh read-only reviewer approves or rejects each written artifact with cited findings; rejections go back to the writer up to `limits.test_rewrites`, then escalate.
+- **Files:** `src/factory/design/reviewer.py`, prompt `design_reviewer.md`, `Role.DESIGN_REVIEWER`, `tests/unit/test_design_reviewer.py`
+- **Done when:** `uv run pytest tests/unit/test_design_reviewer.py` passes: approve, reject → rewrite → approve, rejection cap → `STUCK-RETRY-LIMIT` (run-level escalation `design_escalation_id`), invalid verdict retried, question → escalation; a rewritten artifact reruns every later artifact that depends on it.
+- **Depends on:** E6-S2-T3, E2-S4-T4
+- **Brief sections:** 7.6, 7.10
+- **Subtasks:**
+  - [ ] Verdict schema `{verdict, findings: [{cites, text}]}`; cites must be known IDs
+  - [ ] `answer_design` records via `record_answer` and reruns the artifact
+
+### E6-S3. Phase A in the stage graph
+
+#### E6-S3-T1. `design` and `design_approval` stages
+- **Goal:** The stage graph runs Phase A after `spec_index`, then waits for the owner's approval of the whole layer.
+- **Files:** `src/factory/graph/state.py` (`STAGES`), `src/factory/graph/nodes.py` (`make_design_node`, `make_design_approval_node`), `src/factory/graph/builder.py`, `src/factory/escalation/github_issues.py` (`DesignApprovalSpec`, label `factory-design`), `src/factory/escalation/poll.py`, `tests/unit/test_design_stage.py`
+- **Done when:** `uv run pytest tests/unit/test_design_stage.py` passes: no answer → `stopped`; `pass` → snapshot frozen and routed to `plan_import`; `revise: architecture: …` → that writer, its reviewer, the work planner, then approval round 2; `block: …` → run stopped.
+- **Depends on:** E6-S2-T4, E2-S4-T5
+- **Brief sections:** 3, 7.10
+- **Subtasks:**
+  - [ ] Approval issue: `DD-xx` first, then each artifact's diagram or table and its verdict
+  - [ ] Answers `pass` / `revise: <artifact>: <feedback>` / `block: <reason>`; only from `escalation.owner`; reminders and paused run clock as for plan approvals
+  - [ ] On `pass`: `snapshot_design` → `<workspace_root>/design/<design-sha>/` read-only; `docs/design/` committed alone in the app clone
+  - [ ] User manual: the new stages and answer form
+
+#### E6-S3-T2. Run plan from the approved work plan; Jira becomes an output
+- **Goal:** `plan_import` builds the run plan from the approved work plan only, the Jira recording becomes optional, and the tracker writes the plan's issues.
+- **Files:** `src/factory/jira/importer.py`, `src/factory/checks/readiness.py`, `src/factory/cli.py`, `src/factory/jira/tracker.py`, `tests/unit/test_plan_from_design.py`
+- **Done when:** `uv run pytest tests/unit/test_plan_from_design.py tests/unit/test_jira_importer.py` passes: `plan.json` equals the work plan; no Jira recording needed; with one, `factory check --jira` still checks it; `JiraProgress` writes one `created` change per issue, then statuses.
+- **Depends on:** E6-S3-T1, E3-S1-T1
+- **Brief sections:** 7.4, 7.14
+- **Subtasks:**
+  - [ ] `import_plan` source = design snapshot; `JiraPlanChangedError` → design hash changed
+  - [ ] Readiness: Jira recording optional; `factory check` prints which inputs Phase A will use
+
+### E6-S4. Phase B builds only from the middle layer
+
+#### E6-S4-T1. Phase B reads only the approved snapshot
+- **Goal:** No Phase B session, bundle, or check reads the pack; all of them read the approved design snapshot.
+- **Files:** `src/factory/agents/builder_image.py` (`DESIGN` = `/design`), `src/factory/agents/container_executor.py`, `src/factory/spec/bundles.py`, `src/factory/spec/mcp_server.py`, `src/factory/agents/test_writer.py`, `src/factory/rpi/critique.py`, `src/factory/release/verifier.py` (`api_contract` from the snapshot), `tests/unit/test_phase_b_isolation.py`
+- **Done when:** `uv run pytest tests/unit/test_phase_b_isolation.py tests/unit/test_container_executor.py tests/unit/test_bundles.py` passes: builder containers mount `/design` and no `/pack`; editing the pack after approval changes no Phase B bundle; image tests pass after the rebuild.
+- **Depends on:** E6-S3-T2
+- **Brief sections:** 7.5, 7.7, 7.9
+- **Subtasks:**
+  - [ ] Spec index and MCP server built from the snapshot's catalogue
+  - [ ] Test plan and engineering rules read from the catalogue
+  - [ ] `check_mounts`: `/pack` refused for Phase B roles
+
+#### E6-S4-T2. Design slice in bundles and design tools
+- **Goal:** Every RPI, test-writer, and reviewer bundle carries the design slice for its work, and agents can query the design.
+- **Files:** `src/factory/spec/bundles.py`, `src/factory/spec/mcp_server.py`, `src/factory/rpi/critique.py`, `src/factory/agents/code_reviewer.py`, prompts, `tests/unit/test_design_bundles.py`
+- **Done when:** `uv run pytest tests/unit/test_design_bundles.py tests/unit/test_mcp_server.py` passes; a task's bundle holds the use cases of its ACs, the components owning its files, their entities, and code-graph neighbours; `get_use_case`/`get_entity`/`get_component`/`query_code_graph` answer; critic and code reviewer accept design IDs as cites.
+- **Depends on:** E6-S4-T1
+- **Brief sections:** 7.3, 7.5
+- **Subtasks:**
+  - [ ] `design_slice(task, design)` with a size cap; in `BUNDLE_KEY_ORDER` after the task's own input
+  - [ ] Prompts: plans follow the approved architecture; a needed change to it is a question
+
+#### E6-S4-T3. Living design and evidence
+- **Goal:** After each merge the code graph is refreshed for the changed files; the evidence pack carries the approved snapshot and every refresh.
+- **Files:** `src/factory/graph/nodes.py` (`verify_merge`), `src/factory/design/code_graph.py`, `src/factory/agents/code_reviewer.py`, `src/factory/release/evidence.py`, `tests/unit/test_living_design.py`
+- **Done when:** `uv run pytest tests/unit/test_living_design.py tests/unit/test_evidence.py` passes; a merge refreshes only the changed files' nodes; the code reviewer flags a diff that crosses an approved component boundary (cites `CMP-xx`); evidence facts include `design` (snapshot sha, approval round, refreshes).
+- **Depends on:** E6-S4-T2, E4-S3-T1
+- **Brief sections:** 7.12
+- **Subtasks:**
+  - [ ] Scoped refresh after `story_merged`; `docs/design/` re-committed alone
+  - [ ] Evidence `design` facts and files
+
+### E6-S5. Proof
+
+#### E6-S5-T1. Smoke pack through both phases; design fault tests
+- **Goal:** The smoke pack runs Phase A to an approved design and Phase B to merged stories with scripted agents and no pack access; the design faults are caught.
+- **Files:** `tests/integration/test_smoke_full_build.py`, `tests/fault_injection/test_design_faults.py`, `tests/fixtures/smoke-pack/` (scripted design outputs), `docs/user-manual.md`, `CLAUDE.md`
+- **Done when:** `uv run pytest tests/integration/test_smoke_full_build.py tests/fault_injection/test_design_faults.py` passes: uncovered AC, file outside every component, invented symbol, invalid work plan, reviewer rejection cap, `revise` round, `block`, pack edited after approval; one real-agent smoke run's Phase A cost recorded in the progress log.
+- **Depends on:** E6-S4-T3
+- **Brief sections:** 11
+- **Subtasks:**
+  - [ ] Scripted Phase A sessions in `SmokeFactory`; approval answered in dry run
+  - [ ] Fault tests above, each on a copy of the smoke pack
+  - [ ] Manual and `CLAUDE.md` updated
+
+---
+
 ## Open questions (to answer before the relevant epic)
 
 The following items are unclear or not fully specified in `docs/factory-brief.md`. They must be resolved before the epics that depend on them.
@@ -1325,4 +1476,6 @@ The following items are unclear or not fully specified in `docs/factory-brief.md
 | Q10 | ~~May a task's `testIds` use slice tags such as `@AC-017:api` (a subset of the AC's tests, named in the test title), so early tasks in a story can pass before the story's full AC tests?~~ **Answered 2026-11-12:** yes; `@AC-xxx:<slice>` tags, written into test names (docs/decisions/0011). | — |
 | Q11 | ~~Should the plan check's "fits the code structure" rule allow root project files (`package.json`, `tsconfig.json`, `Dockerfile`, `docker-compose.yml`, `.github/workflows/`, `scripts/`, and similar) that the pack requires but the code structure document does not list?~~ **Answered 2026-11-12:** yes, through `plan_checks.allowed_root_files` globs in `factory.yaml` (docs/decisions/0011). | — |
 | Q12 | ~~§7.14 says every task lists its BR IDs, but some ACs cite no BR. Allow an empty (`null`) Business rules field when the task's ACs cite none?~~ **Answered 2026-11-12:** yes, but a task must cite every BR its ACs cite, checked in code (docs/decisions/0011). | — |
+| Q13 | ~~Should the Jira plan move into Phase A, generated by the factory from the approved middle layer, instead of being an input?~~ **Answered 2026-12-06:** yes; "the phase 2 should take the phase 1 output as its input". A work planner writes it in Phase A; a Jira recording is an optional seed (docs/decisions/0145). | — |
+| Q14 | Should E6 run before E5 or after it? It is placed after E4, so FT-01 run 10 is untouched (docs/decisions/0145). | Starting E6 |
 

@@ -1,0 +1,446 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Factory Flow Map</title>
+<style>
+  :root {
+    --bg: #f7f6f3;
+    --panel: #ffffff;
+    --ink: #1f2328;
+    --muted: #6a6f78;
+    --line: #c9cbd1;
+    --edge: #b7bac2;
+    --input: #2f6fdf;
+    --input-soft: #e6eefc;
+    --mid: #8a4fd8;
+    --mid-soft: #f1e9fc;
+    --out: #1f9a6a;
+    --out-soft: #e3f5ed;
+    --up: #e0741f;
+    --down: #2a8fbf;
+    --shadow: 0 1px 2px rgba(0,0,0,.06), 0 4px 14px rgba(0,0,0,.05);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #15171b; --panel: #1e2126; --ink: #e8eaee; --muted: #9aa0aa;
+      --line: #3a3f47; --edge: #4a505a;
+      --input: #6ea0ff; --input-soft: #1c2840;
+      --mid: #b88cf5; --mid-soft: #2a2140;
+      --out: #4fcf9c; --out-soft: #17322a;
+      --up: #ff9a4a; --down: #5cc3f0;
+      --shadow: 0 1px 2px rgba(0,0,0,.4);
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #15171b; --panel: #1e2126; --ink: #e8eaee; --muted: #9aa0aa;
+    --line: #3a3f47; --edge: #4a505a;
+    --input: #6ea0ff; --input-soft: #1c2840;
+    --mid: #b88cf5; --mid-soft: #2a2140;
+    --out: #4fcf9c; --out-soft: #17322a;
+    --up: #ff9a4a; --down: #5cc3f0;
+    --shadow: 0 1px 2px rgba(0,0,0,.4);
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--ink);
+    font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  header { max-width: 1320px; margin: 0 auto; padding: 24px 16px 8px; }
+  h1 { font-size: 22px; margin: 0 0 4px; letter-spacing: -.01em; }
+  header p { margin: 0; color: var(--muted); max-width: 820px; }
+  .legend { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 12px; font-size: 12.5px; color: var(--muted); align-items: center; }
+  .legend span { display: inline-flex; align-items: center; gap: 6px; }
+  .sw { width: 12px; height: 12px; border-radius: 50%; display: inline-block; }
+  .sw.dash { border: 1.5px dashed var(--muted); background: transparent; }
+  .legend label { display: inline-flex; gap: 6px; align-items: center; cursor: pointer; color: var(--ink); }
+
+  .wrap { max-width: 1320px; margin: 0 auto; padding: 8px 16px 32px; display: flex; gap: 20px; align-items: flex-start; }
+  .scroller { flex: 1; overflow-x: auto; min-width: 0; }
+  .stage { position: relative; min-width: 940px; display: grid; grid-template-columns: 1fr 1fr 1fr; column-gap: 140px; padding: 8px 4px 24px; }
+  svg.edges { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: visible; }
+  .col h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .08em; margin: 0 0 12px; color: var(--muted); font-weight: 600; text-align: center; }
+  .col .nodes { display: flex; flex-direction: column; gap: 9px; position: relative; z-index: 1; }
+
+  .node {
+    border-radius: 999px; padding: 8px 14px; background: var(--panel); border: 1.5px solid var(--line);
+    box-shadow: var(--shadow); cursor: pointer; transition: opacity .15s, border-color .15s, background .15s, transform .15s;
+    display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 38px; user-select: none;
+  }
+  .node .lbl { font-weight: 550; font-size: 13.5px; }
+  .node .tag { font-size: 10.5px; color: var(--muted); border: 1px dashed var(--muted); border-radius: 999px; padding: 0 6px; white-space: nowrap; }
+  .node.input  { border-color: color-mix(in srgb, var(--input) 45%, var(--line)); background: var(--input-soft); }
+  .node.mid    { border-color: color-mix(in srgb, var(--mid) 45%, var(--line)); background: var(--mid-soft); }
+  .node.out    { border-color: color-mix(in srgb, var(--out) 45%, var(--line)); background: var(--out-soft); }
+  .node.planned { border-style: dashed; }
+  .hide-planned .node.planned { display: none; }
+
+  .focus .node { opacity: .28; }
+  .focus .node.is-up, .focus .node.is-down, .focus .node.is-self { opacity: 1; }
+  .node.is-self { border-color: var(--ink) !important; border-width: 2px; transform: scale(1.03); }
+  .node.is-up   { border-color: var(--up) !important; box-shadow: 0 0 0 3px color-mix(in srgb, var(--up) 25%, transparent); }
+  .node.is-down { border-color: var(--down) !important; box-shadow: 0 0 0 3px color-mix(in srgb, var(--down) 22%, transparent); }
+  .node.is-direct .lbl::before { content: "● "; color: var(--up); }
+
+  path.edge { fill: none; stroke: var(--edge); stroke-width: 1.2; opacity: .55; transition: opacity .15s, stroke .15s; }
+  .focus path.edge { opacity: .07; }
+  .focus path.edge.e-up { stroke: var(--up); opacity: .95; stroke-width: 2; }
+  .focus path.edge.e-down { stroke: var(--down); opacity: .75; stroke-width: 1.6; stroke-dasharray: 5 4; }
+
+  aside {
+    width: 360px; flex: none; position: sticky; top: 16px; background: var(--panel); border: 1px solid var(--line);
+    border-radius: 14px; padding: 16px; box-shadow: var(--shadow); font-size: 13px;
+  }
+  aside h3 { margin: 0 0 2px; font-size: 16px; }
+  aside .kind { font-size: 11.5px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin-bottom: 8px; }
+  aside p { margin: 0 0 12px; }
+  aside h4 { margin: 12px 0 4px; font-size: 12px; text-transform: uppercase; letter-spacing: .05em; }
+  aside h4.up { color: var(--up); } aside h4.down { color: var(--down); }
+  aside ul { margin: 0; padding-left: 18px; }
+  aside .hint { color: var(--muted); }
+  aside .pin { font-size: 11.5px; color: var(--muted); margin-top: 12px; }
+  aside { max-height: calc(100vh - 32px); overflow-y: auto; }
+  .fmt { border: 1px solid color-mix(in srgb, var(--input) 35%, var(--line)); background: var(--input-soft); border-radius: 10px; padding: 8px 10px 10px; margin: 4px 0 8px; }
+  .fmt h4 { margin: 0 0 4px; color: var(--input); }
+  .fmt .file { font: 12px/1.4 ui-monospace, SFMono-Regular, Consolas, monospace; word-break: break-word; }
+  .fmt .fkind { font-size: 11.5px; color: var(--muted); margin: 2px 0 6px; }
+  .fmt ul { font-size: 12.5px; }
+  .fmt li { margin-bottom: 3px; }
+  .fmt pre { margin: 8px 0 0; padding: 8px; border-radius: 6px; background: var(--panel); border: 1px solid var(--line);
+    font: 11.5px/1.45 ui-monospace, SFMono-Regular, Consolas, monospace; overflow-x: auto; white-space: pre; }
+  .node .ftype { font: 10.5px ui-monospace, Consolas, monospace; color: var(--input); opacity: .85; white-space: nowrap; }
+
+  @media (max-width: 900px) {
+    .wrap { flex-direction: column; }
+    aside { width: 100%; position: static; order: -1; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>Software factory: inputs → intermediate artifacts → outputs</h1>
+  <p>Hover a bubble to trace what it is derived from (orange, solid) and what it feeds (blue, dashed). Click a bubble to pin it; click empty space to unpin. Dashed bubbles are planned and not built yet. Input bubbles also show the format the factory expects for that document.</p>
+  <div class="legend">
+    <span><i class="sw" style="background:var(--input)"></i>Input</span>
+    <span><i class="sw" style="background:var(--mid)"></i>Generated along the way</span>
+    <span><i class="sw" style="background:var(--out)"></i>Final output</span>
+    <span><i class="sw dash"></i>Planned</span>
+    <span><i class="sw" style="background:var(--up)"></i>Derived from</span>
+    <span><i class="sw" style="background:var(--down)"></i>Feeds into</span>
+    <label><input type="checkbox" id="showPlanned" checked> Show planned</label>
+  </div>
+</header>
+
+<div class="wrap">
+  <div class="scroller">
+    <div class="stage" id="stage">
+      <svg class="edges" id="edges"></svg>
+      <div class="col"><h2>Inputs</h2><div class="nodes" id="col-input"></div></div>
+      <div class="col"><h2>Generated by the factory</h2><div class="nodes" id="col-mid"></div></div>
+      <div class="col"><h2>Final outputs</h2><div class="nodes" id="col-out"></div></div>
+    </div>
+  </div>
+  <aside id="info">
+    <h3>Nothing selected</h3>
+    <p class="hint">Hover or click a bubble to see where it comes from and what depends on it.</p>
+  </aside>
+</div>
+
+<script>
+const N = [
+  // ---- Inputs ----
+  { id: "manifest", col: "input", label: "Pack manifest", desc: "00-manifest.md: project type (new development or migration), the document list, and the target codebase structure." },
+  { id: "overview", col: "input", label: "Project overview", desc: "What the app is for, who uses it, and its scope." },
+  { id: "br", col: "input", label: "Business rules (BR-xx)", desc: "The rules the app must follow, each with a stable BR ID that everything downstream cites." },
+  { id: "ac", col: "input", label: "Acceptance criteria (AC-xxx)", desc: "Testable criteria, each tied to business rules. Every AC must end up with a passing test." },
+  { id: "techdesign", col: "input", label: "Technical design", desc: "Target architecture, modules, interfaces, and design choices." },
+  { id: "srccode", col: "input", label: "Source codebase", desc: "Migration packs only: the existing code being migrated from." },
+  { id: "srcstack", col: "input", label: "Source stack docs", desc: "Migration packs only: the languages, frameworks, and runtime of the existing system." },
+  { id: "equiv", col: "input", label: "Equivalence criteria", desc: "Migration packs only: how the new system must match the old one's behaviour." },
+  { id: "testplan", col: "input", label: "Test plan", desc: "How the pack wants the app tested: levels, naming, tags, and tools." },
+  { id: "releaseplan", col: "input", label: "Release plan", desc: "Definition of done, staging and production steps, and rollback limits." },
+  { id: "autonomy", col: "input", label: "Autonomy policy", desc: "Limits and stop codes: when the factory must stop and ask a person." },
+  { id: "holdout", col: "input", label: "Hidden scenarios (HS-xx)", desc: "Holdout scenarios only the isolated verifier ever reads. Builders never see them." },
+  { id: "jira", col: "input", label: "Jira plan", desc: "Epics, stories, tasks, and subtasks; each task cites its AC and BR IDs. Jira tickets are the work." },
+  { id: "config", col: "input", label: "factory.yaml", desc: "Model tiers, budgets and limits, test-runner commands, staging steps, and bundle settings." },
+  { id: "engrules", col: "input", label: "Engineering rules", desc: "Coding standards the critic and code reviewer cite in their findings." },
+  { id: "owner", col: "input", label: "Owner answers", desc: "Answers given during the run: escalation answers, plan approvals, reopened tests, and the go or no-go." },
+
+  // ---- Intermediate ----
+  { id: "readiness", col: "mid", label: "Readiness report", desc: "Stage 1: checks the pack and the Jira plan for missing files, broken IDs, and conflicts before anything is built.",
+    from: ["manifest", "br", "ac", "testplan", "releaseplan", "autonomy", "jira", "config"] },
+  { id: "specindex", col: "mid", label: "Spec index", desc: "Stage 2: every BR, AC, and section indexed by ID. Agents read it through the spec tool (get_rule, get_criteria, search_spec).",
+    from: ["overview", "br", "ac", "techdesign", "testplan", "equiv", "readiness"] },
+  { id: "codekg", col: "mid", label: "Code knowledge graph", planned: true, desc: "Modules, symbols, calls, and dependencies of the source codebase (and later of the generated code), so agents can query structure instead of grepping.",
+    from: ["srccode", "srcstack", "manifest"] },
+  { id: "usecases", col: "mid", label: "Use-case diagrams", planned: true, desc: "Actors and use cases drawn from the overview, rules, and criteria; a shared picture of what the app does.",
+    from: ["overview", "br", "ac"] },
+  { id: "datamodel", col: "mid", label: "Data models", planned: true, desc: "Entities, fields, and relations, from the design, the rules, and (for migrations) the existing code.",
+    from: ["techdesign", "br", "codekg"] },
+  { id: "arch", col: "mid", label: "Architecture diagram", planned: true, desc: "Components and their interfaces as the factory understands them, checked against the manifest's codebase structure.",
+    from: ["techdesign", "manifest", "codekg", "datamodel"] },
+  { id: "apicontract", col: "mid", label: "API contract", desc: "The public interface the isolated verifier is allowed to see, plus every AC, staged for the holdout test writer.",
+    from: ["techdesign", "ac", "config"] },
+  { id: "runplan", col: "mid", label: "Run plan", desc: "Stage 3: the Jira plan imported and checked against the spec index; one row per story and task.",
+    from: ["jira", "specindex"] },
+  { id: "bundles", col: "mid", label: "Context bundles", desc: "One per session: the task, its cited rules and criteria, design sections, engineering rules, earlier records, and answers.",
+    from: ["specindex", "runplan", "engrules", "config", "usecases", "datamodel", "arch", "decisions", "handoff"] },
+  { id: "testsuite", col: "mid", label: "Locked test suite", desc: "Stage 4: tests written by the test writer, approved by a reviewer, then locked so builders cannot change them.",
+    from: ["bundles", "ac", "br", "testplan", "equiv"] },
+  { id: "research", col: "mid", label: "Research notes", desc: "RPI research: what the task needs and where in the code, citing spec IDs.",
+    from: ["bundles", "codekg"] },
+  { id: "plans", col: "mid", label: "Plans & critiques", desc: "RPI plan and critique: the files to change and why, checked by a critic (and the owner for high-risk tasks).",
+    from: ["research", "bundles", "engrules", "owner"] },
+  { id: "handoff", col: "mid", label: "Handoff records", desc: "One record per session: files changed, tests run, commit, and the agent's notes; later sessions get them in their bundles.",
+    from: ["research", "plans"] },
+  { id: "reviewfindings", col: "mid", label: "Code review findings", desc: "Stage 6: findings on each story's PR citing spec IDs or engineering rules; important ones go to a fix round.",
+    from: ["plans", "specindex", "engrules", "testsuite"] },
+  { id: "traceability", col: "mid", label: "Traceability matrix", desc: "Every AC linked to a tagged, passing test and every commit to a plan key.",
+    from: ["runplan", "testsuite", "plans", "br", "ac"] },
+  { id: "holdouttests", col: "mid", label: "Holdout tests & HS→AC map", desc: "Written by the isolated verifier from the hidden scenarios and the API contract only.",
+    from: ["holdout", "apicontract"] },
+  { id: "escalations", col: "mid", label: "Escalations & diagnoses", desc: "Stops raised under the autonomy policy, each with an AI-written diagnosis and a GitHub issue for the owner.",
+    from: ["autonomy", "config", "plans", "testsuite", "reviewfindings"] },
+  { id: "decisions", col: "mid", label: "Decision docs", desc: "docs/decisions/*.md: each owner answer recorded in the repo and fed into later bundles.",
+    from: ["escalations", "owner"] },
+
+  // ---- Outputs ----
+  { id: "appcode", col: "out", label: "Application code", desc: "One commit per task on each story branch, merged into the default branch.",
+    from: ["plans", "testsuite", "reviewfindings", "decisions", "handoff"] },
+  { id: "prs", col: "out", label: "Pull requests", desc: "One PR per story, with the traceability check and progress file.",
+    from: ["appcode", "traceability", "handoff", "reviewfindings"] },
+  { id: "image", col: "out", label: "Image digest", desc: "The single built image that goes to staging and production.",
+    from: ["appcode", "config"] },
+  { id: "staging", col: "out", label: "Staging deployment", desc: "Stage 7: the image deployed with the steps from factory.yaml, health-checked.",
+    from: ["image", "config", "releaseplan"] },
+  { id: "hsreport", col: "out", label: "Hidden-scenario report", desc: "Holdout tests run against staging; a failure reopens the linked stories.",
+    from: ["holdouttests", "staging"] },
+  { id: "evidence", col: "out", label: "Evidence pack", desc: "Stage 8: verdicts, staging, hidden scenarios, traceability, decisions, and escalations, with hashes; plus a labelled AI summary.",
+    from: ["traceability", "hsreport", "staging", "decisions", "escalations", "runplan", "prs"] },
+  { id: "golive", col: "out", label: "Go / no-go decision", desc: "The release approver's answer on the evidence pack: go, reopen stories, or end the run.",
+    from: ["evidence", "owner"] },
+  { id: "production", col: "out", label: "Production release", planned: true, desc: "Stage 9: the approved image released, watched for 30 minutes within the rollback limits.",
+    from: ["golive", "image", "releaseplan"] },
+  { id: "jirastatus", col: "out", label: "Jira status updates", desc: "Each story's and task's status and comments written back to Jira as the run moves.",
+    from: ["runplan", "escalations", "prs"] },
+  { id: "livingdocs", col: "out", label: "Living documentation", planned: true, desc: "Use cases, data models, architecture, and decisions published with the code and kept current with it.",
+    from: ["usecases", "datamodel", "arch", "codekg", "decisions"] },
+  { id: "costs", col: "out", label: "Cost & trace reports", desc: "Spend per session and run, and Langfuse traces for every session and tool call.",
+    from: ["config", "runplan", "bundles"] },
+  { id: "retro", col: "out", label: "Lessons & pack changes", planned: true, desc: "Stage 10: a retro session turns escalations and decisions into lessons, new evals, and pack change requests.",
+    from: ["evidence", "escalations", "decisions"] },
+];
+
+// Expected format of each input, as the readiness check, spec parser, and Jira loader read it.
+const FMT = {
+  manifest: { file: "build-input/00-manifest.md", kind: "Markdown",
+    rules: [
+      "A table under a heading containing \"Documents\": | `file` | purpose |, one row per build-input/ file; every listed file must exist",
+      "A project table with `project_type` (new_development, migration, …)",
+      "At least one section whose heading contains \"codebase root\", listing the folders the app's files may live in",
+      "Must name the autonomy policy document"],
+    ex: "## Project\n| Field | Value |\n|---|---|\n| `project_type` | `new_development` |\n\n## Documents in build-input/\n| File | Purpose |\n|---|---|\n| `02-business-rules.md` | Rules BR-01 – BR-03 |\n\n## Target codebase root\n```\nsrc/\ntests/\n```" },
+  overview: { file: "build-input/01-project-overview.md", kind: "Markdown, free form",
+    rules: ["Headings become citable sections (file + heading)", "Mentioning BR/AC IDs links the section to them"],
+    ex: "# 01 — Project overview\n\n## Goals\n- Convert Celsius to Fahrenheit (BR-01).\n\n## Non-goals\n- A command-line interface." },
+  br: { file: "build-input/NN-business-rules.md", kind: "Markdown",
+    rules: [
+      "Each rule defined once as **BR-xx** at the start of a paragraph, a heading (### BR-01 …), or the first cell of a table row",
+      "IDs numbered with no gaps and no duplicates"],
+    ex: "**BR-01** A Celsius temperature `c` converts\nto Fahrenheit as `c × 9 / 5 + 32`.\n\n**BR-02** A temperature below absolute zero\nis rejected with a `ValueError`." },
+  ac: { file: "build-input/NN-acceptance-criteria.md", kind: "Markdown table",
+    rules: [
+      "One row per criterion: | AC-xxx | criterion | BR IDs |",
+      "IDs numbered with no gaps and no duplicates",
+      "Every BR it cites must be defined",
+      "Each AC must belong to exactly one Jira story and get a passing @AC-xxx test"],
+    ex: "| ID | Criterion | Rules |\n|---|---|---|\n| AC-001 | Converting 100 °C returns 212.0 °F. | BR-01 |\n| AC-003 | −300 °C raises `ValueError`. | BR-02 |" },
+  techdesign: { file: "build-input/NN-technical-design.md", kind: "Markdown, sectioned",
+    rules: [
+      "Listed in factory.yaml bundles.design_docs: sections naming a task's files or IDs go into its bundles",
+      "Headings name modules and files; sections can be named for the verifier's api_contract as <file>#<heading>",
+      "Must list the dependencies the app may use (others escalate)"],
+    ex: "## Conversion\n`src/tempconv/convert.py` defines\n`to_fahrenheit(celsius: float) -> float`.\nIt applies BR-01 and raises `ValueError` (BR-02)." },
+  srccode: { file: "build-input/NN-source-codebase.md (+ factory.yaml source_repo)", kind: "Markdown + git repository",
+    rules: ["Migration packs only", "Repository, tag, file layout, module constants, and behaviour of the existing code", "Planned: the repo itself, parsed into the code knowledge graph"],
+    ex: "Repository: `owner/old-app`, tag `3.4.4`.\n\n## File layout\n```\ntldr.py   Single-file implementation\ntests/\n```" },
+  srcstack: { file: "build-input/NN-source-stack.md", kind: "Markdown tables",
+    rules: ["Migration packs only", "Runtime, tools, and dependencies of the old system, with their target equivalents"],
+    ex: "| Package | Version | Purpose | Rust equivalent |\n|---|---|---|---|\n| `termcolor` | any | ANSI colour | `termcolor = \"1.4\"` |" },
+  equiv: { file: "build-input/NN-equivalence-criteria.md", kind: "Markdown",
+    rules: ["Migration packs only", "What \"equivalent\" means, and allowed deviations as table rows | D-xx | … |", "D-xx rows are citable spec IDs but need no tests"],
+    ex: "## Allowed deviations\n| # | Old behaviour | New behaviour |\n|---|---|---|\n| D-05 | User-Agent `py-client` | `rust-client/<ver>` |" },
+  testplan: { file: "build-input/NN-test-plan.md (exactly one)", kind: "Markdown",
+    rules: ["Given whole to the test writer", "Every AC has at least one test tagged with its AC ID (@AC-xxx, or @AC-xxx:<slice>)", "Test commands themselves come from factory.yaml test_runner"],
+    ex: "Every AC has at least one test, tagged\nwith its AC ID. Tests use `pytest`.\n\n| Test | AC |\n|---|---|\n| boiling point converts | AC-001 |" },
+  releaseplan: { file: "build-input/NN-release-plan.md", kind: "Markdown",
+    rules: ["Definition of done and release steps", "Deploy steps themselves come from factory.yaml staging, never from the pack"],
+    ex: "One release, built as a wheel, after every\nacceptance criterion and hidden scenario passes." },
+  autonomy: { file: "build-input/NN-autonomy-policy.md", kind: "Markdown tables",
+    rules: [
+      "A table under a heading containing \"Limits\": | `name` | value |",
+      "Each limit must equal factory.yaml (else STUCK-CONFLICT): task_budget_usd, run_hours, budget_usd, budget_stop_pct, story_minutes, stall_minutes, reminder_hours, max_turns.<tier>, …",
+      "Stop codes table; rules sections can be named as engineering rules"],
+    ex: "## Limits\n| Parameter | Value |\n|---|---|\n| `task_budget_usd` | `2.00` |\n| `budget_stop_pct` | `90` |\n| `max_turns.strong` | `20` |" },
+  holdout: { file: "holdout/hidden-scenarios.md", kind: "Markdown table",
+    rules: ["One row per scenario: | HS-xx | scenario |", "IDs numbered with no gaps", "Read only by the isolated verifier; never by build agents or the Jira generator"],
+    ex: "| ID | Scenario |\n|---|---|\n| HS-01 | Converting −273.15 °C returns −459.7 °F\n          and is logged. |" },
+  jira: { file: "<jira.recording_dir>/ (factory-jira-recording/1)", kind: "Jira Cloud REST v3 JSON recording",
+    rules: [
+      "recording.json (exchange index) + one file per response: GET field, issueLinkType, and each search/jql page",
+      "Levels by hierarchyLevel: Epic (1), Story (0), Sub-task (−1) = one task; checklist = bullets under a \"Checklist\" heading in the ADF description",
+      "Sub-task custom fields (names from jira.custom_fields): layer, risk (low/medium/high), files (≤ 8, inside a codebase root, none in test folders), AC IDs (≥ 1), BR IDs, test IDs",
+      "Dependencies: Blocks links, stored on both issues, no cycles",
+      "Every AC in one story; every BR cited by some task"],
+    ex: "{ \"key\": \"PROJ-3\", \"fields\": {\n  \"issuetype\": { \"hierarchyLevel\": -1 },\n  \"parent\": { \"key\": \"PROJ-2\" },\n  \"customfield_10101\": { \"value\": \"low\" },\n  \"customfield_10102\": [\"src/convert.py\"],\n  \"customfield_10103\": [\"AC-001\"],\n  \"customfield_10105\": [\"@AC-001\"] } }" },
+  config: { file: "factory.yaml (path from FACTORY_CONFIG)", kind: "YAML",
+    rules: [
+      "pack_path, workspace_root, app_repo, app_default_branch",
+      "models.tiers (must match the LLM proxy's allow-list), limits, escalation (owner, release_approver, reminder_hours)",
+      "jira (mode, recording_dir, custom_fields), github (dry_run), bundles, test_runner, builder, staging, verifier",
+      "Secrets live in .env, never here"],
+    ex: "pack_path: examples/my-pack\napp_repo: owner/app\nlimits:\n  budget_usd: 150\n  budget_stop_ratio: 0.9\nbundles:\n  design_docs: [04-technical-design.md]\n  engineering_rules: [\"07-autonomy-policy.md#Rules\"]" },
+  engrules: { file: "factory.yaml bundles.engineering_rules", kind: "List of \"<file>#<heading>\" references",
+    rules: ["Each entry names a heading in a build-input/ document", "The critic and code reviewer may cite only these or spec IDs"],
+    ex: "bundles:\n  engineering_rules:\n    - \"07-autonomy-policy.md#Rules\"\n    - \"04-technical-design.md#Error handling\"" },
+  owner: { file: "Comment on the GitHub issue (or the dry-run issue file), then close it", kind: "One-line answer",
+    rules: [
+      "Escalation: Answer: <text> · reopen-tests: <what to fix> · Answer: dismiss: R1-F1 <why>",
+      "Plan approval: pass · revise: <feedback> · block: <reason>",
+      "Release: go · no-go: <reason> (story keys in the reason reopen those stories)",
+      "Only from escalation.owner (release_approver for releases)"],
+    ex: "Answer: use UTF-8 for the cache file names;\nthe design's ASCII note is out of date." },
+};
+
+const byId = Object.fromEntries(N.map(n => [n.id, n]));
+const edges = [];
+N.forEach(n => (n.from || []).forEach(f => edges.push({ s: f, t: n.id })));
+const parents = {}, children = {};
+N.forEach(n => { parents[n.id] = []; children[n.id] = []; });
+edges.forEach(e => { parents[e.t].push(e.s); children[e.s].push(e.t); });
+
+const colName = { input: "Input", mid: "Generated by the factory", out: "Final output" };
+const stage = document.getElementById("stage");
+const svg = document.getElementById("edges");
+const els = {};
+
+N.forEach(n => {
+  const d = document.createElement("div");
+  d.className = `node ${n.col}${n.planned ? " planned" : ""}`;
+  d.dataset.id = n.id;
+  const chip = { jira: "json", config: "yaml", engrules: "yaml", owner: "comment", srccode: "md + repo" }[n.id] || (FMT[n.id] ? "md" : "");
+  d.innerHTML = `<span class="lbl"></span>${chip ? `<span class="ftype">${chip}</span>` : ""}${n.planned ? '<span class="tag">planned</span>' : ""}`;
+  d.querySelector(".lbl").textContent = n.label;
+  document.getElementById("col-" + n.col).appendChild(d);
+  els[n.id] = d;
+});
+
+const showPlanned = () => document.getElementById("showPlanned").checked;
+const visible = id => showPlanned() || !byId[id].planned;
+
+function walk(start, next) {
+  const seen = new Set(), used = new Set(), stack = [start];
+  while (stack.length) {
+    const cur = stack.pop();
+    for (const nx of next[cur]) {
+      if (!visible(nx)) continue;
+      used.add(next === parents ? nx + ">" + cur : cur + ">" + nx);
+      if (!seen.has(nx)) { seen.add(nx); stack.push(nx); }
+    }
+  }
+  return { nodes: seen, edges: used };
+}
+
+const paths = {};
+function draw() {
+  const box = stage.getBoundingClientRect();
+  svg.innerHTML = "";
+  const colIdx = { input: 0, mid: 1, out: 2 };
+  edges.forEach(e => {
+    if (!visible(e.s) || !visible(e.t)) return;
+    const a = els[e.s].getBoundingClientRect(), b = els[e.t].getBoundingClientRect();
+    const ay = a.top + a.height / 2 - box.top, by = b.top + b.height / 2 - box.top;
+    let d;
+    if (colIdx[byId[e.s].col] === colIdx[byId[e.t].col]) {
+      const x = a.right - box.left, bend = 40 + Math.min(60, Math.abs(by - ay) * 0.15);
+      d = `M${x},${ay} C${x + bend},${ay} ${x + bend},${by} ${b.right - box.left},${by}`;
+    } else {
+      const x1 = a.right - box.left, x2 = b.left - box.left, dx = (x2 - x1) * 0.5;
+      d = `M${x1},${ay} C${x1 + dx},${ay} ${x2 - dx},${by} ${x2},${by}`;
+    }
+    const p = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    p.setAttribute("d", d);
+    p.setAttribute("class", "edge");
+    svg.appendChild(p);
+    paths[e.s + ">" + e.t] = p;
+  });
+  if (current) highlight(current);
+}
+
+let current = null, pinned = null;
+function clear() {
+  stage.classList.remove("focus");
+  Object.values(els).forEach(el => el.classList.remove("is-up", "is-down", "is-self", "is-direct"));
+  svg.querySelectorAll("path").forEach(p => p.classList.remove("e-up", "e-down"));
+}
+function listHtml(ids) {
+  const v = ids.filter(visible);
+  return v.length ? "<ul>" + v.map(i => `<li>${byId[i].label}${byId[i].planned ? " <em>(planned)</em>" : ""}</li>`).join("") + "</ul>" : '<p class="hint">Nothing — this is where it starts.</p>';
+}
+function highlight(id) {
+  clear();
+  current = id;
+  stage.classList.add("focus");
+  els[id].classList.add("is-self");
+  const up = walk(id, parents), down = walk(id, children);
+  up.nodes.forEach(i => els[i].classList.add("is-up"));
+  parents[id].forEach(i => els[i].classList.add("is-direct"));
+  down.nodes.forEach(i => { if (!up.nodes.has(i)) els[i].classList.add("is-down"); });
+  up.edges.forEach(k => paths[k] && paths[k].classList.add("e-up"));
+  down.edges.forEach(k => paths[k] && paths[k].classList.add("e-down"));
+  const n = byId[id];
+  const upAll = [...up.nodes].filter(i => !parents[id].includes(i));
+  document.getElementById("info").innerHTML =
+    `<h3></h3><div class="kind">${colName[n.col]}${n.planned ? " · planned" : ""}</div><p></p>` +
+    (FMT[id] ? `<div class="fmt"><h4>Expected format</h4><div class="file"></div><div class="fkind"></div><ul class="frules"></ul><pre></pre></div>` : "") +
+    `<h4 class="up">Derived directly from</h4>${listHtml(parents[id])}` +
+    (upAll.length ? `<h4 class="up">…and further back</h4><p class="hint">${upAll.filter(visible).map(i => byId[i].label).join(", ")}</p>` : "") +
+    `<h4 class="down">Feeds into</h4>${children[id].filter(visible).length ? listHtml(children[id]) : '<p class="hint">Nothing — this is an end product.</p>'}` +
+    `<div class="pin">${pinned === id ? "Pinned. Click empty space to unpin." : "Click to pin."}</div>`;
+  const info = document.getElementById("info");
+  info.querySelector("h3").textContent = n.label;
+  info.querySelector("p").textContent = n.desc;
+  const f = FMT[id];
+  if (f) {
+    info.querySelector(".fmt .file").textContent = f.file;
+    info.querySelector(".fmt .fkind").textContent = f.kind;
+    const ul = info.querySelector(".fmt .frules");
+    f.rules.forEach(r => { const li = document.createElement("li"); li.textContent = r; ul.appendChild(li); });
+    info.querySelector(".fmt pre").textContent = f.ex;
+  }
+}
+function reset() {
+  clear(); current = null;
+  document.getElementById("info").innerHTML = '<h3>Nothing selected</h3><p class="hint">Hover or click a bubble to see where it comes from and what depends on it.</p>';
+}
+
+Object.entries(els).forEach(([id, el]) => {
+  el.addEventListener("mouseenter", () => { if (!pinned) highlight(id); });
+  el.addEventListener("mouseleave", () => { if (!pinned) reset(); });
+  el.addEventListener("click", ev => { ev.stopPropagation(); pinned = pinned === id ? null : id; pinned ? highlight(id) : reset(); });
+});
+document.addEventListener("click", () => { if (pinned) { pinned = null; reset(); } });
+document.getElementById("showPlanned").addEventListener("change", e => {
+  document.body.classList.toggle("hide-planned", !e.target.checked);
+  if (current && !visible(current)) { pinned = null; reset(); }
+  draw();
+});
+document.getElementById("showPlanned").addEventListener("click", e => e.stopPropagation());
+
+window.addEventListener("resize", draw);
+if (window.ResizeObserver) new ResizeObserver(draw).observe(stage);
+draw();
+</script>
+</body>
+</html>

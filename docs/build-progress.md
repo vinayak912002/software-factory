@@ -8,10 +8,19 @@
 | E3 | Done | 13 of 13 |
 | E4 | In progress | 9 of 13 |
 | E5 | Not started | 0 of 9 |
+| E6 | Not started | 0 of 12 |
 
 Next task: E4-S4-T2
 
 ---
+
+## 2026-12-06 · Plan change · Design phase before the build (0145) · Plan change
+
+- **Owner's direction:** the factory works in two parts. Phase A turns the pack into a middle layer (code knowledge graph, use cases, data model, architecture, design decisions); once people approve the whole layer, Phase B builds from it with the RPI cycle. The target picture is `factory-flow.html` in the repository root (not committed, owner's choice).
+- **Owner's choices:** the code knowledge graph is model-written (code checks verify its files and symbols); the other artifacts are agent-written, checked by code, and reviewed by a reviewer session; then one owner approval covers the layer; JSON is the source of truth, Mermaid is rendered from it.
+- **Owner: "the phase 2 should take the phase 1 output as its input".** So Phase B reads only the approved, frozen design snapshot (containers mount `/design`, not `/pack`); the pack text it needs is carried verbatim by a code-built requirements catalogue; the work plan (epics, stories, tasks) is written in Phase A, and the Jira recording becomes an optional seed (Q13 answered). Hidden scenarios stay verifier-only.
+- **Plan change:** new epic **E6** with 12 tasks (E6-S1-T1 to E6-S5-T1), two new rows in the coverage table, Q13 answered, **Q14** open (E6 before or after E5?). Decision: `docs/decisions/0145-design-phase-before-build.md`.
+- **No code changed.** E4-S4-T2 (run 10) is unaffected; the next task is unchanged.
 
 ## 2026-12-02 · E4-S4-T2 · Fewer noise escalations (0143), run 9's answers in the pack, hand-off kit (0144) · In progress
 
